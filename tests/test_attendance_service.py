@@ -19,14 +19,14 @@ class ServiceTests(unittest.TestCase):
         self.service=AttendanceService(self.db,'b','d')
         self.scan=RFIDInput('0001234567','0001234567',1797520000,1.0,'HID')
     def tearDown(self): self.db.close()
-    def tag(self,offset=0,**kw): return self.service.process(replace(self.scan,tagged_at=self.scan.tagged_at+offset,**kw))
+    def tag(self,offset=0,**kw): return self.service.process(replace(self.scan,tagged_at=self.scan.tagged_at+offset,received_monotonic=kw.pop("received_monotonic",1.0+offset),**kw))
     def count(self,table): return self.db.execute('SELECT count(*) FROM '+table).fetchone()[0]
     def test_cycle(self):
         a=self.tag(); b=self.tag(3600); c=self.tag(7200)
         self.assertEqual((a.outcome,b.outcome,c.outcome),('CHECK_IN','CHECK_OUT','CHECK_IN'))
         self.assertEqual(a.record_id,b.record_id); self.assertEqual(self.count('attendance_records'),2)
     def test_duplicate(self):
-        self.tag(); self.assertEqual(self.tag(2).outcome,'DUPLICATE'); self.assertEqual(self.tag(3).outcome,'CHECK_OUT')
+        self.tag(); self.assertEqual(self.tag(2).outcome,'DUPLICATE'); self.assertEqual(self.tag(5).outcome,'CHECK_OUT')
     def test_manual(self):
         self.assertEqual(self.tag(input_source='MANUAL_TEST').outcome,'REVIEW'); self.assertEqual(self.count('attendance_records'),0)
     def test_invalid(self): self.assertEqual(self.tag(normalized_uid=None,reason='INVALID_UID_FORMAT').outcome,'INVALID')

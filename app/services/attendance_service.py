@@ -1,6 +1,8 @@
 """STEP 07: atomic attendance processing. Caller owns connection lifetime."""
 from datetime import datetime, timezone, timedelta
-import json
+from app.infrastructure.duplicate_guard import DuplicateGuard
+from app.repositories.settings_repository import SettingsRepository
+from app.services.attendance_policy import session_review_reason
 from app.models.attendance_result import AttendanceResult
 from app.models.rfid_input import RFIDInput
 from app.repositories.card_repository import CardRepository
@@ -17,22 +19,21 @@ class AttendanceService:
         self.assignments = AssignmentRepository(conn)
         self.events = AttendanceEventRepository(conn)
         self.records = AttendanceRecordRepository(conn)
-
-    def _setting(self, key):
-        row = self.conn.execute('SELECT value_json FROM app_settings WHERE setting_key=?', (key,)).fetchone()
-        value = json.loads(row[0]) if row else None
-        if type(value) is not int or value <= 0:
-            raise RuntimeError(f'Invalid setting: {key}')
-        return value
+        self.settings = SettingsRepository(conn)
+        self.guard = DuplicateGuard()
+        self._pending_guard = None
 
     def process(self, scan: RFIDInput) -> AttendanceResult:
         # Acquire write lock before reading current session to avoid concurrent toggles.
         if self.conn.in_transaction:
             raise RuntimeError('Service requires its own transaction')
+        self._pending_guard = None
         self.conn.execute('BEGIN IMMEDIATE')
         try:
             result = self._process(scan)
             self.conn.commit()
+            if self._pending_guard is not None:
+                self.guard.remember(*self._pending_guard)
             return result
         except BaseException:
             self.conn.rollback()
@@ -78,19 +79,24 @@ class AttendanceService:
         work_date = datetime.fromtimestamp(scan.tagged_at,timezone(timedelta(hours=9))).date().isoformat()
         if work_date < employee['hired_on'] or (employee['resigned_on'] and work_date > employee['resigned_on']):
             return finish('INACTIVE','OUTSIDE_EMPLOYMENT')
-        last = self.events.latest_transition(b,e)
-        if last is not None:
-            delta = scan.tagged_at-last
-            if delta < 0:
-                return finish('REVIEW','CLOCK_REVERSED')
-            if delta < self._setting('duplicate_window_seconds'):
-                return finish('DUPLICATE','RECENT_TRANSITION')
+        window = self.settings.positive_int('duplicate_window_seconds')
+        maximum = self.settings.positive_int('review_session_max_seconds')
+        last = self.events.latest_debounce(b,e)
+        key = (b,e)
+        duplicate = self.guard.is_duplicate(key, scan.received_monotonic, window)
+        if last is not None and scan.tagged_at < last:
+            return finish('REVIEW','CLOCK_REVERSED')
+        if duplicate or (last is not None and scan.tagged_at-last < window):
+            self._pending_guard = (key, scan.received_monotonic)
+            return finish('DUPLICATE','RECENT_TRANSITION')
+        self._pending_guard = (key, scan.received_monotonic)
         session = self.records.get_unclosed(b,e)
         if session:
             rid = session['record_id']
             elapsed = scan.tagged_at-session['check_in_at']
-            if session['status'] != 'OPEN' or elapsed <= 0 or elapsed > self._setting('review_session_max_seconds'):
-                return finish('REVIEW','SESSION_REQUIRES_REVIEW',rid)
+            reason = session_review_reason(session['status'], elapsed, maximum)
+            if reason:
+                return finish('REVIEW',reason,rid)
             result = finish('CHECK_OUT',record_id=rid)
             self.records.close(b,rid,scan.tagged_at,result.event_id)
             return result

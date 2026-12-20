@@ -20,3 +20,11 @@ class AttendanceEventRepository:
             JOIN card_assignments a ON a.assignment_id=ev.assignment_id
             WHERE ev.branch_id=? AND a.employee_id=?
             AND ev.outcome IN ('CHECK_IN','CHECK_OUT')''', (branch_id, employee_id)).fetchone()[0]
+
+    def latest_debounce(self, branch_id, employee_id):
+        """Persisted sliding window, including rejected duplicate scans."""
+        return self.conn.execute('''SELECT max(ev.tagged_at) FROM attendance_events ev
+            JOIN card_assignments a ON a.assignment_id=ev.assignment_id
+            WHERE ev.branch_id=? AND a.employee_id=? AND ev.input_source='HID'
+            AND ev.outcome IN ('CHECK_IN','CHECK_OUT','DUPLICATE')''',
+            (branch_id, employee_id)).fetchone()[0]
