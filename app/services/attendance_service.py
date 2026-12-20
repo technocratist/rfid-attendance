@@ -1,0 +1,102 @@
+"""STEP 07: atomic attendance processing. Caller owns connection lifetime."""
+from datetime import datetime, timezone, timedelta
+import json
+from app.models.attendance_result import AttendanceResult
+from app.models.rfid_input import RFIDInput
+from app.repositories.card_repository import CardRepository
+from app.repositories.employee_repository import EmployeeRepository
+from app.repositories.assignment_repository import AssignmentRepository
+from app.repositories.attendance_event_repository import AttendanceEventRepository
+from app.repositories.attendance_record_repository import AttendanceRecordRepository
+
+class AttendanceService:
+    def __init__(self, conn, branch_id: str, device_id: str):
+        self.conn, self.branch_id, self.device_id = conn, branch_id, device_id
+        self.cards = CardRepository(conn)
+        self.employees = EmployeeRepository(conn)
+        self.assignments = AssignmentRepository(conn)
+        self.events = AttendanceEventRepository(conn)
+        self.records = AttendanceRecordRepository(conn)
+
+    def _setting(self, key):
+        row = self.conn.execute('SELECT value_json FROM app_settings WHERE setting_key=?', (key,)).fetchone()
+        value = json.loads(row[0]) if row else None
+        if type(value) is not int or value <= 0:
+            raise RuntimeError(f'Invalid setting: {key}')
+        return value
+
+    def process(self, scan: RFIDInput) -> AttendanceResult:
+        # Acquire write lock before reading current session to avoid concurrent toggles.
+        if self.conn.in_transaction:
+            raise RuntimeError('Service requires its own transaction')
+        self.conn.execute('BEGIN IMMEDIATE')
+        try:
+            result = self._process(scan)
+            self.conn.commit()
+            return result
+        except BaseException:
+            self.conn.rollback()
+            raise
+
+    def _process(self, scan):
+        b, d = self.branch_id, self.device_id
+        device = self.conn.execute('''SELECT d.is_active, b.timezone FROM devices d
+            JOIN branches b ON b.branch_id=d.branch_id WHERE d.branch_id=? AND d.device_id=?''', (b,d)).fetchone()
+        if device is None:
+            raise ValueError('Unknown device or branch')
+        if device['timezone'] != 'Asia/Seoul':
+            raise ValueError('STEP 07 supports Asia/Seoul only')
+        assignment = employee = None
+        def finish(outcome, reason=None, record_id=None):
+            eid = self.events.insert(b,d,scan,outcome,reason,assignment['assignment_id'] if assignment else None)
+            return AttendanceResult(eid,outcome,scan.tagged_at,reason,
+                employee['employee_id'] if employee else None,
+                employee['name'] if employee else None,record_id)
+        if scan.input_source not in ('HID','MANUAL_TEST'):
+            raise ValueError('Invalid input source')
+        if not scan.is_valid:
+            return finish('INVALID',scan.reason or 'INVALID_UID')
+        if scan.input_source == 'MANUAL_TEST':
+            return finish('REVIEW','MANUAL_TEST_ONLY')
+        if not device['is_active']:
+            return finish('INACTIVE','DEVICE_INACTIVE')
+        card = self.cards.get_card_by_uid(b,scan.normalized_uid)
+        if card is None:
+            return finish('UNREGISTERED','CARD_NOT_FOUND')
+        if card['status'] != 'ENABLED':
+            return finish('INACTIVE','CARD_'+card['status'])
+        assignment = self.assignments.get_active_assignment(b,card['card_id'])
+        if assignment is None:
+            return finish('INACTIVE','CARD_UNASSIGNED')
+        if scan.tagged_at < assignment['assigned_at']:
+            return finish('REVIEW','BEFORE_ASSIGNMENT')
+        employee = self.employees.get_employee(b,assignment['employee_id'])
+        if employee is None or employee['status'] != 'ACTIVE':
+            return finish('INACTIVE','EMPLOYEE_INACTIVE')
+        e = employee['employee_id']
+        # Modern Korean local dates, no external tzdata needed on Windows.
+        work_date = datetime.fromtimestamp(scan.tagged_at,timezone(timedelta(hours=9))).date().isoformat()
+        if work_date < employee['hired_on'] or (employee['resigned_on'] and work_date > employee['resigned_on']):
+            return finish('INACTIVE','OUTSIDE_EMPLOYMENT')
+        last = self.events.latest_transition(b,e)
+        if last is not None:
+            delta = scan.tagged_at-last
+            if delta < 0:
+                return finish('REVIEW','CLOCK_REVERSED')
+            if delta < self._setting('duplicate_window_seconds'):
+                return finish('DUPLICATE','RECENT_TRANSITION')
+        session = self.records.get_unclosed(b,e)
+        if session:
+            rid = session['record_id']
+            elapsed = scan.tagged_at-session['check_in_at']
+            if session['status'] != 'OPEN' or elapsed <= 0 or elapsed > self._setting('review_session_max_seconds'):
+                return finish('REVIEW','SESSION_REQUIRES_REVIEW',rid)
+            result = finish('CHECK_OUT',record_id=rid)
+            self.records.close(b,rid,scan.tagged_at,result.event_id)
+            return result
+        end = self.records.latest_end(b,e)
+        if end is not None and scan.tagged_at < end:
+            return finish('REVIEW','BEFORE_PREVIOUS_END')
+        result = finish('CHECK_IN')
+        rid = self.records.open(b,e,work_date,scan.tagged_at,result.event_id)
+        return AttendanceResult(result.event_id,result.outcome,result.tagged_at,None,e,employee['name'],rid)

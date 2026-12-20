@@ -1,0 +1,22 @@
+"""Append-only RFID evidence. Transaction belongs to Service."""
+from uuid import uuid4
+
+class AttendanceEventRepository:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def insert(self, branch_id, device_id, scan, outcome, reason, assignment_id=None):
+        event_id = str(uuid4())
+        self.conn.execute('''INSERT INTO attendance_events
+            (event_id, branch_id, device_id, assignment_id, raw_uid,
+             normalized_uid, tagged_at, input_source, outcome, reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (event_id, branch_id, device_id, assignment_id, scan.raw_uid,
+             scan.normalized_uid, scan.tagged_at, scan.input_source, outcome, reason))
+        return event_id
+
+    def latest_transition(self, branch_id, employee_id):
+        return self.conn.execute('''SELECT max(ev.tagged_at) FROM attendance_events ev
+            JOIN card_assignments a ON a.assignment_id=ev.assignment_id
+            WHERE ev.branch_id=? AND a.employee_id=?
+            AND ev.outcome IN ('CHECK_IN','CHECK_OUT')''', (branch_id, employee_id)).fetchone()[0]
