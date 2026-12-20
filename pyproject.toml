@@ -1,0 +1,23 @@
+[project]
+name = "rfid-attendance"    # 프로젝트명
+version = "0.1.0"
+description = "Local RFID Attendance Management System"
+requires-python = ">=3.12"
+
+dependencies = []           # CLI 핵심 기능에 필요한 다음 모듈은 Python 표준 라이브러리이므로 별도로 설치할 필요가 없습니다.
+                            # 향후 음성 안내, 타임존 데이터 등이 필요해지는 시점에 관련 패키지를 추가하겠습니다.
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]              # 파이썬 패키지 빌드 설정
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]   # pytest 실행 설정
+testpaths = ["tests"]
