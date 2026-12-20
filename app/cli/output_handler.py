@@ -1,0 +1,29 @@
+"""CLI presentation only; never changes attendance data."""
+from datetime import datetime, timezone, timedelta
+import unicodedata
+
+LABELS = {'CHECK_IN':'출근 완료','CHECK_OUT':'퇴근 완료','DUPLICATE':'중복 태그',
+          'UNREGISTERED':'미등록 카드','INACTIVE':'사용 불가','REVIEW':'관리자 검토 필요','INVALID':'잘못된 입력'}
+KST = timezone(timedelta(hours=9))
+
+def safe_text(value):
+    return ''.join(c if not unicodedata.category(c).startswith('C') else '?' for c in str(value))
+
+def format_result(result):
+    stamp = datetime.fromtimestamp(result.tagged_at, KST).strftime('%Y-%m-%d %H:%M:%S')
+    parts = [f'[{stamp}] {LABELS.get(result.outcome, "알 수 없는 결과")}']
+    if result.employee_name:
+        parts.append(safe_text(result.employee_name))
+    if result.reason:
+        parts.append(safe_text(result.reason))
+    return ' | '.join(parts)
+
+def show_banner(device, source, emit=print):
+    emit('========================================')
+    emit('RFID 출퇴근 관리 시스템 | STEP 09')
+    emit(f'지점: {safe_text(device["branch_code"])} / 단말기: {safe_text(device["device_code"])}')
+    emit(f'DB: CONNECTED | 입력 모드: {source}')
+    if source == 'MANUAL_TEST':
+        emit('테스트 모드: 근무 기록은 변경하지 않으며 검토 이벤트는 저장합니다.')
+    emit('Ctrl+C 또는 EOF로 종료 | 콘솔 포커스 유지')
+    emit('========================================')
