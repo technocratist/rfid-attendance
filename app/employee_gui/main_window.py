@@ -29,7 +29,8 @@ class EmployeeAttendanceWindow:
                  max_log_entries: int = DEFAULT_MAX_ENTRIES,
                  timeout_seconds: float = 10.0, monotonic=time.monotonic,
                  sound: bool = True, feedback=None, preview: bool = True,
-                 status_suffix: str | None = None, startup_message: str | None = None):
+                 status_suffix: str | None = None, startup_message: str | None = None,
+                 operating_status: str | None = None):
         self.root = root
         self._on_action = on_action
         self.selection = SelectionState(timeout_seconds=timeout_seconds, monotonic=monotonic)
@@ -43,7 +44,7 @@ class EmployeeAttendanceWindow:
 
         root.title("RFID 출퇴근 관리")
         root.configure(bg=BG)
-        root.minsize(640, 420)
+        root.minsize(640, 460 if operating_status is not None else 420)
         root.geometry("900x600")
         root.grid_columnconfigure(0, weight=1)
         root.grid_rowconfigure(0, weight=2, minsize=124)
@@ -84,7 +85,18 @@ class EmployeeAttendanceWindow:
             self.rfid_focus.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 5))
             root.grid_rowconfigure(3, weight=0)
         self.status_label.grid(row=3 if not preview else 2, column=0,
-                               sticky="ew", padx=20, pady=(0, 12))
+                               sticky="ew", padx=20, pady=(0, 5 if operating_status is not None else 12))
+        self.operating_var = None
+        if operating_status is not None:
+            self.operating_var = tk.StringVar(master=root, value=operating_status)
+            system_label = tk.Label(root, textvariable=self.operating_var, bg=BG,
+                                    fg="#475569", font=self.status_font, anchor="w",
+                                    justify="left", wraplength=600)
+            system_label.grid(row=4 if not preview else 3, column=0,
+                              sticky="ew", padx=20, pady=(0, 12))
+            system_label.bind("<Configure>", lambda event: self._wrap_status(system_label, event), add="+")
+            self.status_label.configure(justify="left", wraplength=600)
+            self.status_label.bind("<Configure>", lambda event: self._wrap_status(self.status_label, event), add="+")
         self.append_log(PREVIEW_START if startup_message is None else startup_message)
 
         # A child losing focus to another widget is normal; only cancel when
@@ -95,6 +107,12 @@ class EmployeeAttendanceWindow:
         root.bind("<Destroy>", self._destroyed, add="+")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self._render()
+
+    @staticmethod
+    def _wrap_status(label, event):
+        width = max(100, event.width-4)
+        if int(label.cget("wraplength")) != width:
+            label.configure(wraplength=width)
 
     @property
     def state(self):
@@ -110,6 +128,17 @@ class EmployeeAttendanceWindow:
     def set_rfid_status(self, message):
         if self.rfid_focus is not None and not self._closed:
             self.rfid_status_var.set(message)
+
+    def set_operating_status(self, message):
+        if self.operating_var is not None and not self._closed:
+            self.operating_var.set(message)
+
+    def play_result_sound(self, outcome):
+        # Preview has click-only feedback. Live GUI supplies shared audio.
+        request = getattr(self.feedback, "request_result", None)
+        if request is not None and not self._closed:
+            request(outcome)
+            self._schedule_audio_poll()
 
     def set_selection_listener(self, callback):
         self._on_action = callback
@@ -218,12 +247,12 @@ class EmployeeAttendanceWindow:
         if self._closed:
             return
         if self.feedback.take_warning():
-            self.append_log("버튼 비프음을 재생할 수 없습니다. 화면을 확인하세요.", level="warning")
+            self.append_log("비프음을 재생할 수 없습니다. 화면을 확인하세요." if not self.preview else "버튼 비프음을 재생할 수 없습니다. 화면을 확인하세요.", level="warning")
         if self.feedback.busy:
             self._schedule_audio_poll()
         elif self.feedback.take_warning():
             # Completion may race the first warning check on this Tk tick.
-            self.append_log("버튼 비프음을 재생할 수 없습니다. 화면을 확인하세요.", level="warning")
+            self.append_log("비프음을 재생할 수 없습니다. 화면을 확인하세요." if not self.preview else "버튼 비프음을 재생할 수 없습니다. 화면을 확인하세요.", level="warning")
 
     def cancel_selection(self, message="버튼 선택이 취소되었습니다.", *, level="info"):
         if self._closed or not self.selection.cancel():

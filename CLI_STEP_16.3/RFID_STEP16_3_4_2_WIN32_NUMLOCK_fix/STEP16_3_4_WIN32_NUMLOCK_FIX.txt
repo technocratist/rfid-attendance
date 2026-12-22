@@ -58,6 +58,9 @@ python attendance_gui.py --config .\cli_config.json
 
 
 
+5. 
+// 전체 테스트
+
 git add .
 git status
 git commit -m "feat: integrate RFID HID input with employee GUI and attendance service" -m "- Implement explicit check-in and check-out processing" -m "- Add dedicated HID input focus and diagnostic mode" -m "- Fix Windows Num Lock modifier handling" -m "- Prevent attendance recording without button selection" -m "- Add regression and SQLite integration tests"
