@@ -1,0 +1,2 @@
+# STEP 16.1 CLI presentation (tested version; no changes to your pyproject.toml)
+rich==13.9.4

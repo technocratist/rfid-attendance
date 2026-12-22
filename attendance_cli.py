@@ -1,4 +1,4 @@
-"""STEP 12 CLI: explicit DB/device, operational logging and safe failure boundaries."""
+"""STEP 16.1 CLI: presentation with unchanged attendance and commit boundaries."""
 import argparse
 from contextlib import closing
 import sys
@@ -6,6 +6,7 @@ import sys
 from app.database.connection import get_connection
 from app.cli.input_handler import iter_rfid_inputs
 from app.cli.output_handler import format_result, show_banner
+from app.cli.rich_output import create_presentation
 from app.cli.error_handler import log_result, log_error
 from app.infrastructure.logging_config import DEFAULT_LOG_DIR, configure_logging, close_logging, get_logger
 from app.infrastructure.sound_player import play_sound
@@ -28,7 +29,7 @@ def _safe_notice(emit, message):
 
 def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
         reader=input, emit=print, player=play_sound, clock_monitor=None, logger=None,
-        backup_worker=None):
+        backup_worker=None, presentation=None):
     logger = logger if logger is not None else get_logger()
     if conn.execute('PRAGMA user_version').fetchone()[0] != 1:
         raise SchemaVersionError('지원하지 않는 DB 스키마 버전')
@@ -47,17 +48,33 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
             raise ConfigurationError('잘못된 출퇴근 설정') from exc
     service = AttendanceService(conn,device['branch_id'],device['device_id'],clock_monitor=clock_monitor)
     logger.info("DB_READY schema=1 mode=%s sound=%s", source, "ON" if sound else "OFF")
-    show_banner(device,source,emit)
-    if service.clock_state.get_hold():
+    clock_hold = bool(service.clock_state.get_hold())
+    if clock_hold:
         logger.warning("CLOCK_HOLD_ACTIVE")
-        emit("경고: 단말기 시간 차단 상태입니다. 태그는 검토용으로만 저장됩니다.")
-    else:
-        emit("Clock: LOCAL | 시간 검증: 로컬 편차 감시 (외부 동기화 검증 아님)")
+    backup_state = "OFF"
     if backup_worker is not None:
         try:
             backup_worker.start()
+            backup_state = "STARTED"
         except Exception as exc:
+            backup_state = "FAILED"
             logger.error("BACKUP_START_FAILED exception=%s", type(exc).__name__)
+    if presentation is None:
+        show_banner(device, source, emit, sound=sound, clock_hold=clock_hold,
+                    backup_state=backup_state)
+    else:
+        presentation.show_banner(device, source, sound=sound, clock_hold=clock_hold,
+                                 backup_state=backup_state)
+
+    def notice(message, *, level="info"):
+        if presentation is None:
+            emit(message)
+        else:
+            presentation.show_notice(message, level=level)
+
+    def safe_notice(message, *, level="error"):
+        _safe_notice(lambda msg: notice(msg, level=level), message)
+
     warned = False
 
     def notify(outcome, scan_no, *, committed, event_id=None):
@@ -73,7 +90,7 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
             ok = False
         if not ok and not warned:
             logger.warning("SOUND_UNAVAILABLE scan=%d", scan_no)
-            _safe_notice(emit, '경고: 비프음 재생 불가. 화면을 확인하세요.')
+            safe_notice('경고: 비프음 재생 불가. 화면을 확인하세요.', level='warning')
             warned = True
 
     scan_no = 0
@@ -83,11 +100,11 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
             scan = next(scans)
         except StopIteration:
             logger.info("INPUT_END received=%d", scan_no)
-            emit('프로그램 종료')
+            notice('프로그램 종료')
             return 0
         except Exception as exc:
             info = log_error(logger, exc, phase="INPUT", scan_no=scan_no+1, committed=False)
-            _safe_notice(emit, f'입력 오류 [{info.code}]: {info.message}')
+            safe_notice(f'입력 오류 [{info.code}]: {info.message}')
             notify("ERROR", scan_no+1, committed=False)
             return 1
         scan_no += 1
@@ -98,23 +115,26 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
             log_result(logger, exc.result, scan_no)
             info = log_error(logger, exc, phase="POST_COMMIT", scan_no=scan_no,
                              committed=True, event_id=exc.result.event_id)
-            _safe_notice(emit, f'저장 완료 후 내부 오류 [{info.code}]: 자동 재태그 금지. 관리자 확인 후 재시작하세요.')
+            safe_notice(f'저장 완료 후 내부 오류 [{info.code}]: 자동 재태그 금지. 관리자 확인 후 재시작하세요.')
             notify("ERROR", scan_no, committed=True, event_id=exc.result.event_id)
             return 1
         except Exception as exc:
             info = log_error(logger, exc, phase="PROCESS", scan_no=scan_no, committed=None)
-            _safe_notice(emit, f'처리 오류 [{info.code}]: 저장 성공을 확인할 수 없습니다. {info.message} 관리자 확인 후 재시작하세요.')
+            safe_notice(f'처리 오류 [{info.code}]: 저장 성공을 확인할 수 없습니다. {info.message} 관리자 확인 후 재시작하세요.')
             notify("ERROR", scan_no, committed=None)
             return 1
 
         # DB commit confirmed: output or sound cannot undo it.
         log_result(logger, result, scan_no)
         try:
-            emit(format_result(result))
+            if presentation is None:
+                emit(format_result(result))
+            else:
+                presentation.show_result(result)
         except Exception as exc:
             info = log_error(logger, exc, phase="OUTPUT", scan_no=scan_no,
                              committed=True, event_id=result.event_id)
-            _safe_notice(emit, f'저장 완료 후 화면 오류 [{info.code}]: 자동 재태그 금지. DB 확인 후 재시작하세요.')
+            safe_notice(f'저장 완료 후 화면 오류 [{info.code}]: 자동 재태그 금지. DB 확인 후 재시작하세요.')
             notify("ERROR", scan_no, committed=True, event_id=result.event_id)
             return 1
         notify(result.outcome, scan_no, committed=True, event_id=result.event_id)
@@ -127,6 +147,7 @@ def main(argv=None):
     parser.add_argument('--device-code',required=True)
     parser.add_argument('--hid',action='store_true',help='실제 출퇴근 기록 허용')
     parser.add_argument('--no-sound',action='store_true')
+    parser.add_argument('--plain',action='store_true',help='Rich 스타일 없이 일반 텍스트 출력')
     parser.add_argument('--log-dir',default=str(DEFAULT_LOG_DIR),help='운영 로그 디렉터리')
     parser.add_argument("--backup-dir", help="백업 저장 상위 폴더 (기본: DB 폴더/backups)")
     parser.add_argument("--backup-interval-minutes", type=int, default=DEFAULT_INTERVAL_MINUTES)
@@ -146,7 +167,14 @@ def main(argv=None):
     phase = "CONNECT"
     backup_worker = None
     try:
-        logger.info("APP_START step=12")
+        logger.info("APP_START step=16.1")
+        try:
+            presentation = create_presentation(plain=args.plain)
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            presentation = None
+            logger.warning("CLI_RICH_UNAVAILABLE exception=%s", type(exc).__name__)
+            _safe_notice(lambda msg: print(msg, file=sys.stderr),
+                         "Rich 화면 사용 불가: 일반 텍스트 모드로 실행합니다.")
         with closing(get_connection(args.db)) as conn:
             phase = "STARTUP"
             if not args.no_auto_backup:
@@ -156,7 +184,9 @@ def main(argv=None):
                 logger.warning("BACKUP_DISABLED")
             code = run(conn,args.branch_code,args.device_code,
                        source='HID' if args.hid else 'MANUAL_TEST',
-                       sound=not args.no_sound, logger=logger, backup_worker=backup_worker)
+                       sound=not args.no_sound, logger=logger, backup_worker=backup_worker,
+                       reader=input if presentation is None else presentation.read,
+                       presentation=presentation)
             phase = "CLEANUP"
         return code
     except KeyboardInterrupt:
