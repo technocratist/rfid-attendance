@@ -4,6 +4,7 @@ from app.cli.output_handler import format_result
 from app.infrastructure.sound_player import play_sound
 from app.models.attendance_result import AttendanceResult
 from attendance_cli import run
+from app.infrastructure.system_clock import ClockMonitor
 import test_attendance_service
 
 class OutputTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class CLITests(unittest.TestCase):
             self.assertFalse(self.db.in_transaction)
             sounds.append(outcome); return True
         with patch('attendance_cli.iter_rfid_inputs',return_value=iter([self.fixture.scan if source=='HID' else __import__('dataclasses').replace(self.fixture.scan,input_source=source)])):
-            code=run(self.db,'b','d',source=source,emit=lines.append,player=player)
+            code=run(self.db,'b','d',source=source,emit=lines.append,player=player,clock_monitor=ClockMonitor(self.fixture.scan.tagged_at,self.fixture.scan.received_monotonic))
         return code,lines,sounds
     def test_manual(self):
         code,lines,sounds=self.execute(); self.assertEqual((code,sounds),(0,['REVIEW'])); self.assertEqual(self.fixture.count('attendance_records'),0)

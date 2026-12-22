@@ -1,26 +1,27 @@
 """CLI presentation only; never changes attendance data."""
-from datetime import datetime, timezone, timedelta
+from app.infrastructure.system_clock import local_datetime
 import unicodedata
 
 LABELS = {'CHECK_IN':'출근 완료','CHECK_OUT':'퇴근 완료','DUPLICATE':'중복 태그',
           'UNREGISTERED':'미등록 카드','INACTIVE':'사용 불가','REVIEW':'관리자 검토 필요','INVALID':'잘못된 입력'}
-KST = timezone(timedelta(hours=9))
 
 def safe_text(value):
     return ''.join(c if not unicodedata.category(c).startswith('C') else '?' for c in str(value))
 
 def format_result(result):
-    stamp = datetime.fromtimestamp(result.tagged_at, KST).strftime('%Y-%m-%d %H:%M:%S')
+    stamp = local_datetime(result.tagged_at).strftime('%Y-%m-%d %H:%M:%S')
     parts = [f'[{stamp}] {LABELS.get(result.outcome, "알 수 없는 결과")}']
     if result.employee_name:
         parts.append(safe_text(result.employee_name))
     if result.reason:
         parts.append(safe_text(result.reason))
+    if result.clock_quality == "SUSPECT":
+        parts.append("시간 이상: SUSPECT")
     return ' | '.join(parts)
 
 def show_banner(device, source, emit=print):
     emit('========================================')
-    emit('RFID 출퇴근 관리 시스템 | STEP 09')
+    emit('RFID 출퇴근 관리 시스템 | STEP 11')
     emit(f'지점: {safe_text(device["branch_code"])} / 단말기: {safe_text(device["device_code"])}')
     emit(f'DB: CONNECTED | 입력 모드: {source}')
     if source == 'MANUAL_TEST':

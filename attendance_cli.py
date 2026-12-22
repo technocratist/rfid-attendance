@@ -1,4 +1,4 @@
-"""STEP 09 entry point. Explicit DB and device selection prevents accidental writes."""
+"""STEP 11 entry point. Explicit DB and device selection prevents accidental writes."""
 import argparse
 from contextlib import closing
 import sqlite3
@@ -12,7 +12,7 @@ from app.services.attendance_service import AttendanceService
 
 
 def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
-        reader=input, emit=print, player=play_sound):
+        reader=input, emit=print, player=play_sound, clock_monitor=None):
     if conn.execute('PRAGMA user_version').fetchone()[0] != 1:
         raise RuntimeError('지원하지 않는 DB 스키마 버전')
     device = conn.execute('''SELECT b.branch_id,b.branch_code,b.timezone,d.device_id,d.device_code,d.is_active
@@ -23,8 +23,12 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
     settings = SettingsRepository(conn)
     for key in ('duplicate_window_seconds','review_session_max_seconds'):
         settings.positive_int(key)
-    service = AttendanceService(conn,device['branch_id'],device['device_id'])
+    service = AttendanceService(conn,device['branch_id'],device['device_id'],clock_monitor=clock_monitor)
     show_banner(device,source,emit)
+    if service.clock_state.get_hold():
+        emit("경고: 단말기 시간 차단 상태입니다. 태그는 검토용으로만 저장됩니다.")
+    else:
+        emit("Clock: LOCAL | 시간 검증: 로컬 편차 감시 (외부 동기화 검증 아님)")
     warned = False
     def notify(outcome):
         nonlocal warned

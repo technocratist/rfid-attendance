@@ -4,6 +4,7 @@ from pathlib import Path
 from dataclasses import replace
 from app.models.rfid_input import RFIDInput
 from app.services.attendance_service import AttendanceService
+from app.infrastructure.system_clock import ClockMonitor
 
 class ServiceTests(unittest.TestCase):
     def setUp(self):
@@ -16,8 +17,8 @@ class ServiceTests(unittest.TestCase):
         INSERT INTO employees(employee_id,branch_id,employee_code,name,hired_on) VALUES ('e','b','e','Test','2026-01-01');
         INSERT INTO rfid_cards(card_id,branch_id,uid,card_number) VALUES ('c','b','0001234567','001');
         INSERT INTO card_assignments(assignment_id,branch_id,card_id,employee_id,assigned_at,assigned_by) VALUES ('as','b','c','e',100,'a');""")
-        self.service=AttendanceService(self.db,'b','d')
         self.scan=RFIDInput('0001234567','0001234567',1797520000,1.0,'HID')
+        self.service=AttendanceService(self.db,'b','d',clock_monitor=ClockMonitor(self.scan.tagged_at,self.scan.received_monotonic))
     def tearDown(self): self.db.close()
     def tag(self,offset=0,**kw): return self.service.process(replace(self.scan,tagged_at=self.scan.tagged_at+offset,received_monotonic=kw.pop("received_monotonic",1.0+offset),**kw))
     def count(self,table): return self.db.execute('SELECT count(*) FROM '+table).fetchone()[0]

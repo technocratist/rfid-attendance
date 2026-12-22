@@ -10,3 +10,4 @@ class AttendanceResult:
     employee_id: str | None = None
     employee_name: str | None = None
     record_id: str | None = None
+    clock_quality: str = "LOCAL"
