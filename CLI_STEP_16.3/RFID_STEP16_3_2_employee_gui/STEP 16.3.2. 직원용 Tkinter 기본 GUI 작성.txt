@@ -1,0 +1,117 @@
+STEP 16.3.2. 직원용 Tkinter 기본 GUI 작성
+- attendance_gui.py 실행 엔트리 작성
+- 메인 윈도우 작성
+- 대형 출근·퇴근 버튼 작성
+- 실시간 로그 출력 영역 작성
+- 창 크기에 따른 레이아웃 자동 조정
+
+STEP 16.3.2. 직원용 Tkinter 기본 GUI 작성
+STEP 16.3.1을 기반으로 직원 전용 출퇴근 GUI의 기본 화면을 구현했습니다. 기존 관리자 GUI와 분리된 독립적인 패키지 구조로 개발했습니다.
+
+
+
+1. 개발 현황
+개발 항목			상태
+attendance_gui.py 실행 엔트리	완료
+메인 윈도우		완료
+대형 출근·퇴근 버튼		완료
+실시간 로그 출력 영역		완료
+스크롤바 및 로그 색상 처리	완료
+창 크기에 따른 자동 레이아웃	작성 완료
+기존 CLI 호환성 테스트	통과
+실제 Windows GUI 화면 검증	검증 필요
+
+
+
+2. 화면 구성
+UI 세부 설정
+항목		설정
+기본 창 크기	900 × 600
+최소 창 크기	640 × 420
+출근 버튼		초록색
+퇴근 버튼		파란색
+버튼 크기		창 크기에 따라 자동 조절
+버튼 글자 크기	22~44pt 자동 조절
+로그 출력		날짜, 시각, 메시지
+화면 로그 최대 보관	최근 200개
+스크롤		신규 로그 출력 시 최신 위치로 이동
+로그 수정		불가능
+
+
+
+3. 프로젝트 구조
+RFID_Attendance_Agent/
+├── app/
+│   ├── cli/                         # 기존 CLI
+│   ├── employee_gui/                # 신규 직원용 GUI
+│   │   ├── __init__.py
+│   │   ├── main_window.py
+│   │   ├── log_buffer.py
+│   │   └── log_view.py
+│   ├── gui/                         # 기존 관리자 GUI
+│   ├── services/
+│   └── repositories/
+│
+├── tests/
+│   └── test_employee_gui.py         # 신규 테스트
+│
+├── attendance_cli.py
+├── attendance_gui.py                # 신규 실행 엔트리
+├── admin_gui.py
+├── STEP16_3_2_README.md
+└── STEP16_3_2_TEST_RESULTS.txt
+
+신규 파일 역할
+파일			역할
+attendance_gui.py		직원용 GUI 실행 및 초기화
+main_window.py		메인 창, 버튼, 반응형 레이아웃
+log_buffer.py		날짜·시각 처리 및 로그 보관 개수 관리
+log_view.py		읽기 전용 컬러 로그 화면
+test_employee_gui.py	GUI 및 로그 기능 테스트
+
+
+
+4. 프로그램 실행 방법
+ZIP 파일을 기존 프로젝트 루트에 압축 해제한 후 다음 명령어를 실행합니다.
+
+// 가상환경 활성화 상태
+python attendance_gui.py
+// 가상환경 비활성화 상태
+.\.venv\Scripts\python.exe attendance_gui.py
+
+Tkinter는 Python 표준 라이브러리이므로 별도의 신규 패키지 설치는 필요하지 않습니다.
+
+현재 단계에서는 출근·퇴근 버튼을 클릭하면 화면 테스트 메시지만 출력합니다. 실제 RFID 처리나 출퇴근 DB 저장은 수행하지 않습니다.
+
+
+
+5. DB 및 기존 시스템 변경사항
+항목			변경 여부
+SQLite 스키마		변경 없음
+기존 AttendanceService	변경 없음
+기존 Repository		변경 없음
+기존 CLI			변경 없음
+관리자 GUI		변경 없음
+DB 마이그레이션		불필요
+
+
+
+6. 테스트 결과
+실제 GUI 디스플레이가 없는 환경이므로 위젯 배치 및 크기 변경과 관련된 실제 화면 테스트 7개는 건너뛰었습니다. 해당 테스트 코드도 ZIP에 포함했습니다.
+
+// 신규 테스트 실행
+python -m unittest discover -s tests -p "test_employee_gui.py" -v
+// 전체 테스트 실행
+python -m unittest discover -s tests -v
+
+Windows 화면 확인 항목
+- [ ] GUI 정상 실행
+- [ ] 출근·퇴근 버튼 클릭 시 로그 출력
+- [ ] 창 확대·축소 시 버튼과 로그 영역 크기 자동 조정
+- [ ] 최대화 및 최소 크기에서 화면 잘림 여부 확인
+- [ ] 한글 글꼴 및 색상 정상 출력
+- [ ] 프로그램 종료 시 오류 없음
+
+
+
+git commit -m "feat: add employee attendance Tkinter GUI shell"
