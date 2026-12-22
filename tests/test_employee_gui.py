@@ -299,13 +299,25 @@ class RealTkWindowTests(unittest.TestCase):
         self.assertTrue(all(b>a for a,b in zip(sizes[0],sizes[1])),sizes)
 
     def test_real_log_scrolls_to_newest(self):
-        w=self.window()
+        w = self.window()
+
         self.root.geometry("640x420")
-        for i in range(100):
-            w.append_log(f"test {i}", timestamp=T+i)
+
+        # 창 크기 및 레이아웃 변경 반영
         self.root.update_idletasks()
         self.root.update()
-        self.assertAlmostEqual(w.log_view.text.yview()[1],1.0,places=2)
+
+        for i in range(100):
+            w.append_log(f"test {i}", timestamp=T+i)
+
+        self.root.update_idletasks()
+        self.root.update()
+
+        self.assertAlmostEqual(
+            w.log_view.text.yview()[1],
+            1.0,
+            places=2
+        )
 
 
 if __name__ == "__main__":
