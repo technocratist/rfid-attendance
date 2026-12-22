@@ -126,6 +126,7 @@ def main(argv=None, *, cli_main=None, console_check=None, runtime_dir=None):
     if args.backup_keep is not None:
         cli_args.append(f"--backup-keep={args.backup_keep}")
 
+    from app.infrastructure.attendance_recovery import run_locked_cli, RecoveryRequired
     try:
         # Separate guards prevent another launcher in the same project (shared
         # rotating logs) or another copy of the project using the same DB.
@@ -133,11 +134,18 @@ def main(argv=None, *, cli_main=None, console_check=None, runtime_dir=None):
             with instance_lock(db.with_name(db.name + ".rfid-launcher.lock")):
                 if cli_main is None:
                     from attendance_cli import main as cli_main
-                return cli_main(cli_args)
+                check_config(db, args.branch_code, args.device_code)
+                return run_locked_cli(db, args.branch_code, args.device_code,
+                                      lambda lifecycle: cli_main(cli_args, lifecycle=lifecycle))
     except AlreadyRunning:
         print("STARTUP_ALREADY_RUNNING: close the other launcher before starting.", file=sys.stderr)
         return 4
-    except OSError:
+    except RecoveryRequired:
+        print("RECOVERY_REQUIRED: DB/로그 확인 후 관리자 복구 확인이 필요합니다.", file=sys.stderr)
+        return 20
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, sqlite3.Error, RuntimeError, ValueError):
         print("STARTUP_IO_ERROR: check files, permissions, DB and logs before restarting.", file=sys.stderr)
         return 5
 

@@ -1,0 +1,491 @@
+STEP 16.3.6 — regression test results
+Python: Python 3.12.16
+Rich: 13.9.4
+Environment: Linux; no graphical display. Real Windows Tkinter and RFID hardware not tested.
+Command: PYTHONPATH=/usr/lib/python3/dist-packages python -m unittest discover -s tests -v
+
+test_alternate_initial_page (test_admin_gui.AdminGuiTests.test_alternate_initial_page) ... skipped 'No graphical DISPLAY available'
+test_custom_page_factory (test_admin_gui.AdminGuiTests.test_custom_page_factory) ... skipped 'No graphical DISPLAY available'
+test_every_sidebar_button (test_admin_gui.AdminGuiTests.test_every_sidebar_button) ... skipped 'No graphical DISPLAY available'
+test_home_shortcuts (test_admin_gui.AdminGuiTests.test_home_shortcuts) ... skipped 'No graphical DISPLAY available'
+test_lazy_and_cached_pages (test_admin_gui.AdminGuiTests.test_lazy_and_cached_pages) ... skipped 'No graphical DISPLAY available'
+test_minimum_size_content_inside_window (test_admin_gui.AdminGuiTests.test_minimum_size_content_inside_window) ... skipped 'No graphical DISPLAY available'
+test_navigating_never_connects_database (test_admin_gui.AdminGuiTests.test_navigating_never_connects_database) ... skipped 'No graphical DISPLAY available'
+test_placeholder_home_button (test_admin_gui.AdminGuiTests.test_placeholder_home_button) ... skipped 'No graphical DISPLAY available'
+test_same_page_noop (test_admin_gui.AdminGuiTests.test_same_page_noop) ... skipped 'No graphical DISPLAY available'
+test_show_hide_hooks (test_admin_gui.AdminGuiTests.test_show_hide_hooks) ... skipped 'No graphical DISPLAY available'
+test_starts_home (test_admin_gui.AdminGuiTests.test_starts_home) ... skipped 'No graphical DISPLAY available'
+test_unknown_page_keeps_visible_frame (test_admin_gui.AdminGuiTests.test_unknown_page_keeps_visible_frame) ... skipped 'No graphical DISPLAY available'
+test_already_working_never_closes_even_after_debounce_window (test_attendance_actions.AttendanceActionTests.test_already_working_never_closes_even_after_debounce_window) ... ok
+test_caller_transaction_not_committed_or_rolled_back (test_attendance_actions.AttendanceActionTests.test_caller_transaction_not_committed_or_rolled_back) ... ok
+test_check_in_opens_one_record_and_links_event (test_attendance_actions.AttendanceActionTests.test_check_in_opens_one_record_and_links_event) ... ok
+test_check_out_closes_same_record_and_links_event (test_attendance_actions.AttendanceActionTests.test_check_out_closes_same_record_and_links_event) ... ok
+test_checkout_crosses_midnight_preserves_original_work_date (test_attendance_actions.AttendanceActionTests.test_checkout_crosses_midnight_preserves_original_work_date) ... ok
+test_checkout_without_open_session_never_opens_record (test_attendance_actions.AttendanceActionTests.test_checkout_without_open_session_never_opens_record) ... ok
+test_clock_reversal_and_persistent_hold_precede_requested_action (test_attendance_actions.AttendanceActionTests.test_clock_reversal_and_persistent_hold_precede_requested_action) ... ok
+test_close_failure_rolls_back_both_event_and_record (test_attendance_actions.AttendanceActionTests.test_close_failure_rolls_back_both_event_and_record) ... ok
+test_concurrent_explicit_checkins_allow_only_one_open_row (test_attendance_actions.AttendanceActionTests.test_concurrent_explicit_checkins_allow_only_one_open_row) ... ok
+test_concurrent_explicit_checkouts_cannot_reopen_closed_session (test_attendance_actions.AttendanceActionTests.test_concurrent_explicit_checkouts_cannot_reopen_closed_session) ... ok
+test_duplicate_after_checkout_preserves_completed_row (test_attendance_actions.AttendanceActionTests.test_duplicate_after_checkout_preserves_completed_row) ... ok
+test_duplicate_even_if_opposite_action_selected_and_sliding_window (test_attendance_actions.AttendanceActionTests.test_duplicate_even_if_opposite_action_selected_and_sliding_window) ... ok
+test_duplicate_same_action_keeps_open (test_attendance_actions.AttendanceActionTests.test_duplicate_same_action_keeps_open) ... ok
+test_duplicate_survives_service_restart (test_attendance_actions.AttendanceActionTests.test_duplicate_survives_service_restart) ... ok
+test_exact_session_maximum_is_allowed (test_attendance_actions.AttendanceActionTests.test_exact_session_maximum_is_allowed) ... ok
+test_explicit_new_checkin_after_checkout_is_allowed (test_attendance_actions.AttendanceActionTests.test_explicit_new_checkin_after_checkout_is_allowed) ... ok
+test_inactive_device_never_transitions (test_attendance_actions.AttendanceActionTests.test_inactive_device_never_transitions) ... ok
+test_invalid_action_fails_before_clock_db_or_fallback (test_attendance_actions.AttendanceActionTests.test_invalid_action_fails_before_clock_db_or_fallback) ... ok
+test_legacy_auto_default_and_explicit_auto_can_toggle (test_attendance_actions.AttendanceActionTests.test_legacy_auto_default_and_explicit_auto_can_toggle) ... ok
+test_legacy_cli_run_still_toggles_with_real_service (test_attendance_actions.AttendanceActionTests.test_legacy_cli_run_still_toggles_with_real_service) ... ok
+test_manual_test_cannot_open_or_close (test_attendance_actions.AttendanceActionTests.test_manual_test_cannot_open_or_close) ... ok
+test_new_rejection_reasons_allowed_in_redacted_file_log (test_attendance_actions.AttendanceActionTests.test_new_rejection_reasons_allowed_in_redacted_file_log) ... ok
+test_open_failure_rolls_back_both_event_and_record (test_attendance_actions.AttendanceActionTests.test_open_failure_rolls_back_both_event_and_record) ... ok
+test_other_employee_does_not_share_debounce (test_attendance_actions.AttendanceActionTests.test_other_employee_does_not_share_debounce) ... ok
+test_outside_employment_never_transitions (test_attendance_actions.AttendanceActionTests.test_outside_employment_never_transitions) ... ok
+test_overlong_session_never_auto_closes_in_either_explicit_mode (test_attendance_actions.AttendanceActionTests.test_overlong_session_never_auto_closes_in_either_explicit_mode) ... ok
+test_post_commit_failure_does_not_rollback_or_invite_replay (test_attendance_actions.AttendanceActionTests.test_post_commit_failure_does_not_rollback_or_invite_replay) ... ok
+test_repeated_checkout_after_window_does_not_create_checkin (test_attendance_actions.AttendanceActionTests.test_repeated_checkout_after_window_does_not_create_checkin) ... ok
+test_review_session_stays_unmodified (test_attendance_actions.AttendanceActionTests.test_review_session_stays_unmodified) ... ok
+test_unknown_invalid_unassigned_disabled_cards_still_rejected (test_attendance_actions.AttendanceActionTests.test_unknown_invalid_unassigned_disabled_cards_still_rejected) ... ok
+test_wrong_checkin_does_not_extend_debounce (test_attendance_actions.AttendanceActionTests.test_wrong_checkin_does_not_extend_debounce) ... ok
+test_wrong_initial_choice_does_not_block_immediate_correction (test_attendance_actions.AttendanceActionTests.test_wrong_initial_choice_does_not_block_immediate_correction) ... ok
+test_exact_maximum (test_attendance_policy.IntegrationTests.test_exact_maximum) ... ok
+test_forward_clock (test_attendance_policy.IntegrationTests.test_forward_clock) ... ok
+test_invalid_setting (test_attendance_policy.IntegrationTests.test_invalid_setting) ... ok
+test_restart (test_attendance_policy.IntegrationTests.test_restart) ... ok
+test_sliding (test_attendance_policy.IntegrationTests.test_sliding) ... ok
+test_boundary (test_attendance_policy.PolicyTests.test_boundary) ... ok
+test_guard_isolation (test_attendance_policy.PolicyTests.test_guard_isolation) ... ok
+test_review (test_attendance_policy.PolicyTests.test_review) ... ok
+test_clock (test_attendance_service.ServiceTests.test_clock) ... ok
+test_cycle (test_attendance_service.ServiceTests.test_cycle) ... ok
+test_duplicate (test_attendance_service.ServiceTests.test_duplicate) ... ok
+test_inactive (test_attendance_service.ServiceTests.test_inactive) ... ok
+test_invalid (test_attendance_service.ServiceTests.test_invalid) ... ok
+test_long (test_attendance_service.ServiceTests.test_long) ... ok
+test_manual (test_attendance_service.ServiceTests.test_manual) ... ok
+test_overnight (test_attendance_service.ServiceTests.test_overnight) ... ok
+test_rollback (test_attendance_service.ServiceTests.test_rollback) ... ok
+test_unknown (test_attendance_service.ServiceTests.test_unknown) ... ok
+test_action_and_table_allowlists (test_audit_service.AuditTests.test_action_and_table_allowlists) ... ok
+test_admin_cannot_use_generic_update_to_clear_clock (test_audit_service.AuditTests.test_admin_cannot_use_generic_update_to_clear_clock) ... ok
+test_all_snapshot_queries_match_schema (test_audit_service.AuditTests.test_all_snapshot_queries_match_schema) ... ok
+test_arbitrary_json_disallowed_or_redacted (test_audit_service.AuditTests.test_arbitrary_json_disallowed_or_redacted) ... ok
+test_attendance_correction_records_both_times (test_audit_service.AuditTests.test_attendance_correction_records_both_times) ... ok
+test_audit_insert_failure_rolls_back_business_change (test_audit_service.AuditTests.test_audit_insert_failure_rolls_back_business_change) ... ok
+test_branch_target_scope_and_filtered_read (test_audit_service.AuditTests.test_branch_target_scope_and_filtered_read) ... ok
+test_caught_audit_failure_still_rolls_back_savepoint (test_audit_service.AuditTests.test_caught_audit_failure_still_rolls_back_savepoint) ... ok
+test_clock_release_existing_contract (test_audit_service.AuditTests.test_clock_release_existing_contract) ... ok
+test_creation_uid_redacted (test_audit_service.AuditTests.test_creation_uid_redacted) ... ok
+test_employee_snapshot (test_audit_service.AuditTests.test_employee_snapshot) ... ok
+test_existing_append_only_triggers (test_audit_service.AuditTests.test_existing_append_only_triggers) ... ok
+test_filter_paging_and_time_limits (test_audit_service.AuditTests.test_filter_paging_and_time_limits) ... ok
+test_inactive_unknown_admin_refused (test_audit_service.AuditTests.test_inactive_unknown_admin_refused) ... ok
+test_inherited_branch_scope (test_audit_service.AuditTests.test_inherited_branch_scope) ... ok
+test_multi_change_atomic_failure (test_audit_service.AuditTests.test_multi_change_atomic_failure) ... ok
+test_password_hash_redacted (test_audit_service.AuditTests.test_password_hash_redacted) ... ok
+test_physical_delete_rejected (test_audit_service.AuditTests.test_physical_delete_rejected) ... ok
+test_private_only_change_tracks_fields_not_names_phones (test_audit_service.AuditTests.test_private_only_change_tracks_fields_not_names_phones) ... ok
+test_query_filter_is_parameterized (test_audit_service.AuditTests.test_query_filter_is_parameterized) ... ok
+test_rollback_on_noop_or_blank_reason (test_audit_service.AuditTests.test_rollback_on_noop_or_blank_reason) ... ok
+test_setting_values (test_audit_service.AuditTests.test_setting_values) ... ok
+test_transaction_required (test_audit_service.AuditTests.test_transaction_required) ... ok
+test_change_mismatch_stays_in_dialog (test_auth_gui.AuthGuiTests.test_change_mismatch_stays_in_dialog) ... skipped 'No graphical DISPLAY available'
+test_navigation_revokes_disabled_admin (test_auth_gui.AuthGuiTests.test_navigation_revokes_disabled_admin) ... skipped 'No graphical DISPLAY available'
+test_password_change_relogin (test_auth_gui.AuthGuiTests.test_password_change_relogin) ... skipped 'No graphical DISPLAY available'
+test_password_entry_masked (test_auth_gui.AuthGuiTests.test_password_entry_masked) ... skipped 'No graphical DISPLAY available'
+test_protected_constructor_rejects_no_session (test_auth_gui.AuthGuiTests.test_protected_constructor_rejects_no_session) ... skipped 'No graphical DISPLAY available'
+test_requested_initial_page_still_requires_login (test_auth_gui.AuthGuiTests.test_requested_initial_page_still_requires_login) ... skipped 'No graphical DISPLAY available'
+test_uninitialized_gui_has_no_bootstrap_or_menu (test_auth_gui.AuthGuiTests.test_uninitialized_gui_has_no_bootstrap_or_menu) ... skipped 'No graphical DISPLAY available'
+test_valid_login_and_logout_destroys_menu (test_auth_gui.AuthGuiTests.test_valid_login_and_logout_destroys_menu) ... skipped 'No graphical DISPLAY available'
+test_bootstrap_cannot_overwrite (test_auth_service.AuthServiceTests.test_bootstrap_cannot_overwrite) ... ok
+test_bootstrap_preserves_inactive_legacy_record_audits (test_auth_service.AuthServiceTests.test_bootstrap_preserves_inactive_legacy_record_audits) ... ok
+test_bootstrap_rollback_when_audit_insert_fails (test_auth_service.AuthServiceTests.test_bootstrap_rollback_when_audit_insert_fails) ... ok
+test_change_policy_and_same_password (test_auth_service.AuthServiceTests.test_change_policy_and_same_password) ... ok
+test_change_preserves_id_audits_and_revokes_both_sessions (test_auth_service.AuthServiceTests.test_change_preserves_id_audits_and_revokes_both_sessions) ... ok
+test_change_requires_session_and_current_password (test_auth_service.AuthServiceTests.test_change_requires_session_and_current_password) ... ok
+test_change_rollback_when_audit_insert_fails (test_auth_service.AuthServiceTests.test_change_rollback_when_audit_insert_fails) ... ok
+test_existing_malformed_hash_not_overwritten (test_auth_service.AuthServiceTests.test_existing_malformed_hash_not_overwritten) ... ok
+test_failed_login_clears_prior_session (test_auth_service.AuthServiceTests.test_failed_login_clears_prior_session) ... ok
+test_inactive_revokes_session_and_denies_login (test_auth_service.AuthServiceTests.test_inactive_revokes_session_and_denies_login) ... ok
+test_init_cli_mismatch_then_success_without_password_output (test_auth_service.AuthServiceTests.test_init_cli_mismatch_then_success_without_password_output) ... ok
+test_init_cli_refuses_noninteractive (test_auth_service.AuthServiceTests.test_init_cli_refuses_noninteractive) ... ok
+test_lockout_persists_across_service_restarts (test_auth_service.AuthServiceTests.test_lockout_persists_across_service_restarts) ... ok
+test_login_identity_and_logout (test_auth_service.AuthServiceTests.test_login_identity_and_logout) ... ok
+test_malformed_throttle_fails_closed (test_auth_service.AuthServiceTests.test_malformed_throttle_fails_closed) ... ok
+test_missing_db_not_created (test_auth_service.AuthServiceTests.test_missing_db_not_created) ... ok
+test_multiple_branches_require_context (test_auth_service.AuthServiceTests.test_multiple_branches_require_context) ... ok
+test_no_admin_never_authenticates (test_auth_service.AuthServiceTests.test_no_admin_never_authenticates) ... ok
+test_other_active_account_blocks_bootstrap (test_auth_service.AuthServiceTests.test_other_active_account_blocks_bootstrap) ... ok
+test_parallel_at_fifth_failure_not_bypassed (test_auth_service.AuthServiceTests.test_parallel_at_fifth_failure_not_bypassed) ... ok
+test_success_resets_failures (test_auth_service.AuthServiceTests.test_success_resets_failures) ... ok
+test_hash_uses_random_salt_and_verifies (test_auth_service.PasswordTests.test_hash_uses_random_salt_and_verifies) ... ok
+test_oversized_input_rejected (test_auth_service.PasswordTests.test_oversized_input_rejected) ... ok
+test_password_limits (test_auth_service.PasswordTests.test_password_limits) ... ok
+test_reject_unknown_hash_and_unbounded_cost (test_auth_service.PasswordTests.test_reject_unknown_hash_and_unbounded_cost) ... ok
+test_unicode_nfc_and_no_strip (test_auth_service.PasswordTests.test_unicode_nfc_and_no_strip) ... ok
+test_auto_failure_nonfatal_and_no_secrets (test_backup.BackupTests.test_auto_failure_nonfatal_and_no_secrets) ... ok
+test_auto_worker_while_input_idle (test_backup.BackupTests.test_auto_worker_while_input_idle) ... ok
+test_cancelled_preserves_previous (test_backup.BackupTests.test_cancelled_preserves_previous) ... ok
+test_cli_manual_commands (test_backup.BackupTests.test_cli_manual_commands) ... ok
+test_cli_opt_out (test_backup.BackupTests.test_cli_opt_out) ... ok
+test_cli_requires_restore_confirmation (test_backup.BackupTests.test_cli_requires_restore_confirmation) ... ok
+test_corrupted_checksum_refused (test_backup.BackupTests.test_corrupted_checksum_refused) ... ok
+test_fk_violation_refused (test_backup.BackupTests.test_fk_violation_refused) ... ok
+test_insufficient_disk_space_preserves_old_backup (test_backup.BackupTests.test_insufficient_disk_space_preserves_old_backup) ... ok
+test_integrity_check_even_if_digest_recomputed (test_backup.BackupTests.test_integrity_check_even_if_digest_recomputed) ... ok
+test_missing_db_does_not_create (test_backup.BackupTests.test_missing_db_does_not_create) ... ok
+test_missing_schema_object_refused (test_backup.BackupTests.test_missing_schema_object_refused) ... ok
+test_no_overwrite_existing (test_backup.BackupTests.test_no_overwrite_existing) ... ok
+test_no_overwrite_race (test_backup.BackupTests.test_no_overwrite_race) ... ok
+test_partial_publish_never_visible (test_backup.BackupTests.test_partial_publish_never_visible) ... ok
+test_paths_isolated_even_same_filename (test_backup.BackupTests.test_paths_isolated_even_same_filename) ... ok
+test_process_killed_mid_backup_previous_survives (test_backup.BackupTests.test_process_killed_mid_backup_previous_survives) ... ok
+test_process_lock (test_backup.BackupTests.test_process_lock) ... ok
+test_recent_invalid_snapshot_does_not_skip (test_backup.BackupTests.test_recent_invalid_snapshot_does_not_skip) ... ok
+test_recent_verified_snapshot_skips (test_backup.BackupTests.test_recent_verified_snapshot_skips) ... ok
+test_restore_existing_sidecar_refused (test_backup.BackupTests.test_restore_existing_sidecar_refused) ... ok
+test_restore_inside_bundle_refused (test_backup.BackupTests.test_restore_inside_bundle_refused) ... ok
+test_restore_produces_wal_and_preserves_source (test_backup.BackupTests.test_restore_produces_wal_and_preserves_source) ... ok
+test_restore_real_attendance_and_session (test_backup.BackupTests.test_restore_real_attendance_and_session) ... ok
+test_retention_and_unknown_files (test_backup.BackupTests.test_retention_and_unknown_files) ... ok
+test_retention_preserves_corrupt_old_copy (test_backup.BackupTests.test_retention_preserves_corrupt_old_copy) ... ok
+test_schema_version_refused (test_backup.BackupTests.test_schema_version_refused) ... ok
+test_sidecar_refused (test_backup.BackupTests.test_sidecar_refused) ... ok
+test_snapshot_consistency_under_concurrent_writer (test_backup.BackupTests.test_snapshot_consistency_under_concurrent_writer) ... ok
+test_uncommitted_rows_excluded (test_backup.BackupTests.test_uncommitted_rows_excluded) ... ok
+test_wal_uncheckpointed_committed_data (test_backup.BackupTests.test_wal_uncheckpointed_committed_data) ... ok
+test_worker_periodic_attempt_with_fake_wait (test_backup.BackupTests.test_worker_periodic_attempt_with_fake_wait) ... ok
+test_wrong_manifest_refused (test_backup.BackupTests.test_wrong_manifest_refused) ... ok
+test_bad_device (test_cli_output.CLITests.test_bad_device) ... ok
+test_hid (test_cli_output.CLITests.test_hid) ... ok
+test_manual (test_cli_output.CLITests.test_manual) ... ok
+test_rollback (test_cli_output.CLITests.test_rollback) ... ok
+test_disabled (test_cli_output.OutputTests.test_disabled) ... ok
+test_failure (test_cli_output.OutputTests.test_failure) ... ok
+test_format (test_cli_output.OutputTests.test_format) ... ok
+test_sound (test_cli_output.OutputTests.test_sound) ... ok
+test_clock_hold_persists_then_audited_release (test_cli_recovery.RecoveryTests.test_clock_hold_persists_then_audited_release) ... ok
+test_db_busy_recovery (test_cli_recovery.RecoveryTests.test_db_busy_recovery) ... ok
+test_diagnostic_cli_healthy_database (test_cli_recovery.RecoveryTests.test_diagnostic_cli_healthy_database) ... ok
+test_diagnostic_cli_refuses_missing_database (test_cli_recovery.RecoveryTests.test_diagnostic_cli_refuses_missing_database) ... ok
+test_diagnostic_detects_foreign_key_violation (test_cli_recovery.RecoveryTests.test_diagnostic_detects_foreign_key_violation) ... ok
+test_diagnostic_refuses_write_connection (test_cli_recovery.RecoveryTests.test_diagnostic_refuses_write_connection) ... ok
+test_diagnostic_reports_clock_hold (test_cli_recovery.RecoveryTests.test_diagnostic_reports_clock_hold) ... ok
+test_duplicate_sliding_window_survives_restarts (test_cli_recovery.RecoveryTests.test_duplicate_sliding_window_survives_restarts) ... ok
+test_invalid_db_refused_without_rewrite (test_cli_recovery.RecoveryTests.test_invalid_db_refused_without_rewrite) ... ok
+test_killed_after_checkout_commit_preserves_completion (test_cli_recovery.RecoveryTests.test_killed_after_checkout_commit_preserves_completion) ... ok
+test_killed_after_commit_before_log_preserves_checkin (test_cli_recovery.RecoveryTests.test_killed_after_commit_before_log_preserves_checkin) ... ok
+test_killed_after_mutation_before_checkin_commit (test_cli_recovery.RecoveryTests.test_killed_after_mutation_before_checkin_commit) ... ok
+test_killed_before_checkout_commit_preserves_open (test_cli_recovery.RecoveryTests.test_killed_before_checkout_commit_preserves_open) ... ok
+test_late_retag_is_not_idempotent_known_limit (test_cli_recovery.RecoveryTests.test_late_retag_is_not_idempotent_known_limit) ... ok
+test_launcher_rejects_second_and_recovers_after_kill (test_cli_recovery.RecoveryTests.test_launcher_rejects_second_and_recovers_after_kill) ... ok
+test_log_startup_failure_blocks_writes (test_cli_recovery.RecoveryTests.test_log_startup_failure_blocks_writes) ... ok
+test_long_open_session_not_automatically_closed (test_cli_recovery.RecoveryTests.test_long_open_session_not_automatically_closed) ... ok
+test_manual_test_after_restart_does_not_toggle (test_cli_recovery.RecoveryTests.test_manual_test_after_restart_does_not_toggle) ... ok
+test_missing_db_refused_without_creation (test_cli_recovery.RecoveryTests.test_missing_db_refused_without_creation) ... ok
+test_normal_restart_uses_same_open_record (test_cli_recovery.RecoveryTests.test_normal_restart_uses_same_open_record) ... ok
+test_read_only_diagnostic_and_privacy (test_cli_recovery.RecoveryTests.test_read_only_diagnostic_and_privacy) ... ok
+test_reference_backup_snapshot_restores_only_saved_state (test_cli_recovery.RecoveryTests.test_reference_backup_snapshot_restores_only_saved_state) ... ok
+test_restart_across_midnight (test_cli_recovery.RecoveryTests.test_restart_across_midnight) ... ok
+test_step14_restore_before_postcommit_crash_does_not_replay_or_replace (test_cli_recovery.RecoveryTests.test_step14_restore_before_postcommit_crash_does_not_replay_or_replace) ... ok
+test_step14_verified_restore_and_launcher_restart_after_precommit_crash (test_cli_recovery.RecoveryTests.test_step14_verified_restore_and_launcher_restart_after_precommit_crash) ... ok
+test_transaction_failure_rolls_back_then_restart (test_cli_recovery.RecoveryTests.test_transaction_failure_rolls_back_then_restart) ... ok
+test_disabled_button_cannot_activate (test_employee_button_state.RoundedButtonTests.test_disabled_button_cannot_activate) ... ok
+test_drag_outside_does_not_invoke (test_employee_button_state.RoundedButtonTests.test_drag_outside_does_not_invoke) ... ok
+test_focus_loss_clears_pressed_state (test_employee_button_state.RoundedButtonTests.test_focus_loss_clears_pressed_state) ... ok
+test_press_and_release_inside_invokes_once (test_employee_button_state.RoundedButtonTests.test_press_and_release_inside_invokes_once) ... ok
+test_radius_clamp_within_box (test_employee_button_state.RoundedButtonTests.test_radius_clamp_within_box) ... ok
+test_space_click_and_repeated_keypress (test_employee_button_state.RoundedButtonTests.test_space_click_and_repeated_keypress) ... ok
+test_actual_thread_does_not_block_and_coalesces_rapid_clicks (test_employee_button_state.SoundTests.test_actual_thread_does_not_block_and_coalesces_rapid_clicks) ... ok
+test_audio_failure_warning_once_and_no_retries (test_employee_button_state.SoundTests.test_audio_failure_warning_once_and_no_retries) ... ok
+test_distinct_click_tone (test_employee_button_state.SoundTests.test_distinct_click_tone) ... ok
+test_no_sound_and_closed_do_not_spawn_worker (test_employee_button_state.SoundTests.test_no_sound_and_closed_do_not_spawn_worker) ... ok
+test_thread_start_failure_does_not_escape (test_employee_button_state.SoundTests.test_thread_start_failure_does_not_escape) ... ok
+test_cancel_idempotent (test_employee_button_state.StateTests.test_cancel_idempotent) ... ok
+test_click_after_expiry_is_fresh_selection (test_employee_button_state.StateTests.test_click_after_expiry_is_fresh_selection) ... ok
+test_exact_expiry_before_consume (test_employee_button_state.StateTests.test_exact_expiry_before_consume) ... ok
+test_initial_idle_and_no_selection_cannot_process (test_employee_button_state.StateTests.test_initial_idle_and_no_selection_cannot_process) ... ok
+test_invalid_click_does_not_arm (test_employee_button_state.StateTests.test_invalid_click_does_not_arm) ... ok
+test_invalid_clock_fails_without_arming (test_employee_button_state.StateTests.test_invalid_clock_fails_without_arming) ... ok
+test_invalid_timeout_rejected (test_employee_button_state.StateTests.test_invalid_timeout_rejected) ... ok
+test_one_shot_processing_and_no_timeout_while_busy (test_employee_button_state.StateTests.test_one_shot_processing_and_no_timeout_while_busy) ... ok
+test_other_action_replaces_and_restarts_timeout (test_employee_button_state.StateTests.test_other_action_replaces_and_restarts_timeout) ... ok
+test_restart_has_no_pending_action (test_employee_button_state.StateTests.test_restart_has_no_pending_action) ... ok
+test_same_selection_cancels (test_employee_button_state.StateTests.test_same_selection_cancels) ... ok
+test_stale_or_forged_completion_cannot_reset_newer_request (test_employee_button_state.StateTests.test_stale_or_forged_completion_cannot_reset_newer_request) ... ok
+test_cleanup_on_event_loop_exception (test_employee_gui.EntryTests.test_cleanup_on_event_loop_exception) ... ok
+test_entrypoint_constructs_window_and_runs_event_loop (test_employee_gui.EntryTests.test_entrypoint_constructs_window_and_runs_event_loop) ... ok
+test_gui_import_does_not_import_db_or_attendance_service (test_employee_gui.EntryTests.test_gui_import_does_not_import_db_or_attendance_service) ... ok
+test_help_does_not_initialize_tk (test_employee_gui.EntryTests.test_help_does_not_initialize_tk) ... ok
+test_hid_diagnostic_does_not_run_live_db (test_employee_gui.EntryTests.test_hid_diagnostic_does_not_run_live_db) ... ok
+test_no_display_reports_error_without_constructing_window (test_employee_gui.EntryTests.test_no_display_reports_error_without_constructing_window) ... ok
+test_no_sound_flag_forwarded (test_employee_gui.EntryTests.test_no_sound_flag_forwarded) ... ok
+test_unknown_arguments_rejected_before_tk (test_employee_gui.EntryTests.test_unknown_arguments_rejected_before_tk) ... ok
+test_buttons_emit_exact_explicit_actions (test_employee_gui.HeadlessWindowTests.test_buttons_emit_exact_explicit_actions) ... ok
+test_callback_error_cancels_selection_without_success (test_employee_gui.HeadlessWindowTests.test_callback_error_cancels_selection_without_success) ... ok
+test_child_focus_change_does_not_cancel_but_window_loss_does (test_employee_gui.HeadlessWindowTests.test_child_focus_change_does_not_cancel_but_window_loss_does) ... ok
+test_close_cancels_jobs_and_disables_new_intents (test_employee_gui.HeadlessWindowTests.test_close_cancels_jobs_and_disables_new_intents) ... ok
+test_default_buttons_only_show_preview_messages (test_employee_gui.HeadlessWindowTests.test_default_buttons_only_show_preview_messages) ... ok
+test_expired_selection_cannot_be_consumed_even_before_timer_callback (test_employee_gui.HeadlessWindowTests.test_expired_selection_cannot_be_consumed_even_before_timer_callback) ... ok
+test_feedback_failure_only_warns_and_keeps_selection (test_employee_gui.HeadlessWindowTests.test_feedback_failure_only_warns_and_keeps_selection) ... ok
+test_layout_configures_equal_columns_resizable_rows_and_minimum (test_employee_gui.HeadlessWindowTests.test_layout_configures_equal_columns_resizable_rows_and_minimum) ... ok
+test_processing_consumes_selection_disables_buttons_and_returns_idle (test_employee_gui.HeadlessWindowTests.test_processing_consumes_selection_disables_buttons_and_returns_idle) ... ok
+test_resize_font_is_clamped_and_no_unnecessary_write (test_employee_gui.HeadlessWindowTests.test_resize_font_is_clamped_and_no_unnecessary_write) ... ok
+test_status_and_log_public_methods (test_employee_gui.HeadlessWindowTests.test_status_and_log_public_methods) ... ok
+test_timeout_uses_monotonic_and_stale_timer_is_ignored (test_employee_gui.HeadlessWindowTests.test_timeout_uses_monotonic_and_stale_timer_is_ignored) ... ok
+test_toggle_switch_cancel_and_sound_only_accepted_clicks (test_employee_gui.HeadlessWindowTests.test_toggle_switch_cancel_and_sound_only_accepted_clicks) ... ok
+test_unmap_only_main_window_and_not_processing (test_employee_gui.HeadlessWindowTests.test_unmap_only_main_window_and_not_processing) ... ok
+test_log_cap_and_widget_content_match_buffer (test_employee_gui.RealTkWindowTests.test_log_cap_and_widget_content_match_buffer) ... skipped 'No usable graphical display (TclError)'
+test_log_has_separate_color_tags_and_timestamp (test_employee_gui.RealTkWindowTests.test_log_has_separate_color_tags_and_timestamp) ... skipped 'No usable graphical display (TclError)'
+test_preview_clicks_do_not_show_success (test_employee_gui.RealTkWindowTests.test_preview_clicks_do_not_show_success) ... skipped 'No usable graphical display (TclError)'
+test_real_invocation_emits_intent_callbacks (test_employee_gui.RealTkWindowTests.test_real_invocation_emits_intent_callbacks) ... skipped 'No usable graphical display (TclError)'
+test_real_log_scrolls_to_newest (test_employee_gui.RealTkWindowTests.test_real_log_scrolls_to_newest) ... skipped 'No usable graphical display (TclError)'
+test_real_processing_blocks_button_invoke (test_employee_gui.RealTkWindowTests.test_real_processing_blocks_button_invoke) ... skipped 'No usable graphical display (TclError)'
+test_real_rounded_buttons_toggle_and_render_hint (test_employee_gui.RealTkWindowTests.test_real_rounded_buttons_toggle_and_render_hint) ... skipped 'No usable graphical display (TclError)'
+test_real_selected_text_fits_in_minimum_window (test_employee_gui.RealTkWindowTests.test_real_selected_text_fits_in_minimum_window) ... skipped 'No usable graphical display (TclError)'
+test_real_window_title_labels_preview_status (test_employee_gui.RealTkWindowTests.test_real_window_title_labels_preview_status) ... skipped 'No usable graphical display (TclError)'
+test_resize_buttons_equal_and_regions_grow (test_employee_gui.RealTkWindowTests.test_resize_buttons_equal_and_regions_grow) ... skipped 'No usable graphical display (TclError)'
+test_all_log_levels (test_employee_gui.ScreenLogTests.test_all_log_levels) ... ok
+test_chronological_bounded_buffer (test_employee_gui.ScreenLogTests.test_chronological_bounded_buffer) ... ok
+test_clock_crosses_kst_midnight (test_employee_gui.ScreenLogTests.test_clock_crosses_kst_midnight) ... ok
+test_control_chars_are_literal_single_line (test_employee_gui.ScreenLogTests.test_control_chars_are_literal_single_line) ... ok
+test_default_buffer_count_is_200 (test_employee_gui.ScreenLogTests.test_default_buffer_count_is_200) ... ok
+test_default_timestamp_uses_current_clock (test_employee_gui.ScreenLogTests.test_default_timestamp_uses_current_clock) ... ok
+test_invalid_append_does_not_evict_good_entries (test_employee_gui.ScreenLogTests.test_invalid_append_does_not_evict_good_entries) ... ok
+test_invalid_max_entries (test_employee_gui.ScreenLogTests.test_invalid_max_entries) ... ok
+test_invalid_values (test_employee_gui.ScreenLogTests.test_invalid_values) ... ok
+test_timestamp_and_korean_text (test_employee_gui.ScreenLogTests.test_timestamp_and_korean_text) ... ok
+test_bounded_queue_does_not_retry_attendance (test_employee_operations.AudioTests.test_bounded_queue_does_not_retry_attendance) ... ok
+test_disabled_never_creates_audio_thread (test_employee_operations.AudioTests.test_disabled_never_creates_audio_thread) ... ok
+test_failure_warns_once_and_disables_audio (test_employee_operations.AudioTests.test_failure_warns_once_and_disables_audio) ... ok
+test_result_patterns_are_delegated_and_click_is_short (test_employee_operations.AudioTests.test_result_patterns_are_delegated_and_click_is_short) ... ok
+test_serialized_click_and_result_no_overlap (test_employee_operations.AudioTests.test_serialized_click_and_result_no_overlap) ... ok
+test_actual_checkin_checkout_logs_and_unselected_retag (test_employee_operations.OperationsIntegrationTests.test_actual_checkin_checkout_logs_and_unselected_retag) ... ok
+test_backup_failure_is_visible_and_does_not_block_attendance (test_employee_operations.OperationsIntegrationTests.test_backup_failure_is_visible_and_does_not_block_attendance) ... ok
+test_backup_snapshot_while_waiting_and_status (test_employee_operations.OperationsIntegrationTests.test_backup_snapshot_while_waiting_and_status) ... ok
+test_backup_start_failure_continues (test_employee_operations.OperationsIntegrationTests.test_backup_start_failure_continues) ... ok
+test_clock_drift_persists_hold_and_displays_warning (test_employee_operations.OperationsIntegrationTests.test_clock_drift_persists_hold_and_displays_warning) ... ok
+test_db_write_failure_blocks_and_keeps_journal (test_employee_operations.OperationsIntegrationTests.test_db_write_failure_blocks_and_keeps_journal) ... ok
+test_live_entrypoint_wires_operations_and_win32_input (test_employee_operations.OperationsIntegrationTests.test_live_entrypoint_wires_operations_and_win32_input) ... ok
+test_log_write_failed_warning_once_and_attendance_continues (test_employee_operations.OperationsIntegrationTests.test_log_write_failed_warning_once_and_attendance_continues) ... ok
+test_postcommit_failure_logs_once_and_preserves_record (test_employee_operations.OperationsIntegrationTests.test_postcommit_failure_logs_once_and_preserves_record) ... ok
+test_result_sound_failure_does_not_undo_commit (test_employee_operations.OperationsIntegrationTests.test_result_sound_failure_does_not_undo_commit) ... ok
+test_screen_output_failure_after_commit_never_replays (test_employee_operations.OperationsIntegrationTests.test_screen_output_failure_after_commit_never_replays) ... ok
+test_startup_db_error_logged_without_success (test_employee_operations.OperationsIntegrationTests.test_startup_db_error_logged_without_success) ... ok
+test_startup_logging_failure_before_db_session (test_employee_operations.OperationsIntegrationTests.test_startup_logging_failure_before_db_session) ... ok
+test_clock_suspect_takes_precedence (test_employee_operations.ResultPresentationTests.test_clock_suspect_takes_precedence) ... ok
+test_colors_name_and_committed_timestamp (test_employee_operations.ResultPresentationTests.test_colors_name_and_committed_timestamp) ... ok
+test_screen_buffer_keeps_last_200_logical_lines (test_employee_operations.ResultPresentationTests.test_screen_buffer_keeps_last_200_logical_lines) ... ok
+test_ack_does_not_bypass_clock_hold_or_change_journal (test_employee_recovery.RecoveryTests.test_ack_does_not_bypass_clock_hold_or_change_journal) ... ok
+test_actual_subprocess_idle_crash_restarts_and_resets_selection (test_employee_recovery.RecoveryTests.test_actual_subprocess_idle_crash_restarts_and_resets_selection) ... ok
+test_config_changed_worker_rejects_before_tk (test_employee_recovery.RecoveryTests.test_config_changed_worker_rejects_before_tk) ... ok
+test_controlled_stops_never_restart (test_employee_recovery.RecoveryTests.test_controlled_stops_never_restart) ... ok
+test_crash_limit_and_ack_only_first_attempt (test_employee_recovery.RecoveryTests.test_crash_limit_and_ack_only_first_attempt) ... ok
+test_diagnose_does_not_open_tk_or_write_journal (test_employee_recovery.RecoveryTests.test_diagnose_does_not_open_tk_or_write_journal) ... ok
+test_duplicate_gui_and_cli_while_worker_active (test_employee_recovery.RecoveryTests.test_duplicate_gui_and_cli_while_worker_active) ... STARTUP_ALREADY_RUNNING: 기존 CLI 또는 직원용 GUI를 정상 종료해주세요.
+STARTUP_ALREADY_RUNNING: 다른 CLI가 같은 DB를 사용 중입니다.
+STARTUP_ALREADY_RUNNING: close the other launcher before starting.
+STARTUP_ALREADY_RUNNING: 기존 CLI 또는 직원용 GUI를 정상 종료해주세요.
+ok
+test_gui_rejected_while_cli_holds_db (test_employee_recovery.RecoveryTests.test_gui_rejected_while_cli_holds_db) ... STARTUP_ALREADY_RUNNING: 기존 CLI 또는 직원용 GUI를 정상 종료해주세요.
+ok
+test_kill_after_checkout_commit_preserves_checkout (test_employee_recovery.RecoveryTests.test_kill_after_checkout_commit_preserves_checkout) ... RECOVERY_REQUIRED: 이전 태그의 DB/로그 확인 후 --ack-recovery로 실행하세요.
+RECOVERY_REQUIRED: 태그 처리 중 중단된 가능성이 있습니다. 입력을 차단합니다. DB/로그 확인 후 관리자 복구 확인이 필요합니다.
+ok
+test_kill_after_commit_preserves_record_and_requires_ack (test_employee_recovery.RecoveryTests.test_kill_after_commit_preserves_record_and_requires_ack) ... RECOVERY_REQUIRED: 이전 태그의 DB/로그 확인 후 --ack-recovery로 실행하세요.
+RECOVERY_REQUIRED: 태그 처리 중 중단된 가능성이 있습니다. 입력을 차단합니다. DB/로그 확인 후 관리자 복구 확인이 필요합니다.
+ok
+test_kill_before_commit_rolls_back_and_requires_ack (test_employee_recovery.RecoveryTests.test_kill_before_commit_rolls_back_and_requires_ack) ... RECOVERY_REQUIRED: 이전 태그의 DB/로그 확인 후 --ack-recovery로 실행하세요.
+RECOVERY_REQUIRED: 태그 처리 중 중단된 가능성이 있습니다. 입력을 차단합니다. DB/로그 확인 후 관리자 복구 확인이 필요합니다.
+ok
+test_live_gui_callback_failure_stops_input_without_retry (test_employee_recovery.RecoveryTests.test_live_gui_callback_failure_stops_input_without_retry) ... ok
+test_normal_close_never_restarts (test_employee_recovery.RecoveryTests.test_normal_close_never_restarts) ... ok
+test_submit_failure_keeps_durable_inflight (test_employee_recovery.RecoveryTests.test_submit_failure_keeps_durable_inflight) ... ok
+test_supervisor_stops_on_crash_inflight_without_relaunch (test_employee_recovery.RecoveryTests.test_supervisor_stops_on_crash_inflight_without_relaunch) ... ok
+test_changed_or_invalid_frames_never_submit (test_employee_rfid.ControllerTests.test_changed_or_invalid_frames_never_submit) ... ok
+test_close_while_pending_refused (test_employee_rfid.ControllerTests.test_close_while_pending_refused) ... ok
+test_error_blocks_input_no_acknowledgement (test_employee_rfid.ControllerTests.test_error_blocks_input_no_acknowledgement) ... ok
+test_expired_selection_no_write (test_employee_rfid.ControllerTests.test_expired_selection_no_write) ... ok
+test_explicit_request_only_after_selection (test_employee_rfid.ControllerTests.test_explicit_request_only_after_selection) ... ok
+test_post_commit_failure_shows_known_result_and_blocks (test_employee_rfid.ControllerTests.test_post_commit_failure_shows_known_result_and_blocks) ... ok
+test_preselection_tag_then_selection_does_not_write (test_employee_rfid.ControllerTests.test_preselection_tag_then_selection_does_not_write) ... ok
+test_shutdown_refuses_new_cards_and_finishes_current_request (test_employee_rfid.ControllerTests.test_shutdown_refuses_new_cards_and_finishes_current_request) ... ok
+test_test_source_forwarded (test_employee_rfid.ControllerTests.test_test_source_forwarded) ... ok
+test_unselected_does_not_even_parse_or_submit (test_employee_rfid.ControllerTests.test_unselected_does_not_even_parse_or_submit) ... ok
+test_explicit_wrong_direction_unknown_and_invalid (test_employee_rfid.DatabaseIntegrationTests.test_explicit_wrong_direction_unknown_and_invalid) ... ok
+test_inflight_journal_blocks_startup_without_reset (test_employee_rfid.DatabaseIntegrationTests.test_inflight_journal_blocks_startup_without_reset) ... ok
+test_live_entry_uses_config_without_creating_db_on_error (test_employee_rfid.DatabaseIntegrationTests.test_live_entry_uses_config_without_creating_db_on_error) ... ok
+test_locks_shared_with_cli (test_employee_rfid.DatabaseIntegrationTests.test_locks_shared_with_cli) ... ok
+test_manual_test_event_but_no_actual_attendance_record (test_employee_rfid.DatabaseIntegrationTests.test_manual_test_event_but_no_actual_attendance_record) ... ok
+test_real_db_gui_cycle_and_retag_no_record (test_employee_rfid.DatabaseIntegrationTests.test_real_db_gui_cycle_and_retag_no_record) ... ok
+test_reject_auto_or_wrong_source (test_employee_rfid.DatabaseIntegrationTests.test_reject_auto_or_wrong_source) ... ok
+test_win32_numlock_event_stream_through_real_service_and_sqlite (test_employee_rfid.DatabaseIntegrationTests.test_win32_numlock_event_stream_through_real_service_and_sqlite) ... ok
+test_worker_error_retains_journal_and_no_success (test_employee_rfid.DatabaseIntegrationTests.test_worker_error_retains_journal_and_no_success) ... ok
+test_worker_not_acknowledged_leaves_inflight_and_blocks_restart (test_employee_rfid.DatabaseIntegrationTests.test_worker_not_acknowledged_leaves_inflight_and_blocks_restart) ... ok
+test_capture_bindtag_first_and_only_window (test_employee_rfid.HIDAdapterTests.test_capture_bindtag_first_and_only_window) ... ok
+test_ctrl_shortcut_invalidates_partial (test_employee_rfid.HIDAdapterTests.test_ctrl_shortcut_invalidates_partial) ... ok
+test_debug_does_not_print_uid (test_employee_rfid.HIDAdapterTests.test_debug_does_not_print_uid) ... ok
+test_digits_and_enter_consumed (test_employee_rfid.HIDAdapterTests.test_digits_and_enter_consumed) ... ok
+test_enter_without_uid_reports_status_but_no_frame (test_employee_rfid.HIDAdapterTests.test_enter_without_uid_reports_status_but_no_frame) ... ok
+test_focus_loss_invalidates_partial_but_child_focus_does_not (test_employee_rfid.HIDAdapterTests.test_focus_loss_invalidates_partial_but_child_focus_does_not) ... ok
+test_focus_not_forced (test_employee_rfid.HIDAdapterTests.test_focus_not_forced) ... ok
+test_keypad_enter_and_empty_enter (test_employee_rfid.HIDAdapterTests.test_keypad_enter_and_empty_enter) ... ok
+test_missing_char_numeric_keysym_and_keypad_recovery (test_employee_rfid.HIDAdapterTests.test_missing_char_numeric_keysym_and_keypad_recovery) ... ok
+test_native_focus_field_receives_direct_binding_without_duplicate_tag (test_employee_rfid.HIDAdapterTests.test_native_focus_field_receives_direct_binding_without_duplicate_tag) ... ok
+test_navigation_not_guessed_as_digits (test_employee_rfid.HIDAdapterTests.test_navigation_not_guessed_as_digits) ... ok
+test_space_alone_and_modifier_not_card (test_employee_rfid.HIDAdapterTests.test_space_alone_and_modifier_not_card) ... ok
+test_win32_keypad_extended_enter_with_numlock (test_employee_rfid.HIDAdapterTests.test_win32_keypad_extended_enter_with_numlock) ... ok
+test_win32_numlock_off_and_caps_shift_combinations (test_employee_rfid.HIDAdapterTests.test_win32_numlock_off_and_caps_shift_combinations) ... ok
+test_win32_reported_numlock_state_accepts_all_digits_and_enter (test_employee_rfid.HIDAdapterTests.test_win32_reported_numlock_state_accepts_all_digits_and_enter) ... ok
+test_win32_true_ctrl_and_alt_not_allowed_even_with_numlock (test_employee_rfid.HIDAdapterTests.test_win32_true_ctrl_and_alt_not_allowed_even_with_numlock) ... ok
+test_win32_true_modifier_invalidates_partial (test_employee_rfid.HIDAdapterTests.test_win32_true_modifier_invalidates_partial) ... ok
+test_x11_mod1_still_blocks_alt_and_mod2_numlock_still_works (test_employee_rfid.HIDAdapterTests.test_x11_mod1_still_blocks_alt_and_mod2_numlock_still_works) ... ok
+test_change_after_final_character_before_enter (test_employee_rfid.HIDBufferTests.test_change_after_final_character_before_enter) ... ok
+test_changed_same_direction_generation_rejected (test_employee_rfid.HIDBufferTests.test_changed_same_direction_generation_rejected) ... ok
+test_empty_enter_ignored_and_valid_uid_keeps_zeros (test_employee_rfid.HIDBufferTests.test_empty_enter_ignored_and_valid_uid_keeps_zeros) ... ok
+test_frame_starts_idle_then_button_selected (test_employee_rfid.HIDBufferTests.test_frame_starts_idle_then_button_selected) ... ok
+test_invalidated_partial_not_reused (test_employee_rfid.HIDBufferTests.test_invalidated_partial_not_reused) ... ok
+test_length_limit_exact_boundary_and_overflow (test_employee_rfid.HIDBufferTests.test_length_limit_exact_boundary_and_overflow) ... ok
+test_multiple_frames_independent (test_employee_rfid.HIDBufferTests.test_multiple_frames_independent) ... ok
+test_slow_terminator_refused (test_employee_rfid.HIDBufferTests.test_slow_terminator_refused) ... ok
+test_timeout_latches_to_enter_not_suffix (test_employee_rfid.HIDBufferTests.test_timeout_latches_to_enter_not_suffix) ... ok
+test_real_bindtags_enter_and_focus (test_employee_rfid.RealHIDTests.test_real_bindtags_enter_and_focus) ... skipped 'No usable graphical display'
+test_all_unique_routes (test_gui_navigation.NavigationTests.test_all_unique_routes) ... ok
+test_default_home (test_gui_navigation.NavigationTests.test_default_home) ... ok
+test_duplicate_registry_rejected (test_gui_navigation.NavigationTests.test_duplicate_registry_rejected) ... ok
+test_gui_help_headless (test_gui_navigation.NavigationTests.test_gui_help_headless) ... ok
+test_invalid_cli_page_rejected_before_gui (test_gui_navigation.NavigationTests.test_invalid_cli_page_rejected_before_gui) ... usage: python -m unittest [-h] [--db DB] [--branch-code BRANCH_CODE]
+                          [--page {home,employees,cards,attendance,schedules,payroll,audit,system}]
+python -m unittest: error: argument --page: invalid choice: 'missing' (choose from home, employees, cards, attendance, schedules, payroll, audit, system)
+ok
+test_invalid_initial (test_gui_navigation.NavigationTests.test_invalid_initial) ... ok
+test_resolve_does_not_change_current (test_gui_navigation.NavigationTests.test_resolve_does_not_change_current) ... ok
+test_same_route_is_noop (test_gui_navigation.NavigationTests.test_same_route_is_noop) ... ok
+test_switch_every_route (test_gui_navigation.NavigationTests.test_switch_every_route) ... ok
+test_unknown_does_not_change_current (test_gui_navigation.NavigationTests.test_unknown_does_not_change_current) ... ok
+test_clock_review_warning (test_logging.LoggingIntegrationTests.test_clock_review_warning) ... ok
+test_confirmed_commit_log (test_logging.LoggingIntegrationTests.test_confirmed_commit_log) ... ok
+test_disabled_sound_does_not_call_player (test_logging.LoggingIntegrationTests.test_disabled_sound_does_not_call_player) ... ok
+test_expected_sound_failure_continues (test_logging.LoggingIntegrationTests.test_expected_sound_failure_continues) ... ok
+test_input_error_before_save (test_logging.LoggingIntegrationTests.test_input_error_before_save) ... ok
+test_output_failure_preserves_record (test_logging.LoggingIntegrationTests.test_output_failure_preserves_record) ... ok
+test_postcommit_guard_failure (test_logging.LoggingIntegrationTests.test_postcommit_guard_failure) ... ok
+test_rollback_no_commit_log (test_logging.LoggingIntegrationTests.test_rollback_no_commit_log) ... ok
+test_unexpected_sound_failure_continues (test_logging.LoggingIntegrationTests.test_unexpected_sound_failure_continues) ... ok
+test_classification (test_logging.LoggingTests.test_classification) ... ok
+test_exception_privacy (test_logging.LoggingTests.test_exception_privacy) ... ok
+test_level_and_timezone (test_logging.LoggingTests.test_level_and_timezone) ... ok
+test_main_log_init_failure_prevents_db (test_logging.LoggingTests.test_main_log_init_failure_prevents_db) ... ok
+test_main_missing_db (test_logging.LoggingTests.test_main_missing_db) ... ok
+test_reconfigure_no_duplicates (test_logging.LoggingTests.test_reconfigure_no_duplicates) ... ok
+test_result_privacy (test_logging.LoggingTests.test_result_privacy) ... ok
+test_rotation (test_logging.LoggingTests.test_rotation) ... ok
+test_runtime_failure_warning_is_nonfatal_and_once (test_logging.LoggingTests.test_runtime_failure_warning_is_nonfatal_and_once) ... ok
+test_startup_dir_conflict (test_logging.LoggingTests.test_startup_dir_conflict) ... ok
+test_ack_does_not_bypass_failed_health_check (test_packaged_cli.DeploymentTests.test_ack_does_not_bypass_failed_health_check) ... ok
+test_bundle_db_refused_even_if_file_exists (test_packaged_cli.DeploymentTests.test_bundle_db_refused_even_if_file_exists) ... ok
+test_clean_normal_exit (test_packaged_cli.DeploymentTests.test_clean_normal_exit) ... ok
+test_corrupt_journal_fail_closed (test_packaged_cli.DeploymentTests.test_corrupt_journal_fail_closed) ... ok
+test_double_click_duplicate_supervisor (test_packaged_cli.DeploymentTests.test_double_click_duplicate_supervisor) ... ok
+test_duplicate_keys_refused (test_packaged_cli.DeploymentTests.test_duplicate_keys_refused) ... ok
+test_explicit_test_mode (test_packaged_cli.DeploymentTests.test_explicit_test_mode) ... ok
+test_external_database_and_outputs_refused_inside_bundle (test_packaged_cli.DeploymentTests.test_external_database_and_outputs_refused_inside_bundle) ... ok
+test_external_logs_lock (test_packaged_cli.DeploymentTests.test_external_logs_lock) ... ok
+test_handled_cli_failure_keeps_inflight (test_packaged_cli.DeploymentTests.test_handled_cli_failure_keeps_inflight) ... ok
+test_idle_crash_requires_read_only_diagnostic (test_packaged_cli.DeploymentTests.test_idle_crash_requires_read_only_diagnostic) ... ok
+test_inflight_blocks_until_explicit_ack (test_packaged_cli.DeploymentTests.test_inflight_blocks_until_explicit_ack) ... ok
+test_interrupt_during_processing_is_not_clean (test_packaged_cli.DeploymentTests.test_interrupt_during_processing_is_not_clean) ... ok
+test_invalid_config_refuses (test_packaged_cli.DeploymentTests.test_invalid_config_refuses) ... ok
+test_lifecycle_records_before_actual_db_operation (test_packaged_cli.DeploymentTests.test_lifecycle_records_before_actual_db_operation) ... ok
+test_old_step15_db_lock_blocks_packaged_worker (test_packaged_cli.DeploymentTests.test_old_step15_db_lock_blocks_packaged_worker) ... ok
+test_paths_resolve_relative_to_config_not_cwd (test_packaged_cli.DeploymentTests.test_paths_resolve_relative_to_config_not_cwd) ... ok
+test_preflight_read_only (test_packaged_cli.DeploymentTests.test_preflight_read_only) ... ok
+test_real_worker_kill_idle_automatically_restarts_without_replay (test_packaged_cli.DeploymentTests.test_real_worker_kill_idle_automatically_restarts_without_replay) ... ok
+test_restart_budget_and_ack_not_reused (test_packaged_cli.DeploymentTests.test_restart_budget_and_ack_not_reused) ... ok
+test_self_test_works_without_config_or_external_db (test_packaged_cli.DeploymentTests.test_self_test_works_without_config_or_external_db) ... ok
+test_supervisor_no_retries_on_controlled_failure_or_recovery_gate (test_packaged_cli.DeploymentTests.test_supervisor_no_retries_on_controlled_failure_or_recovery_gate) ... ok
+test_supervisor_restart_on_unexpected_exit_not_normal (test_packaged_cli.DeploymentTests.test_supervisor_restart_on_unexpected_exit_not_normal) ... ok
+test_worker_refuses_changed_config_fingerprint (test_packaged_cli.DeploymentTests.test_worker_refuses_changed_config_fingerprint) ... ok
+test_explicit_transaction_rollback (test_repositories.RepositoryTests.test_explicit_transaction_rollback) ... ok
+test_inactive_employee_is_returned (test_repositories.RepositoryTests.test_inactive_employee_is_returned) ... ok
+test_leading_zero_preserved (test_repositories.RepositoryTests.test_leading_zero_preserved) ... ok
+test_lost_and_disabled_cards_are_returned (test_repositories.RepositoryTests.test_lost_and_disabled_cards_are_returned) ... ok
+test_missing_db_not_created (test_repositories.RepositoryTests.test_missing_db_not_created) ... ok
+test_parameter_binding (test_repositories.RepositoryTests.test_parameter_binding) ... ok
+test_read_only_and_foreign_keys (test_repositories.RepositoryTests.test_read_only_and_foreign_keys) ... ok
+test_registered_uid_to_employee (test_repositories.RepositoryTests.test_registered_uid_to_employee) ... ok
+test_returned_assignment_excluded (test_repositories.RepositoryTests.test_returned_assignment_excluded) ... ok
+test_reused_card_number (test_repositories.RepositoryTests.test_reused_card_number) ... ok
+test_same_uid_different_branch (test_repositories.RepositoryTests.test_same_uid_different_branch) ... ok
+test_unassigned_card (test_repositories.RepositoryTests.test_unassigned_card) ... ok
+test_unregistered_uid (test_repositories.RepositoryTests.test_unregistered_uid) ... ok
+test_wrong_branch (test_repositories.RepositoryTests.test_wrong_branch) ... ok
+test_interrupt (test_rfid_input.RFIDInputTests.test_interrupt) ... ok
+test_invalid (test_rfid_input.RFIDInputTests.test_invalid) ... ok
+test_leading_zero (test_rfid_input.RFIDInputTests.test_leading_zero) ... ok
+test_max_length (test_rfid_input.RFIDInputTests.test_max_length) ... ok
+test_normalization (test_rfid_input.RFIDInputTests.test_normalization) ... ok
+test_repeated_input_and_eof (test_rfid_input.RFIDInputTests.test_repeated_input_and_eof) ... ok
+test_source (test_rfid_input.RFIDInputTests.test_source) ... ok
+test_timestamps (test_rfid_input.RFIDInputTests.test_timestamps) ... ok
+test_backup_start_status_failure_is_not_db_failure (test_rich_cli_output.RichIntegrationTests.test_backup_start_status_failure_is_not_db_failure) ... ok
+test_colored_attendance_and_sound_preserve_plain_file_logs (test_rich_cli_output.RichIntegrationTests.test_colored_attendance_and_sound_preserve_plain_file_logs) ... ok
+test_manual_mode_remains_review_only (test_rich_cli_output.RichIntegrationTests.test_manual_mode_remains_review_only) ... ok
+test_rich_beep_unavailable_notice_without_rollback (test_rich_cli_output.RichIntegrationTests.test_rich_beep_unavailable_notice_without_rollback) ... ok
+test_rich_output_exception_after_commit_is_not_retried (test_rich_cli_output.RichIntegrationTests.test_rich_output_exception_after_commit_is_not_retried) ... ok
+test_banner_hid_status_matches_configuration (test_rich_cli_output.RichOutputTests.test_banner_hid_status_matches_configuration) ... ok
+test_banner_test_and_hold_and_failed_backup (test_rich_cli_output.RichOutputTests.test_banner_test_and_hold_and_failed_backup) ... ok
+test_dynamic_text_is_literal_and_control_characters_removed (test_rich_cli_output.RichOutputTests.test_dynamic_text_is_literal_and_control_characters_removed) ... ok
+test_legacy_ascii_and_narrow_screen (test_rich_cli_output.RichOutputTests.test_legacy_ascii_and_narrow_screen) ... ok
+test_name_and_time_bold_with_local_timestamp (test_rich_cli_output.RichOutputTests.test_name_and_time_bold_with_local_timestamp) ... ok
+test_opt_out_redirect_no_color_and_dumb (test_rich_cli_output.RichOutputTests.test_opt_out_redirect_no_color_and_dumb) ... ok
+test_outcome_label_and_color_for_every_result (test_rich_cli_output.RichOutputTests.test_outcome_label_and_color_for_every_result) ... ok
+test_plain_result_and_banner_have_no_escape (test_rich_cli_output.RichOutputTests.test_plain_result_and_banner_have_no_escape) ... ok
+test_preview_renders_all_without_database (test_rich_cli_output.RichOutputTests.test_preview_renders_all_without_database) ... ok
+test_reads_same_prompt_and_returns_raw_input (test_rich_cli_output.RichOutputTests.test_reads_same_prompt_and_returns_raw_input) ... ok
+test_startup_falls_back_when_rich_missing (test_rich_cli_output.RichOutputTests.test_startup_falls_back_when_rich_missing) ... ok
+test_cli_suspect_feedback_after_commit (test_system_clock.ClockIntegrationTests.test_cli_suspect_feedback_after_commit) ... ok
+test_clock_before_first_tag (test_system_clock.ClockIntegrationTests.test_clock_before_first_tag) ... ok
+test_forward_no_checkout (test_system_clock.ClockIntegrationTests.test_forward_no_checkout) ... ok
+test_hold_and_event_atomic (test_system_clock.ClockIntegrationTests.test_hold_and_event_atomic) ... ok
+test_invalid_uid_stays_invalid (test_system_clock.ClockIntegrationTests.test_invalid_uid_stays_invalid) ... ok
+test_manual_never_creates_work (test_system_clock.ClockIntegrationTests.test_manual_never_creates_work) ... ok
+test_release_ignores_future_suspect (test_system_clock.ClockIntegrationTests.test_release_ignores_future_suspect) ... ok
+test_release_refuses_behind (test_system_clock.ClockIntegrationTests.test_release_refuses_behind) ... ok
+test_release_rollback (test_system_clock.ClockIntegrationTests.test_release_rollback) ... ok
+test_restart_clock_behind_device_even_unknown_card (test_system_clock.ClockIntegrationTests.test_restart_clock_behind_device_even_unknown_card) ... ok
+test_restart_keeps_hold (test_system_clock.ClockIntegrationTests.test_restart_keeps_hold) ... ok
+test_accumulated_drift (test_system_clock.ClockTests.test_accumulated_drift) ... ok
+test_backward (test_system_clock.ClockTests.test_backward) ... ok
+test_boundary (test_system_clock.ClockTests.test_boundary) ... ok
+test_elapsed (test_system_clock.ClockTests.test_elapsed) ... ok
+test_kst_midnight (test_system_clock.ClockTests.test_kst_midnight) ... ok
+test_mono_backward (test_system_clock.ClockTests.test_mono_backward) ... ok
+test_sticky (test_system_clock.ClockTests.test_sticky) ... ok
+test_query_only (test_system_clock.WindowsStatusTests.test_query_only) ... ok
+test_check_uses_parameterized_lookup (test_windows_autostart.AutostartTests.test_check_uses_parameterized_lookup) ... ok
+test_console_required (test_windows_autostart.AutostartTests.test_console_required) ... ok
+test_db_lock_blocks_other_project (test_windows_autostart.AutostartTests.test_db_lock_blocks_other_project) ... ok
+test_hid_and_no_sound (test_windows_autostart.AutostartTests.test_hid_and_no_sound) ... ok
+test_inactive_device (test_windows_autostart.AutostartTests.test_inactive_device) ... ok
+test_invalid_setting (test_windows_autostart.AutostartTests.test_invalid_setting) ... ok
+test_lock_released_even_on_cli_failure_no_retry (test_windows_autostart.AutostartTests.test_lock_released_even_on_cli_failure_no_retry) ... ok
+test_missing_db_does_not_create_file (test_windows_autostart.AutostartTests.test_missing_db_does_not_create_file) ... ok
+test_mode_required (test_windows_autostart.AutostartTests.test_mode_required) ... ok
+test_preflight_read_only_no_locks_or_cli (test_windows_autostart.AutostartTests.test_preflight_read_only_no_locks_or_cli) ... ok
+test_process_held_lock_and_release_on_process_exit (test_windows_autostart.AutostartTests.test_process_held_lock_and_release_on_process_exit) ... ok
+test_project_lock_blocks_second_launcher (test_windows_autostart.AutostartTests.test_project_lock_blocks_second_launcher) ... ok
+test_schema_version (test_windows_autostart.AutostartTests.test_schema_version) ... ok
+test_step14_backup_configuration_forwarded (test_windows_autostart.AutostartTests.test_step14_backup_configuration_forwarded) ... ok
+test_unwritable_runtime_path (test_windows_autostart.AutostartTests.test_unwritable_runtime_path) ... ok
+test_windows_path_with_spaces_and_test_mode (test_windows_autostart.AutostartTests.test_windows_path_with_spaces_and_test_mode) ... ok
+test_wrong_device (test_windows_autostart.AutostartTests.test_wrong_device) ... ok
+test_wrong_timezone (test_windows_autostart.AutostartTests.test_wrong_timezone) ... ok
+
+----------------------------------------------------------------------
+Ran 463 tests in 39.432s
+
+OK (skipped=31)
+RECOVERY_CHECK_OK: 무결성 및 단말 검사 완료. 이전 태그는 자동 재입력하지 않습니다.
+GUI 비정상 종료 · 1초 후 재실행 (버튼 선택 초기화)
+STARTUP_CHECK_OK mode=HID (no attendance recorded)

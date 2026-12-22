@@ -257,7 +257,7 @@ class OperationsIntegrationTests(unittest.TestCase):
         logs=self.logs()
         self.assertEqual(logs.count("TAG_COMMITTED"),2)
         self.assertEqual(logs.count("reason=NO_SELECTION"),2)
-        self.assertIn("APP_START step=16.3.5",logs)
+        self.assertIn("APP_START step=16.3.6",logs)
         self.assertIn("APP_STOP frontend=GUI exit_code=0",logs)
         self.assertNotIn(UID,logs)
         self.assertNotIn("테스트직원",logs)

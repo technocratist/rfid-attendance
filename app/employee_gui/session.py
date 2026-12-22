@@ -1,11 +1,11 @@
 """Live GUI SQLite session and one in-flight request, owned by one worker thread."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, closing, nullcontext
+from contextlib import contextmanager, nullcontext
 from app.database.connection import get_connection
-from app.infrastructure.cli_deployment import CrashJournal, DeploymentError
+from app.infrastructure.cli_deployment import DeploymentError
+from app.infrastructure.attendance_recovery import verify_start
 from app.services.attendance_service import AttendanceService
 from scripts.windows_autostart import instance_lock, check_config
-from scripts.recovery_status import inspect
 
 
 class AttendanceSession:
@@ -45,13 +45,14 @@ class AttendanceSession:
             raise ValueError("Explicit attendance action required")
         if scan.input_source != self.input_source:
             raise ValueError("Unexpected input source")
-        if self.pending is not None:
+        if self.pending is not None or self.journal.read() == "IN_FLIGHT":
             raise RuntimeError("Previous request not acknowledged")
+        # Durable intent marker BEFORE the worker may start a transaction.
+        self.journal.write("IN_FLIGHT")
         self.pending = self.executor.submit(self._process, scan, action)
         return self.pending
 
     def _process(self, scan, action):
-        self.journal.write("IN_FLIGHT")
         return self.service.process(scan, action=action)
 
     def acknowledge(self, future):
@@ -74,28 +75,22 @@ class AttendanceSession:
 
 
 @contextmanager
-def open_session(config, *, runtime_scope=None):
+def open_session(config, *, runtime_scope=None, supervised=False, acknowledge=False):
     """Use STEP15/16.2's shared locks and journal; no unsafe replay/acknowledgment."""
     # Initialize and close rotating file logs under the existing shared locks,
     # before DB validation, so competing launchers do not rotate the same files.
-    with instance_lock(config.runtime_lock), instance_lock(config.db_lock):
+    # Supervisor owns runtime lock for its entire lifetime; child owns DB lock.
+    guard = nullcontext() if supervised else instance_lock(config.runtime_lock)
+    with guard, instance_lock(config.db_lock):
         with runtime_scope() if runtime_scope is not None else nullcontext():
-            with _open_locked_session(config) as session:
+            with _open_locked_session(config, acknowledge=acknowledge) as session:
                 yield session
 
 
 @contextmanager
-def _open_locked_session(config):
+def _open_locked_session(config, *, acknowledge=False):
     check_config(config.db, config.branch, config.device)
-    journal = CrashJournal(config.journal)
-    prior = journal.read()
-    if prior == "IN_FLIGHT":
-        raise DeploymentError("RECOVERY_REQUIRED: inspect previous in-flight attendance")
-    if prior in ("IDLE", "BOOTING"):
-        with closing(get_connection(config.db, read_only=True)) as conn:
-            code, report = inspect(conn, config.branch, config.device)
-        if code != 0 or not report["integrity_ok"] or report["foreign_key_violations"]:
-            raise DeploymentError("RECOVERY_REQUIRED: DB/clock inspection failed")
+    journal = verify_start(config.db, config.branch, config.device, acknowledge=acknowledge)
     journal.write("BOOTING")
     session = AttendanceSession(config, journal)
     try:
@@ -105,5 +100,5 @@ def _open_locked_session(config):
         session.close()
         # On unknown/undisplayed result keep IN_FLIGHT; never acknowledge
         # based only on a process or window closing.
-        if session.pending is None:
+        if session.pending is None and journal.read() != "IN_FLIGHT":
             journal.write("CLEAN")

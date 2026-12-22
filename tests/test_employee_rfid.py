@@ -390,6 +390,18 @@ class ControllerTests(unittest.TestCase):
         self.c.close()
         self.assertTrue(self.w.closed)
 
+    def test_shutdown_refuses_new_cards_and_finishes_current_request(self):
+        f=self.submit()
+        self.c.request_shutdown()
+        self.assertTrue(self.c.shutting_down)
+        self.assertFalse(self.w.closed)
+        self.c.handle_frame(self.frame(self.w.intent_token))
+        self.session.submit.assert_called_once()
+        f.set_result(AttendanceResult("x","CHECK_IN",T))
+        self.c.request_shutdown()
+        self.assertTrue(self.w.closed)
+        self.session.acknowledge.assert_called_once_with(f)
+
     def test_test_source_forwarded(self):
         self.session.input_source="MANUAL_TEST"
         f=self.submit()
@@ -581,7 +593,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         root=MagicMock()
         args=SimpleNamespace(config=str(self.path/"missing.json"),no_sound=False)
         with redirect_stderr(io.StringIO()) as error:
-            self.assertEqual(attendance_gui.run_live(root,args),1)
+            self.assertEqual(attendance_gui.run_live(root,args),11)
         self.assertIn("STARTUP_ERROR",error.getvalue())
         self.assertFalse((self.path/"missing.json").exists())
 

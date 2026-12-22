@@ -144,7 +144,7 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
         notify(result.outcome, scan_no, committed=True, event_id=result.event_id)
 
 
-def main(argv=None, *, lifecycle=None):
+def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description='RFID attendance CLI')
     parser.add_argument('--db',required=True)
     parser.add_argument('--branch-code',required=True)
@@ -160,6 +160,14 @@ def main(argv=None, *, lifecycle=None):
     args = parser.parse_args(argv)
     if not 1 <= args.backup_interval_minutes <= 10080 or not 1 <= args.backup_keep <= 10000:
         parser.error("backup interval: 1~10080 minutes; keep: 1~10000")
+    return args
+
+
+def main(argv=None, *, lifecycle=None):
+    return _run_args(_parse_args(argv), lifecycle=lifecycle)
+
+
+def _run_args(args, *, lifecycle=None):
     try:
         logger = configure_logging(args.log_dir)
     except (OSError, ValueError):
@@ -210,5 +218,33 @@ def main(argv=None, *, lifecycle=None):
         close_logging(logger)
 
 
+def run_direct(argv=None):
+    """Public script entry, with the same guard as packaged CLI/GUI."""
+    import sqlite3
+    from pathlib import Path
+    from scripts.windows_autostart import ROOT, instance_lock, check_config, AlreadyRunning
+    from app.infrastructure.attendance_recovery import run_locked_cli, RecoveryRequired
+    args = _parse_args(argv)
+    try:
+        db = Path(args.db).expanduser().resolve()
+        with instance_lock(ROOT / ".runtime" / "attendance.lock"), \
+                instance_lock(db.with_name(db.name + ".rfid-launcher.lock")):
+            check_config(db, args.branch_code, args.device_code)
+            args.db = str(db)
+            return run_locked_cli(db, args.branch_code, args.device_code,
+                                  lambda lifecycle: _run_args(args, lifecycle=lifecycle))
+    except AlreadyRunning:
+        print("STARTUP_ALREADY_RUNNING: CLI 또는 직원용 GUI가 실행 중입니다.", file=sys.stderr)
+        return 4
+    except RecoveryRequired:
+        print("RECOVERY_REQUIRED: DB/로그 확인 후 관리자 복구 확인이 필요합니다.", file=sys.stderr)
+        return 20
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, sqlite3.Error, RuntimeError, ValueError):
+        print("STARTUP_ERROR: DB, 설정 및 복구 저널을 확인하세요.", file=sys.stderr)
+        return 11
+
+
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(run_direct())

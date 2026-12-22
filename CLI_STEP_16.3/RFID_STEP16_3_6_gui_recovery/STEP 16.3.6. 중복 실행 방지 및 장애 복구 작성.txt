@@ -1,0 +1,126 @@
+STEP 16.3.6. 중복 실행 방지 및 장애 복구 작성
+- 직원용 GUI 중복 실행 방지
+- 기존 CLI와 직원용 GUI의 동시 출퇴근 처리 방지
+- 동일 DB 실행 잠금 공유
+- 정상·비정상 종료 처리
+- 비정상 종료 후 GUI 재실행
+- 태그 처리 도중 장애 발생 시 안전한 복구
+- 재실행 시 출퇴근 버튼 선택 상태 초기화
+
+
+
+1. 개발 범위
+개발 항목				상태
+직원용 GUI 중복 실행 방지		완료
+CLI와 직원용 GUI 동시 실행 방지	완료
+동일 DB 실행 잠금 공유		완료
+정상·비정상 종료 처리		완료
+비정상 종료 후 GUI 자동 재실행		완료
+태그 처리 도중 장애 복구		완료
+재실행 시 버튼 선택 상태 초기화		완료
+
+
+
+2. 프로그램 실행 구조
+기존 CLI와 마찬가지로 직원용 GUI에도 Supervisor-Worker 구조를 적용했습니다.
+따라서 Windows 작업 관리자에서 Python 프로세스가 2개 표시되는 것은 정상입니다. 실제 출퇴근 처리 기능을 수행하는 프로세스는 Worker 하나뿐입니다.
+
+
+
+
+
+3. 중복 실행 방지
+최초 실행 프로그램	두 번째 실행 프로그램		결과
+CLI		CLI			실행 차단
+CLI		직원용 GUI		실행 차단
+직원용 GUI	CLI			실행 차단
+직원용 GUI	직원용 GUI		실행 차단
+
+이번 단계에서는 기존 attendance_cli.py를 직접 실행하는 경우에도 동일한 실행 잠금을 사용하도록 개선했습니다.
+
+중복 실행 시 다음 메시지가 출력됩니다.
+
+STARTUP_ALREADY_RUNNING:
+기존 CLI 또는 직원용 GUI를 정상 종료해주세요.
+
+
+
+
+4. 장애 복구 정책
+발생 상황			처리 방식
+X 버튼 정상 종료		자동 재실행하지 않음
+Ctrl+C 종료		처리 완료 후 정상 종료
+카드 대기 중 비정상 종료	GUI 자동 재실행
+출퇴근 처리 중 비정상 종료	관리자 확인 전 실행 차단
+DB 저장 오류		입력 차단 및 오류 로그 기록
+재실행 제한 초과		자동 재실행 중단
+GUI 재실행		출퇴근 버튼 미선택 상태로 초기화
+
+ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　
+
+자동 재실행 설정
+- 기존 cli_config.json의 설정을 그대로 사용합니다.
+{
+  "restart_limit": 3,
+  "restart_delay_seconds": 5
+}
+
+기본값은 5초 후 재실행, 최대 3회입니다.
+
+ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　
+
+태그 처리 중 장애 발생
+- 가장 중요한 부분입니다. 장애 발생 시 이전 출퇴근 요청을 자동으로 재처리하지 않도록 설계했습니다.
+
+장애 발생 시점	DB 처리 결과
+COMMIT 이전	미완료 트랜잭션 롤백
+COMMIT 이후	기존 출퇴근 기록 보존
+저장 여부 미확인	관리자 확인 전 입력 차단
+
+복구 상태를 확인하려면 다음 명령어를 실행합니다.
+python attendance_gui.py --config .\cli_config.json --diagnose
+
+관리자가 실제 DB 기록 및 로그를 확인한 후에만 실행 차단을 해제합니다.
+python attendance_gui.py --config .\cli_config.json --ack-recovery
+
+
+
+
+
+5. 프로젝트 구조 변경
+RFID_Attendance_Agent/
+├── attendance_gui.py                 # 수정
+├── attendance_cli.py                 # 수정
+├── app/
+│   ├── employee_gui/
+│   │   ├── supervisor.py             # 신규
+│   │   ├── session.py                # 수정
+│   │   ├── controller.py             # 수정
+│   │   └── operations.py             # 수정
+│   └── infrastructure/
+│       └── attendance_recovery.py    # 신규
+├── scripts/
+│   └── windows_autostart.py          # 수정
+└── tests/
+    └── test_employee_recovery.py    # 신규
+
+
+
+
+6. 테스트
+// 단독 테스트
+python -m unittest discover -s tests -p "test_employee_recovery.py" -v
+// 직원 GUI 전체
+python -m unittest discover -s tests -p "test_employee*.py" -v
+// 전체 테스트
+python -m unittest discover -s tests -v
+// 직원 GUI 실행
+python attendance_gui.py --config .\cli_config.json
+
+
+
+
+git add .
+git status
+git commit -m "feat: add shared attendance locks and employee GUI crash recovery" (STEP 16.3.6)
+git push

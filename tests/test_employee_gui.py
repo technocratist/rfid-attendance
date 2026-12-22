@@ -131,7 +131,7 @@ class EntryTests(unittest.TestCase):
         with patch("tkinter.Tk", side_effect=tk.TclError("no display")), \
              patch("app.employee_gui.main_window.EmployeeAttendanceWindow") as window, \
              redirect_stderr(io.StringIO()) as out:
-            self.assertEqual(attendance_gui.main([]), 1)
+            self.assertEqual(attendance_gui.main(["--preview"]), 1)
         window.assert_not_called()
         self.assertIn("Cannot open a graphical display",out.getvalue())
 

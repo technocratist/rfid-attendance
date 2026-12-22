@@ -2,6 +2,15 @@
 
 from pathlib import Path
 import sqlite3
+import sys
+from time import sleep
+
+# Windows WAL shared-memory mapping teardown may briefly outlive process exit.
+# Only retry the exact extended SQLite result SQLITE_IOERR_TRUNCATE during
+# connection initialization. Delays total three seconds; never retry a SQL
+# business transaction, a COMMIT, or a generic IOERR.
+_IS_WINDOWS = sys.platform == "win32"
+_TRUNCATE_RETRY_DELAYS = (0.05, 0.10, 0.20, 0.40, 0.75, 1.00, 0.50)
 
 
 # connection.py -> database -> app -> 프로젝트 루트
@@ -24,6 +33,21 @@ def get_connection(
     if sqlite3.sqlite_version_info < (3, 38, 0):
         raise RuntimeError("SQLite 3.38.0 이상이 필요합니다.")
 
+    # The first connection after an abrupt exit can encounter a transient
+    # Windows WAL/SHM truncate failure. Reopen from scratch on that exact
+    # error only, after the failed initialization has closed its handle.
+    for attempt in range(len(_TRUNCATE_RETRY_DELAYS) + 1):
+        try:
+            return _open_once(path, read_only=read_only)
+        except sqlite3.OperationalError as exc:
+            if (not _IS_WINDOWS
+                    or getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_IOERR_TRUNCATE
+                    or attempt == len(_TRUNCATE_RETRY_DELAYS)):
+                raise
+            sleep(_TRUNCATE_RETRY_DELAYS[attempt])
+
+
+def _open_once(path: Path, *, read_only: bool) -> sqlite3.Connection:
     # ro: 읽기 전용 / rw: 기존 파일의 읽기·쓰기 허용.
     mode = "ro" if read_only else "rw"
 
@@ -51,6 +75,12 @@ def get_connection(
             conn.execute("PRAGMA query_only = ON")
         else:
             conn.execute("PRAGMA synchronous = FULL")
+
+        # sqlite3.connect() and query_only can be lazy: on Windows trigger a
+        # real header/schema read here so a read-only startup also benefits
+        # from the safe, bounded connection retry. No attendance SQL is run.
+        if _IS_WINDOWS:
+            conn.execute("PRAGMA user_version").fetchone()
 
         # WAL 모드는 기존 스키마 초기화 시 설정한다.
         # 조회 모듈에서는 journal_mode를 임의 변경하지 않는다.

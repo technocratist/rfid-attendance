@@ -82,7 +82,7 @@ class GuiOperations:
             self.logger = configure_logging(self.config.logs)
         except (OSError, ValueError) as exc:
             raise LoggingInitError("LOG_INIT_ERROR") from exc
-        self.info("APP_START step=16.3.5 frontend=GUI")
+        self.info("APP_START step=16.3.6 frontend=GUI")
         try:
             yield
         except BaseException as exc:

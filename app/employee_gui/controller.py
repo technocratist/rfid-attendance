@@ -27,7 +27,7 @@ class AttendanceController:
         self.window, self.root, self.session = window, window.root, session
         self.parser, self.operations = parser, operations
         self.request = self.future = self.poll_job = self.operations_job = None
-        self.failed = self.closed = False
+        self.failed = self.closed = self.shutting_down = False
         self.scan_no = self.request_scan_no = 0
         self.input = input_factory(self.root, intent=lambda: window.intent_token, on_frame=self.handle_frame,
                                    focus_widget=getattr(window, "rfid_focus", None),
@@ -69,7 +69,7 @@ class AttendanceController:
                 pass
 
     def handle_frame(self, frame):
-        if self.closed:
+        if self.closed or self.shutting_down:
             return
         self.scan_no += 1
         if self.failed:
@@ -132,6 +132,8 @@ class AttendanceController:
 
     def _poll(self):
         self.poll_job = None
+        if self.closed or self.future is None:
+            return
         if not self.future.done():
             self.poll_job = self.root.after(25, self._poll)
             return
@@ -174,6 +176,12 @@ class AttendanceController:
 
     def _fail(self, message, exc, *, phase, committed=None, event_id=None):
         self.failed = True
+        if self.poll_job is not None:
+            try:
+                self.root.after_cancel(self.poll_job)
+            except Exception:
+                pass
+            self.poll_job = None
         if self.operations is not None:
             self.operations.input_blocked()
             info = self.operations.failure(exc, phase=phase, scan_no=self.request_scan_no,
@@ -198,9 +206,22 @@ class AttendanceController:
         self.request = self.future = None
         self._notify("ERROR", committed=committed, event_id=event_id, scan_no=self.request_scan_no)
 
+    def request_shutdown(self):
+        """Ctrl+C: stop accepting new cards; finish any existing transaction."""
+        if not self.shutting_down:
+            self.shutting_down = True
+            self.window.block_input("프로그램 종료 대기 중")
+        active = self.future if self.future is not None else getattr(self.session, "pending", None)
+        if active is not None and not active.done():
+            return
+        self.close()
+
     def close(self):
         # A service transaction cannot be cancelled safely by closing a window.
-        if self.future is not None and not self.future.done():
+        # A failed Tk callback may have cleared self.future while the DB
+        # executor still owns a request. Do not close before it finishes.
+        active = self.future if self.future is not None else getattr(self.session, "pending", None)
+        if active is not None and active.done() is False:
             self.window.append_log("출퇴근 처리 중입니다. 완료 후 종료해주세요.", level="warning")
             return
         if self.future is not None:

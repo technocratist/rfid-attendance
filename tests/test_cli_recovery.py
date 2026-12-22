@@ -139,34 +139,23 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
 
     def query(self, sql, args=()):
-        deadline = time.monotonic() + 3.0
-
-        while True:
-            try:
-                with closing(
-                    get_connection(self.db, read_only=True)
-                ) as conn:
-                    return [
-                        tuple(row)
-                        for row in conn.execute(sql, args)
-                    ]
-
-            except sqlite3.OperationalError as exc:
-                error_code = getattr(exc, "sqlite_errorcode", None)
-
-                if (
-                    os.name != "nt"
-                    or error_code != sqlite3.SQLITE_IOERR_TRUNCATE
-                    or time.monotonic() >= deadline
-                ):
-                    raise
-
-                print(
-                    "[RETRY] SQLite SHM truncate error. "
-                    "Waiting for file release."
-                )
-
-                time.sleep(0.1)
+        # These are isolated test databases, including databases left by a
+        # forcibly killed process. Permit SQLite's native WAL recovery using
+        # mode=rw; keep SQL data/schema writes prohibited via query_only.
+        # A true mode=ro connection can fail during post-crash WAL recovery
+        # on Windows (e.g. SQLITE_IOERR_TRUNCATE). Never delete WAL/SHM files.
+        try:
+            with closing(get_connection(self.db, read_only=False)) as conn:
+                conn.execute("PRAGMA query_only = ON")
+                return [tuple(row) for row in conn.execute(sql, args)]
+        except sqlite3.Error as exc:
+            # Preserve the original failure (no retries or ignored assertions),
+            # with extended result code/name for Windows troubleshooting.
+            exc.add_note(
+                f"SQLite error code: {getattr(exc, 'sqlite_errorcode', None)}; "
+                f"SQLite error name: {getattr(exc, 'sqlite_errorname', None)}"
+            )
+            raise
 
     def write(self, sql):
         with closing(get_connection(self.db)) as conn:
@@ -185,6 +174,23 @@ class RecoveryTests(unittest.TestCase):
     def assert_integrity(self):
         self.assertEqual(self.query("PRAGMA integrity_check"), [("ok",)])
         self.assertEqual(self.query("PRAGMA foreign_key_check"), [])
+
+    def test_recovery_query_guard_disallows_data_and_schema_writes(self):
+        # The recovery-capable connection is logically read-only; it cannot
+        # create a test attendance event or change the existing test records.
+        self.cli(T)
+        original = self.records()
+        self.assertEqual(self.query("PRAGMA query_only"), [(1,)])
+        with self.assertRaises(sqlite3.OperationalError) as error:
+            self.query("UPDATE employees SET name='SHOULD-NOT-CHANGE' WHERE employee_id='e'")
+        self.assertEqual(error.exception.sqlite_errorcode & 0xFF, sqlite3.SQLITE_READONLY)
+        with self.assertRaises(sqlite3.OperationalError):
+            self.query("CREATE TABLE should_not_exist(id INTEGER)")
+        self.assertEqual(self.query("SELECT name FROM employees WHERE employee_id='e'"),
+                         [("TEST-PRIVATE-NAME",)])
+        self.assertEqual(self.outcomes(), ["CHECK_IN"])
+        self.assertEqual(self.records(), original)
+        self.assert_integrity()
 
     def test_normal_restart_uses_same_open_record(self):
         self.cli(T)
@@ -334,6 +340,18 @@ class RecoveryTests(unittest.TestCase):
             self.assertIn("STARTUP_ALREADY_RUNNING",result.stderr)
         finally:
             self.close_process(proc)
+        self.assertEqual(self.outcomes(),[])
+        blocked = self.cli(T+2,code=20,launcher=True)
+        self.assertIn("RECOVERY_REQUIRED",blocked.stderr)
+        self.assertEqual(self.outcomes(),[])
+        # Explicit operator acknowledgement (no automatic re-tag).
+        from cli_entry import worker
+        from app.infrastructure.cli_deployment import load_config
+        from unittest.mock import Mock
+        config_path = self.root / "cli_config.json"
+        config_path.write_text(json.dumps({"db_path":str(self.db),"branch_code":"BR",
+            "device_code":"DEV","mode":"HID","log_dir":str(self.logs)}),encoding="utf-8")
+        self.assertEqual(worker(load_config(config_path),acknowledge=True,cli_main=Mock(return_value=0)),0)
         self.assertEqual(self.outcomes(),[])
         self.cli(T+2,launcher=True)
         self.assertEqual(self.outcomes(),["CHECK_IN"])
