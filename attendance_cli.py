@@ -29,7 +29,7 @@ def _safe_notice(emit, message):
 
 def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
         reader=input, emit=print, player=play_sound, clock_monitor=None, logger=None,
-        backup_worker=None, presentation=None):
+        backup_worker=None, presentation=None, lifecycle=None):
     logger = logger if logger is not None else get_logger()
     if conn.execute('PRAGMA user_version').fetchone()[0] != 1:
         raise SchemaVersionError('지원하지 않는 DB 스키마 버전')
@@ -96,6 +96,8 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
     scan_no = 0
     scans = iter_rfid_inputs(input_source=source,reader=reader)
     while True:
+        if lifecycle is not None:
+            lifecycle("IDLE")
         try:
             scan = next(scans)
         except StopIteration:
@@ -108,6 +110,8 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
             notify("ERROR", scan_no+1, committed=False)
             return 1
         scan_no += 1
+        if lifecycle is not None:
+            lifecycle("IN_FLIGHT")
         try:
             result = service.process(scan)
         except PostCommitStateError as exc:
@@ -140,7 +144,7 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
         notify(result.outcome, scan_no, committed=True, event_id=result.event_id)
 
 
-def main(argv=None):
+def main(argv=None, *, lifecycle=None):
     parser = argparse.ArgumentParser(description='RFID attendance CLI')
     parser.add_argument('--db',required=True)
     parser.add_argument('--branch-code',required=True)
@@ -167,7 +171,7 @@ def main(argv=None):
     phase = "CONNECT"
     backup_worker = None
     try:
-        logger.info("APP_START step=16.1")
+        logger.info("APP_START step=16.2")
         try:
             presentation = create_presentation(plain=args.plain)
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
@@ -186,7 +190,7 @@ def main(argv=None):
                        source='HID' if args.hid else 'MANUAL_TEST',
                        sound=not args.no_sound, logger=logger, backup_worker=backup_worker,
                        reader=input if presentation is None else presentation.read,
-                       presentation=presentation)
+                       presentation=presentation, lifecycle=lifecycle)
             phase = "CLEANUP"
         return code
     except KeyboardInterrupt:

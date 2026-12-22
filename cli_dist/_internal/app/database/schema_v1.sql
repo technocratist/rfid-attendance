@@ -1,0 +1,602 @@
+-- RFID Attendance / SQLite baseline v1.0 (2026-12-19)
+-- New EMPTY database only. SQLite >= 3.38.0. Runtime sets these per connection.
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
+PRAGMA busy_timeout = 5000;
+-- BEGIN IMMEDIATE; DB Browser에서 에러
+
+CREATE TABLE branches (
+    branch_id TEXT PRIMARY KEY,
+    branch_code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
+    timezone TEXT NOT NULL DEFAULT 'Asia/Seoul',
+    currency TEXT NOT NULL DEFAULT 'KRW' CHECK(currency = 'KRW'),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+
+CREATE TABLE devices (
+    device_id TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
+    device_code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE(branch_id, device_code), UNIQUE(device_id, branch_id)
+) STRICT;
+
+CREATE TABLE admin_users (
+    admin_id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+
+CREATE TABLE employees (
+    employee_id TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
+    employee_code TEXT NOT NULL,
+    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
+    phone TEXT,
+    hired_on TEXT NOT NULL,
+    resigned_on TEXT,
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','INACTIVE','RESIGNED')),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE(branch_id, employee_code), UNIQUE(employee_id, branch_id),
+    CHECK(resigned_on IS NULL OR resigned_on >= hired_on),
+    CHECK(status <> 'RESIGNED' OR resigned_on IS NOT NULL)
+) STRICT;
+
+CREATE TABLE rfid_cards (
+    card_id TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
+    uid TEXT NOT NULL CHECK(length(uid) BETWEEN 1 AND 128),
+    card_number TEXT NOT NULL CHECK(length(trim(card_number)) > 0),
+    status TEXT NOT NULL DEFAULT 'ENABLED' CHECK(status IN ('ENABLED','DISABLED','LOST','RETIRED')),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE(branch_id, uid), UNIQUE(card_id, branch_id)
+) STRICT;
+-- Retired/lost physical cards remain in history; a replacement can reuse sticker number.
+CREATE UNIQUE INDEX uq_card_live_number ON rfid_cards(branch_id, card_number)
+    WHERE status IN ('ENABLED','DISABLED');
+
+CREATE TABLE card_assignments (
+    assignment_id TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    employee_id TEXT NOT NULL,
+    assigned_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    returned_at INTEGER,
+    assigned_by TEXT NOT NULL REFERENCES admin_users(admin_id),
+    returned_by TEXT REFERENCES admin_users(admin_id),
+    return_reason TEXT,
+    UNIQUE(assignment_id, branch_id),
+    FOREIGN KEY(card_id, branch_id) REFERENCES rfid_cards(card_id, branch_id),
+    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
+    CHECK(returned_at IS NULL OR returned_at >= assigned_at),
+    CHECK((returned_at IS NULL AND returned_by IS NULL AND return_reason IS NULL)
+       OR (returned_at IS NOT NULL AND returned_by IS NOT NULL AND length(trim(coalesce(return_reason,''))) > 0))
+) STRICT;
+CREATE UNIQUE INDEX uq_assignment_active_card ON card_assignments(card_id) WHERE returned_at IS NULL;
+CREATE UNIQUE INDEX uq_assignment_active_employee ON card_assignments(employee_id) WHERE returned_at IS NULL;
+CREATE INDEX ix_assignment_employee_history ON card_assignments(employee_id, assigned_at);
+
+CREATE TABLE attendance_events (
+    event_id TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    assignment_id TEXT,
+    raw_uid TEXT NOT NULL,
+    normalized_uid TEXT,
+    tagged_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    clock_quality TEXT NOT NULL DEFAULT 'LOCAL' CHECK(clock_quality IN ('LOCAL','SUSPECT','VERIFIED')),
+    input_source TEXT NOT NULL DEFAULT 'HID' CHECK(input_source IN ('HID','MANUAL_TEST')),
+    outcome TEXT NOT NULL CHECK(outcome IN ('CHECK_IN','CHECK_OUT','DUPLICATE','UNREGISTERED','INACTIVE','REVIEW','INVALID')),
+    reason TEXT,
+    UNIQUE(event_id, branch_id),
+    FOREIGN KEY(device_id, branch_id) REFERENCES devices(device_id, branch_id),
+    FOREIGN KEY(assignment_id, branch_id) REFERENCES card_assignments(assignment_id, branch_id),
+    CHECK(outcome NOT IN ('CHECK_IN','CHECK_OUT') OR assignment_id IS NOT NULL),
+    CHECK(input_source <> 'MANUAL_TEST' OR outcome IN ('REVIEW','INVALID'))
+) STRICT;
+CREATE INDEX ix_event_device_uid_time ON attendance_events(device_id, normalized_uid, tagged_at);
+CREATE INDEX ix_event_branch_time ON attendance_events(branch_id, tagged_at);
+CREATE INDEX ix_event_assignment ON attendance_events(assignment_id, tagged_at);
+
+CREATE TABLE attendance_records (
+    record_id TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL,
+    employee_id TEXT NOT NULL,
+    work_date TEXT NOT NULL,
+    check_in_at INTEGER NOT NULL,
+    check_out_at INTEGER,
+    check_in_event_id TEXT UNIQUE,
+    check_out_event_id TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','COMPLETED','REVIEW','VOID')),
+    review_reason TEXT,
+    confirmed_at INTEGER,
+    confirmed_by TEXT REFERENCES admin_users(admin_id),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+    UNIQUE(record_id, branch_id, employee_id),
+    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
+    FOREIGN KEY(check_in_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
+    FOREIGN KEY(check_out_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
+    CHECK(check_out_at IS NULL OR check_out_at > check_in_at),
+    CHECK(check_out_event_id IS NULL OR check_out_at IS NOT NULL),
+    CHECK(status <> 'OPEN' OR check_out_at IS NULL),
+    CHECK(status <> 'COMPLETED' OR check_out_at IS NOT NULL),
+    CHECK(status NOT IN ('REVIEW','VOID') OR length(trim(coalesce(review_reason,''))) > 0),
+    CHECK(check_in_event_id IS NULL OR check_out_event_id IS NULL OR check_in_event_id <> check_out_event_id),
+    CHECK((confirmed_at IS NULL AND confirmed_by IS NULL) OR
+      (confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL AND status = 'COMPLETED'))
+) STRICT;
+CREATE UNIQUE INDEX uq_employee_open_session ON attendance_records(employee_id)
+    WHERE check_out_at IS NULL AND status <> 'VOID';
+CREATE INDEX ix_records_employee_date ON attendance_records(employee_id, work_date, check_in_at);
+CREATE INDEX ix_records_branch_date ON attendance_records(branch_id, work_date);
+CREATE INDEX ix_records_review ON attendance_records(branch_id, status) WHERE status IN ('OPEN','REVIEW');
+
+CREATE TABLE attendance_event_reviews (
+    review_id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL REFERENCES attendance_events(event_id),
+    record_id TEXT REFERENCES attendance_records(record_id),
+    admin_id TEXT NOT NULL REFERENCES admin_users(admin_id),
+    resolution TEXT NOT NULL CHECK(resolution IN ('LINKED','IGNORED','REOPENED','NOTE')),
+    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+CREATE INDEX ix_event_reviews ON attendance_event_reviews(event_id, created_at);
+
+CREATE TABLE break_records (
+    break_id TEXT PRIMARY KEY,
+    record_id TEXT NOT NULL REFERENCES attendance_records(record_id),
+    start_at INTEGER,
+    end_at INTEGER,
+    duration_seconds INTEGER NOT NULL CHECK(duration_seconds > 0),
+    source TEXT NOT NULL CHECK(source IN ('MANUAL','TAG','CONFIRMED_SCHEDULE')),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    CHECK((start_at IS NULL AND end_at IS NULL) OR
+      (start_at IS NOT NULL AND end_at IS NOT NULL AND end_at > start_at
+       AND duration_seconds = end_at - start_at))
+) STRICT;
+CREATE INDEX ix_break_record ON break_records(record_id, start_at);
+
+CREATE TABLE employment_terms (
+    term_id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
+    effective_from TEXT NOT NULL,
+    effective_to TEXT,
+    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
+    schedule_type TEXT NOT NULL CHECK(schedule_type IN ('FIXED','VARIABLE')),
+    weekly_contract_seconds INTEGER CHECK(weekly_contract_seconds IS NULL OR weekly_contract_seconds BETWEEN 0 AND 144000),
+    weekly_contract_days INTEGER CHECK(weekly_contract_days IS NULL OR weekly_contract_days BETWEEN 1 AND 7),
+    normal_worker_days_per_week INTEGER CHECK(normal_worker_days_per_week IS NULL OR normal_worker_days_per_week BETWEEN 1 AND 7),
+    week_start_weekday INTEGER NOT NULL DEFAULT 0 CHECK(week_start_weekday BETWEEN 0 AND 6),
+    weekly_rest_weekday INTEGER CHECK(weekly_rest_weekday IS NULL OR weekly_rest_weekday BETWEEN 0 AND 6),
+    note TEXT,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE(employee_id, effective_from),
+    CHECK(effective_to IS NULL OR effective_to > effective_from),
+    CHECK(schedule_type <> 'FIXED' OR (weekly_contract_seconds IS NOT NULL AND weekly_contract_days IS NOT NULL))
+) STRICT;
+
+CREATE TABLE work_schedules (
+    schedule_id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
+    work_date TEXT NOT NULL,
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    planned_break_seconds INTEGER NOT NULL DEFAULT 0 CHECK(planned_break_seconds >= 0),
+    contracted_seconds INTEGER NOT NULL CHECK(contracted_seconds >= 0),
+    schedule_kind TEXT NOT NULL DEFAULT 'CONTRACTED' CHECK(schedule_kind IN ('CONTRACTED','EXTRA')),
+    status TEXT NOT NULL DEFAULT 'PLANNED' CHECK(status IN ('PLANNED','CANCELLED')),
+    note TEXT,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    CHECK(end_at > start_at),
+    CHECK(planned_break_seconds <= end_at - start_at),
+    CHECK(contracted_seconds <= end_at - start_at - planned_break_seconds),
+    CHECK(schedule_kind <> 'EXTRA' OR contracted_seconds = 0)
+) STRICT;
+CREATE INDEX ix_schedule_employee_date ON work_schedules(employee_id, work_date);
+
+-- Explicit daily assessment for absence/leave; no tag alone is not a confirmed absence.
+CREATE TABLE work_day_status (
+    day_status_id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
+    work_date TEXT NOT NULL,
+    day_type TEXT NOT NULL CHECK(day_type IN ('CONTRACTED','EXTRA','OFF','WEEKLY_REST','HOLIDAY')),
+    attendance_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(attendance_status IN
+        ('PENDING','WORKED','ABSENT','APPROVED_LEAVE','PAID_LEAVE','NOT_REQUIRED','REVIEW')),
+    counts_as_attended INTEGER CHECK(counts_as_attended IN (0,1)),
+    reason TEXT,
+    reviewed_at INTEGER,
+    reviewed_by TEXT REFERENCES admin_users(admin_id),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE(employee_id, work_date),
+    CHECK((reviewed_at IS NULL AND reviewed_by IS NULL) OR
+       (reviewed_at IS NOT NULL AND reviewed_by IS NOT NULL)),
+    CHECK(attendance_status NOT IN ('PENDING','REVIEW') OR counts_as_attended IS NULL)
+) STRICT;
+
+CREATE TABLE minimum_wages (
+    wage_rule_id TEXT PRIMARY KEY,
+    effective_from TEXT NOT NULL UNIQUE,
+    effective_to TEXT NOT NULL,
+    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
+    source_url TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    CHECK(effective_to > effective_from)
+) STRICT;
+
+CREATE TABLE weekly_allowances (
+    allowance_id TEXT PRIMARY KEY,
+    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
+    week_start TEXT NOT NULL,
+    week_end TEXT NOT NULL,
+    rest_date TEXT,
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+    avg_contract_seconds INTEGER CHECK(avg_contract_seconds >= 0),
+    contracted_days INTEGER CHECK(contracted_days >= 0),
+    attended_days INTEGER CHECK(attended_days >= 0),
+    eligibility TEXT NOT NULL CHECK(eligibility IN ('ELIGIBLE','INELIGIBLE','REVIEW')),
+    paid_seconds INTEGER CHECK(paid_seconds >= 0),
+    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
+    amount_krw INTEGER CHECK(amount_krw >= 0),
+    rule_version TEXT NOT NULL,
+    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE(employee_id, week_start, revision),
+    CHECK(week_end = date(week_start,'+7 days')),
+    CHECK(rest_date IS NULL OR (rest_date >= week_start AND rest_date < week_end)),
+    CHECK(attended_days IS NULL OR contracted_days IS NULL OR attended_days <= contracted_days),
+    CHECK(eligibility <> 'ELIGIBLE' OR (paid_seconds IS NOT NULL AND hourly_wage_krw IS NOT NULL AND amount_krw IS NOT NULL)),
+    CHECK(eligibility <> 'INELIGIBLE' OR (paid_seconds IS 0 AND amount_krw IS 0)),
+    CHECK(eligibility <> 'REVIEW' OR amount_krw IS NULL)
+) STRICT;
+
+CREATE TABLE payroll (
+    payroll_id TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL,
+    employee_id TEXT NOT NULL,
+    period_start TEXT NOT NULL,
+    period_end TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
+    supersedes_payroll_id TEXT REFERENCES payroll(payroll_id),
+    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK(status IN ('DRAFT','FINAL')),
+    calc_rule_version TEXT NOT NULL,
+    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
+    gross_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(gross_amount_krw >= 0),
+    deduction_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(deduction_amount_krw >= 0),
+    net_amount_krw INTEGER NOT NULL DEFAULT 0,
+    finalized_at INTEGER,
+    finalized_by TEXT REFERENCES admin_users(admin_id),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE(employee_id, period_start, period_end, revision),
+    UNIQUE(payroll_id, branch_id, employee_id),
+    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
+    CHECK(period_end > period_start),
+    CHECK(net_amount_krw = gross_amount_krw - deduction_amount_krw),
+    CHECK(net_amount_krw >= 0),
+    CHECK((status = 'DRAFT' AND finalized_at IS NULL AND finalized_by IS NULL)
+       OR (status = 'FINAL' AND finalized_at IS NOT NULL AND finalized_by IS NOT NULL)),
+    CHECK((revision = 1 AND supersedes_payroll_id IS NULL) OR
+       (revision > 1 AND supersedes_payroll_id IS NOT NULL))
+) STRICT;
+CREATE INDEX ix_payroll_employee_period ON payroll(employee_id, period_start, period_end);
+
+CREATE TABLE payroll_items (
+    item_id TEXT PRIMARY KEY,
+    payroll_id TEXT NOT NULL REFERENCES payroll(payroll_id),
+    item_type TEXT NOT NULL CHECK(item_type IN
+       ('BASE','WEEKLY_HOLIDAY','NIGHT_PREMIUM','OVERTIME_PREMIUM','HOLIDAY_PREMIUM','PAID_LEAVE','OTHER_EARNING','DEDUCTION','EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT')),
+    category TEXT NOT NULL CHECK(category IN ('EARNING','DEDUCTION')),
+    description TEXT NOT NULL,
+    source_record_id TEXT REFERENCES attendance_records(record_id),
+    source_allowance_id TEXT REFERENCES weekly_allowances(allowance_id),
+    units_seconds INTEGER CHECK(units_seconds >= 0),
+    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
+    rate_basis_points INTEGER CHECK(rate_basis_points >= 0),
+    amount_krw INTEGER NOT NULL,
+    calculation_json TEXT NOT NULL CHECK(json_valid(calculation_json)),
+    CHECK((item_type IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'DEDUCTION')
+       OR (item_type NOT IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'EARNING')),
+    CHECK(item_type IN ('EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT') OR amount_krw >= 0),
+    CHECK(source_record_id IS NULL OR source_allowance_id IS NULL)
+) STRICT;
+CREATE INDEX ix_item_payroll ON payroll_items(payroll_id);
+
+CREATE TABLE audit_logs (
+    audit_id TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
+    admin_id TEXT REFERENCES admin_users(admin_id),
+    actor_type TEXT NOT NULL CHECK(actor_type IN ('ADMIN','SYSTEM')),
+    action TEXT NOT NULL,
+    target_table TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    before_json TEXT CHECK(before_json IS NULL OR json_valid(before_json)),
+    after_json TEXT CHECK(after_json IS NULL OR json_valid(after_json)),
+    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    CHECK((actor_type = 'ADMIN' AND admin_id IS NOT NULL) OR (actor_type = 'SYSTEM' AND admin_id IS NULL))
+) STRICT;
+CREATE INDEX ix_audit_target ON audit_logs(target_table, target_id, created_at);
+
+CREATE TABLE app_settings (
+    setting_key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL CHECK(json_valid(value_json)),
+    note TEXT,
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT;
+
+-- Reserved for Project B. No automatic enqueue or network activity in local-only v1.
+CREATE TABLE sync_outbox (
+    outbox_id TEXT PRIMARY KEY,
+    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    entity_revision INTEGER NOT NULL CHECK(entity_revision >= 1),
+    operation TEXT NOT NULL CHECK(operation IN ('UPSERT','VOID')),
+    payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','SYNCED','FAILED','CONFLICT')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    next_attempt_at INTEGER,
+    synced_at INTEGER,
+    last_error TEXT,
+    UNIQUE(branch_id, entity_type, entity_id, entity_revision),
+    CHECK(status <> 'SYNCED' OR synced_at IS NOT NULL)
+) STRICT;
+CREATE INDEX ix_outbox_pending ON sync_outbox(status, next_attempt_at);
+
+-- Original event, review and audit records are append-only under normal SQL access.
+CREATE TRIGGER attendance_events_no_update BEFORE UPDATE ON attendance_events
+BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
+CREATE TRIGGER attendance_events_no_delete BEFORE DELETE ON attendance_events
+BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
+CREATE TRIGGER event_reviews_no_update BEFORE UPDATE ON attendance_event_reviews
+BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
+CREATE TRIGGER event_reviews_no_delete BEFORE DELETE ON attendance_event_reviews
+BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
+CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_logs
+BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
+CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_logs
+BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
+
+-- Keep payroll inputs and final snapshots. Corrections use a new payroll revision.
+CREATE TRIGGER payroll_final_no_update BEFORE UPDATE ON payroll WHEN OLD.status = 'FINAL'
+BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
+CREATE TRIGGER payroll_final_no_delete BEFORE DELETE ON payroll WHEN OLD.status = 'FINAL'
+BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
+CREATE TRIGGER payroll_draft_insert BEFORE INSERT ON payroll WHEN NEW.status <> 'DRAFT'
+BEGIN SELECT RAISE(ABORT,'create payroll as DRAFT first'); END;
+CREATE TRIGGER payroll_item_no_insert BEFORE INSERT ON payroll_items
+WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = NEW.payroll_id AND status = 'FINAL')
+BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
+CREATE TRIGGER payroll_item_no_update BEFORE UPDATE ON payroll_items
+WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id IN (OLD.payroll_id,NEW.payroll_id) AND status = 'FINAL')
+BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
+CREATE TRIGGER payroll_item_no_delete BEFORE DELETE ON payroll_items
+WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = OLD.payroll_id AND status = 'FINAL')
+BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
+CREATE TRIGGER payroll_validate_final BEFORE UPDATE OF status ON payroll
+WHEN NEW.status = 'FINAL'
+BEGIN
+  SELECT CASE WHEN NEW.gross_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'EARNING'),0)
+       OR NEW.deduction_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'DEDUCTION'),0)
+    THEN RAISE(ABORT,'payroll totals do not match items') END;
+  SELECT CASE WHEN NEW.revision > 1 AND NOT EXISTS(
+    SELECT 1 FROM payroll p WHERE p.payroll_id = NEW.supersedes_payroll_id AND p.employee_id = NEW.employee_id
+      AND p.branch_id = NEW.branch_id AND p.period_start = NEW.period_start AND p.period_end = NEW.period_end
+      AND p.revision = NEW.revision-1 AND p.status = 'FINAL')
+    THEN RAISE(ABORT,'invalid prior final payroll revision') END;
+END;
+
+-- Stable identity and non-overlapping effective date intervals.
+CREATE TRIGGER cards_identity_no_update BEFORE UPDATE ON rfid_cards
+WHEN OLD.uid <> NEW.uid OR OLD.branch_id <> NEW.branch_id
+BEGIN SELECT RAISE(ABORT,'create a new physical card for a different UID'); END;
+CREATE TRIGGER assignment_identity_no_update BEFORE UPDATE ON card_assignments
+WHEN OLD.card_id <> NEW.card_id OR OLD.employee_id <> NEW.employee_id OR OLD.branch_id <> NEW.branch_id
+  OR OLD.assigned_at <> NEW.assigned_at OR OLD.returned_at IS NOT NULL
+BEGIN SELECT RAISE(ABORT,'card assignment history is immutable after return'); END;
+CREATE TRIGGER assignment_valid_insert BEFORE INSERT ON card_assignments
+BEGIN
+  SELECT CASE WHEN NEW.returned_at IS NULL AND NOT EXISTS(
+    SELECT 1 FROM rfid_cards c JOIN employees e ON e.branch_id=c.branch_id
+       WHERE c.card_id=NEW.card_id AND e.employee_id=NEW.employee_id
+       AND c.status='ENABLED' AND e.status='ACTIVE')
+    THEN RAISE(ABORT,'active employee and enabled card required') END;
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM card_assignments a
+    WHERE (a.card_id=NEW.card_id OR a.employee_id=NEW.employee_id)
+      AND NEW.assigned_at < coalesce(a.returned_at,9223372036854775807)
+      AND a.assigned_at < coalesce(NEW.returned_at,9223372036854775807))
+    THEN RAISE(ABORT,'assignment periods overlap') END;
+END;
+CREATE TRIGGER cards_close_assignment_first BEFORE UPDATE OF status ON rfid_cards
+WHEN NEW.status IN ('LOST','RETIRED') AND EXISTS(SELECT 1 FROM card_assignments WHERE card_id=OLD.card_id AND returned_at IS NULL)
+BEGIN SELECT RAISE(ABORT,'return assignment before retiring or losing card'); END;
+CREATE TRIGGER employee_close_assignment_first BEFORE UPDATE OF status ON employees
+WHEN NEW.status='RESIGNED' AND EXISTS(SELECT 1 FROM card_assignments WHERE employee_id=OLD.employee_id AND returned_at IS NULL)
+BEGIN SELECT RAISE(ABORT,'return assignment before resignation'); END;
+
+CREATE TRIGGER employment_terms_overlap_insert BEFORE INSERT ON employment_terms
+WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id
+  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
+  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
+BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
+CREATE TRIGGER employment_terms_overlap_update BEFORE UPDATE ON employment_terms
+WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id AND t.term_id<>OLD.term_id
+  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
+  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
+BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
+CREATE TRIGGER minimum_wage_overlap_insert BEFORE INSERT ON minimum_wages
+WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
+BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
+CREATE TRIGGER minimum_wage_overlap_update BEFORE UPDATE ON minimum_wages
+WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE w.wage_rule_id<>OLD.wage_rule_id
+  AND NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
+BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
+
+-- Sessions may cross midnight, but cannot overlap for the same employee.
+CREATE TRIGGER attendance_no_overlap_insert BEFORE INSERT ON attendance_records
+WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
+  WHERE r.employee_id=NEW.employee_id AND r.status<>'VOID'
+  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
+  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
+BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
+CREATE TRIGGER attendance_no_overlap_update BEFORE UPDATE ON attendance_records
+WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
+  WHERE r.employee_id=NEW.employee_id AND r.record_id<>OLD.record_id AND r.status<>'VOID'
+  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
+  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
+BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
+CREATE TRIGGER attendance_no_delete BEFORE DELETE ON attendance_records
+BEGIN SELECT RAISE(ABORT,'void attendance rather than deleting'); END;
+CREATE TRIGGER attendance_identity_guard BEFORE UPDATE ON attendance_records
+WHEN OLD.employee_id<>NEW.employee_id OR OLD.branch_id<>NEW.branch_id
+BEGIN SELECT RAISE(ABORT,'void incorrect employee record and create replacement'); END;
+CREATE TRIGGER attendance_confirmed_edit_guard BEFORE UPDATE ON attendance_records
+WHEN OLD.confirmed_at IS NOT NULL AND (
+  NEW.work_date<>OLD.work_date OR NEW.check_in_at<>OLD.check_in_at OR NEW.check_out_at IS NOT OLD.check_out_at
+  OR NEW.check_in_event_id IS NOT OLD.check_in_event_id OR NEW.check_out_event_id IS NOT OLD.check_out_event_id
+  OR NEW.status<>OLD.status)
+BEGIN SELECT RAISE(ABORT,'unconfirm before changing confirmed attendance'); END;
+
+-- Breaks must fit within their closed session and cannot overlap when timed.
+CREATE TRIGGER break_validate_insert BEFORE INSERT ON break_records
+BEGIN
+  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
+    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
+    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
+    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id),0)<=r.check_out_at-r.check_in_at)
+    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
+  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
+    WHERE b.record_id=NEW.record_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
+    THEN RAISE(ABORT,'timed breaks overlap') END;
+END;
+CREATE TRIGGER break_validate_update BEFORE UPDATE ON break_records
+BEGIN
+  SELECT CASE WHEN OLD.record_id<>NEW.record_id THEN RAISE(ABORT,'break record cannot change session') END;
+  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
+    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
+    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
+    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id AND break_id<>OLD.break_id),0)<=r.check_out_at-r.check_in_at)
+    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
+  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
+    WHERE b.record_id=NEW.record_id AND b.break_id<>OLD.break_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
+    THEN RAISE(ABORT,'timed breaks overlap') END;
+END;
+CREATE TRIGGER break_validate_delete BEFORE DELETE ON break_records
+WHEN EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=OLD.record_id AND r.confirmed_at IS NOT NULL)
+BEGIN SELECT RAISE(ABORT,'unconfirm before changing breaks'); END;
+CREATE TRIGGER attendance_break_bounds_update BEFORE UPDATE OF check_in_at,check_out_at ON attendance_records
+WHEN EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id)
+BEGIN
+  SELECT CASE WHEN NEW.check_out_at IS NULL
+     OR NEW.check_out_at-NEW.check_in_at < (SELECT sum(duration_seconds) FROM break_records WHERE record_id=OLD.record_id)
+     OR EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id AND b.start_at IS NOT NULL
+          AND (b.start_at<NEW.check_in_at OR b.end_at>NEW.check_out_at))
+  THEN RAISE(ABORT,'existing breaks no longer fit revised session') END;
+END;
+
+CREATE TRIGGER attendance_event_link_insert BEFORE INSERT ON attendance_records
+BEGIN
+  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
+      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
+    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
+  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
+      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
+    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
+END;
+CREATE TRIGGER payroll_item_source_insert BEFORE INSERT ON payroll_items
+BEGIN
+  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
+      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
+    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
+  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
+      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
+    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
+END;
+
+CREATE TRIGGER attendance_event_link_update BEFORE UPDATE ON attendance_records
+BEGIN
+  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
+      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
+    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
+  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
+      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
+    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
+END;
+CREATE TRIGGER payroll_item_source_update BEFORE UPDATE ON payroll_items
+BEGIN
+  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
+      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
+    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
+  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
+      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
+    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
+END;
+
+-- Net time is derived; no duplicate stored duration that could become stale.
+CREATE VIEW v_attendance_summary AS
+SELECT r.record_id, r.branch_id, r.employee_id, e.employee_code, e.name AS employee_name,
+ r.work_date, r.check_in_at, r.check_out_at, r.status, r.confirmed_at,
+ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at END AS gross_seconds,
+ coalesce(b.break_seconds,0) AS break_seconds,
+ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at-coalesce(b.break_seconds,0) END AS worked_seconds,
+ coalesce(b.untimed_breaks,0) AS untimed_breaks,
+ r.revision
+FROM attendance_records r JOIN employees e ON e.employee_id=r.employee_id
+LEFT JOIN (SELECT record_id, sum(duration_seconds) AS break_seconds,
+ sum(CASE WHEN start_at IS NULL THEN 1 ELSE 0 END) AS untimed_breaks FROM break_records GROUP BY record_id) b
+ ON b.record_id=r.record_id;
+
+CREATE VIEW v_card_registry AS
+SELECT c.card_id,c.branch_id,c.uid,c.card_number,c.status AS card_status,
+ a.assignment_id,e.employee_id,e.name,e.phone,e.status AS employee_status,
+ CASE WHEN c.status<>'ENABLED' THEN c.status
+      WHEN a.assignment_id IS NULL THEN 'AVAILABLE'
+      WHEN e.status<>'ACTIVE' THEN 'EMPLOYEE_INACTIVE'
+      ELSE 'ASSIGNED' END AS display_status
+FROM rfid_cards c LEFT JOIN card_assignments a ON a.card_id=c.card_id AND a.returned_at IS NULL
+LEFT JOIN employees e ON e.employee_id=a.employee_id;
+
+CREATE VIEW v_latest_final_payroll AS
+SELECT p.* FROM payroll p WHERE p.status='FINAL'
+AND NOT EXISTS(SELECT 1 FROM payroll q WHERE q.employee_id=p.employee_id
+ AND q.period_start=p.period_start AND q.period_end=p.period_end
+ AND q.status='FINAL' AND q.revision>p.revision);
+
+INSERT INTO minimum_wages(wage_rule_id,effective_from,effective_to,hourly_wage_krw,source_url) VALUES
+ ('b93cf0ef-7891-47ee-a301-2e115b754160','2026-01-01','2027-01-01',10320,'https://www.law.go.kr/flDownload.do?flSeq=155278071'),
+ ('b93cf0ef-7891-47ee-a301-2e115b754161','2027-01-01','2028-01-01',10700,'https://www.law.go.kr/LSW/flDownload.do?flSeq=167847381');
+
+INSERT INTO app_settings(setting_key,value_json,note) VALUES
+ ('duplicate_window_seconds','3','Per UID, initial default'),
+ ('review_session_max_seconds','57600','16-hour anomaly threshold, not a legal limit'),
+ ('backup_retention_days','30','Backup rotation only; not legal data retention'),
+ ('timezone','"Asia/Seoul"','Local display and work date'),
+ ('sync_enabled','false','Project B not connected');
+
+PRAGMA user_version = 1;
+--COMMIT; DB Browser에서 에러

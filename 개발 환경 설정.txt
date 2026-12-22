@@ -1,3 +1,7 @@
+python attendance_cli.py --db data/attendance_hardware_test.db --branch-code TEST-BR-001 --device-code TEST-DEV-001 --hid
+
+
+
 프로그램 설치
 - sqlite
 - DB Browser for sqlite
@@ -622,7 +626,7 @@ python attendance_cli.py `
     --device-code TEST-DEV-001 `
     --hid
 
-// 새로우누 --log-dir 옵션 사용 가능
+// 새로운 --log-dir 옵션 사용 가능
 python attendance_cli.py `
     --db data/attendance_hardware_test.db `
     --branch-code TEST-BR-001 `
@@ -718,6 +722,8 @@ git push
 
 
 
+
+
 ○ 16. CLI 재실행 및 장애 복구 테스트
 
 python -m unittest discover -s tests -p test_cli_recovery.py -v
@@ -791,6 +797,7 @@ STEP 16.2 개발 범위
 - 프로그램 중복 실행 방지
 - 비정상 종료 및 재실행 테스트
 - Windows 바로가기 생성
+- 아이콘을 하나 넣고 싶은데. 아이콘 하나 디자인해서 만들고 
 
 개발 시 고려할 사항
 특히 다음 세 가지는 반드시 고려하는 것이 좋겠습니다.
@@ -798,11 +805,58 @@ STEP 16.2 개발 범위
 - 중복 실행 방지: 직원이 바로가기를 여러 번 더블클릭하더라도 CLI 인스턴스는 하나만 유지
 - 자동 복구: 비정상 종료 시 자동 재실행하고, 일반적인 종료 시에는 바탕화면 바로가기로 재실행 가능하도록 구성
 
+// 기존 자동 실행 설정 제거
+.\windows\manage_autostart.ps1 -Action Disable
+.\windows\manage_autostart.ps1 -Action Remove -ConfirmReady
+
+// exe 빌드
+.\windows\build_cli.ps1 -InstallDependencies
+
+// 운영 설정 작성
+Copy-Item .\cli_config.example.json .\cli_config.json
+
+// exe 실행 테스트
+.\cli_dist\cli.exe --version
+.\cli_dist\cli.exe --self-test
+.\cli_dist\cli.exe --check
+.\cli_dist\cli.exe
+
+cmd에서 짤리면 wt 설치하고 여기서 돌려라
+windows terminal 설치하고
+// winget으로 windows ternimal 설치
+winget install --id Microsoft.WindowsTerminal -e
+Ctrl , - 설정 - 시작 - 기본 터미널 어플리케이션 - Windows Terminal - 저장
+
+// 바탕화면 바로가기 생성
+.\windows\manage_cli_exe.ps1 -Action Shortcut
+
+// 윈도우즈 자동 실행 등록
+.\windows\manage_cli_exe.ps1 -Action Register
+// 즉시 실행
+.\windows\manage_cli_exe.ps1 -Action Start
+// 상태 확인
+.\windows\manage_cli_exe.ps1 -Action Status
+
+python -m unittest discover -s tests -v
+
+git add .
+git status
+git commit -m "feat: package attendance CLI as Windows executable with autostart and crash recovery"
+git push
 
 
 
 
-○ 현재까지 개발된 출근/퇴근 DB 기록 기능들을 딱 GUI로만 이식하고 싶은데.
+
+
+○ 현재 상태에서 cmd에서 cli로 출퇴근 프로그램 동작하는데 .exe 까지 같이 켜면 어떻게 되지?
+
+
+
+
+
+○ STEP 16.3 직원용 GUI 프로그램 개발
+현재까지 개발된 출근/퇴근 DB 기록 기능들을 딱 GUI로만 이식하고 싶은데.
 관리자용 말고 그냥 단순 출근/퇴근 찍기 직원용 GUI 프로그램으로.
 버튼은 출근 버튼과 퇴근 버튼이 있고, 출근 버튼을 마우스로 누르고 카드를 태그하면 출근 처리가 되고 출근 처리가 되면 다시 토글이 원상복귀 되는 식으로 된다.
 마찬가지로 퇴근 버튼을 누르고 카드를 대야 퇴근 처리가 되는 식으로 한다.
@@ -812,36 +866,11 @@ STEP 16.2 개발 범위
 
 일단, 직원용 출퇴근 GUI 프로그램 개발 과정을 생각해보자.
 
+UI는 최대한 단순하게, 아래처럼
+
+버튼 1 버튼 2
+로그 출력
 
 
 
 
-
-
-
-
-
-
-
-
-
-Tkinter 관리자 GUI 개발 시작
-
-17. 기본 GUI 화면 및 화면 전환
-
-18. 관리자 인증 은 관리자 계정이 있고 로그인을 하는 식으로 하면 되려나? 
-나중에 웹 백엔드도 비밀번호로 관리자 모드 입장 하는 식으로 하면 될 거 같은데.
-
-
-
-
-
-
-
-○ STEP 16.3 RFID도 DB에 입력되는 데이터들 중
-- 성함
-- 날짜
-- 출근시간
-- 퇴근시간
-
-등을 엑셀로 깔끔하게 출력하는 기능은 GUI에서 지원했으면 좋겠다.

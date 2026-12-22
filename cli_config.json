@@ -1,0 +1,14 @@
+{
+  "db_path": "data/attendance_hardware_test.db",
+  "branch_code": "TEST-BR-001",
+  "device_code": "TEST-DEV-001",
+  "mode": "HID",
+  "log_dir": "logs",
+  "backup_dir": "data/backups",
+  "backup_interval_minutes": 60,
+  "backup_keep": 168,
+  "no_sound": false,
+  "plain": false,
+  "restart_limit": 3,
+  "restart_delay_seconds": 5
+}
