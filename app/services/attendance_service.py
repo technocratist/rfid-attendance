@@ -1,4 +1,4 @@
-"""STEP 11: atomic attendance processing. Caller owns connection lifetime."""
+"""STEP 12: atomic attendance processing. Caller owns connection lifetime."""
 from app.infrastructure.system_clock import ClockMonitor, local_datetime, ClockDecision
 from app.repositories.clock_state_repository import ClockStateRepository
 from app.infrastructure.duplicate_guard import DuplicateGuard
@@ -6,6 +6,7 @@ from app.repositories.settings_repository import SettingsRepository
 from app.services.attendance_policy import session_review_reason
 from app.models.attendance_result import AttendanceResult
 from app.models.rfid_input import RFIDInput
+from app.models.exceptions import PostCommitStateError
 from app.repositories.card_repository import CardRepository
 from app.repositories.employee_repository import EmployeeRepository
 from app.repositories.assignment_repository import AssignmentRepository
@@ -35,12 +36,18 @@ class AttendanceService:
         try:
             result = self._process(scan)
             self.conn.commit()
+        except BaseException:
+            if self.conn.in_transaction:
+                self.conn.rollback()
+            raise
+        # The transaction is committed. A later failure must not be reported
+        # as an uncommitted scan or trigger an automatic retry.
+        try:
             if self._pending_guard is not None:
                 self.guard.remember(*self._pending_guard)
-            return result
-        except BaseException:
-            self.conn.rollback()
-            raise
+        except Exception as exc:
+            raise PostCommitStateError(result) from exc
+        return result
 
     def _process(self, scan):
         b, d = self.branch_id, self.device_id

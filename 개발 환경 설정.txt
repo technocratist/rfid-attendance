@@ -577,3 +577,59 @@ WHERE action = 'CLOCK_HOLD_RELEASE';
 
 python -m unittest discover -s tests -p test_system_clock.py -v
 python -m unittest discover -s tests -v
+
+
+
+○ 12. 오류 및 시스템 로그
+STEP 11까지 개발한 RFID 출퇴근 관리 프로그램에 공통 예외 처리, 시스템 로깅, 오류 분류 및 로그 파일 자동 순환 관리 기능을 추가했습니다.
+
+실제 사업장에 프로그램을 배포한 이후 발생하는 장애의 원인을 관리자가 추적할 수 있도록 구성했습니다.
+
+2. 기능 명세
+기능		구현 내용
+공통 Logger	Python logging 모듈 활용
+로그 수준 관리	INFO, WARNING, ERROR, CRITICAL
+운영 로그		attendance.log
+오류 로그		error.log
+로그 시간		KST 기준 밀리초 단위 기록
+로그 순환		RotatingFileHandler 활용
+오류 코드		예외 유형별 공통 오류 코드 정의
+DB 오류		연결, 잠금, 무결성, 저장 오류 처리
+RFID 입력 오류	입력 스트림 오류 처리
+비프음 오류	경고 기록 및 프로그램 동작 유지
+시간 이상		STEP 11 SUSPECT 이벤트 기록
+트랜잭션 보호	COMMIT 전후 오류 구분
+개인정보 보호	직원 이름, UID 등 로그 기록 제외
+프로세스 추적	PID, 이벤트 UUID, 종료 코드 기록
+
+app/infrastructure/logging_config.py
+app/models/exceptions.py
+app/cli/error_handler.py
+
+// 기존 프로그램 실행
+python attendance_cli.py `
+    --db data/attendance_hardware_test.db `
+    --branch-code TEST-BR-001 `
+    --device-code TEST-DEV-001 `
+    --hid
+
+// 새로우누 --log-dir 옵션 사용 가능
+python attendance_cli.py `
+    --db data/attendance_hardware_test.db `
+    --branch-code TEST-BR-001 `
+    --device-code TEST-DEV-001 `
+    --hid `
+    --log-dir logs/hardware_test
+
+Get-Content .\logs\attendance.log -Tail 30 -Wait
+// PowerShell에서 실시간 로그 모니터링 tail -f
+Get-Content .\logs\error.log -Tail 30 -Wait
+// 오류 로그만 실시간 모니터링
+
+python -m unittest discover -s tests -p test_logging.py -v
+python -m unittest discover -s tests -v
+
+git add .
+git status
+git commit -m "feat: implement exception handling and rotating system logs"
+git push

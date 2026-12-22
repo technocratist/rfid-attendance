@@ -21,7 +21,7 @@ def format_result(result):
 
 def show_banner(device, source, emit=print):
     emit('========================================')
-    emit('RFID 출퇴근 관리 시스템 | STEP 11')
+    emit('RFID 출퇴근 관리 시스템 | STEP 12')
     emit(f'지점: {safe_text(device["branch_code"])} / 단말기: {safe_text(device["device_code"])}')
     emit(f'DB: CONNECTED | 입력 모드: {source}')
     if source == 'MANUAL_TEST':
