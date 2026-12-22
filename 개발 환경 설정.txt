@@ -676,7 +676,7 @@ git push
 
 ○ 15. Windows 자동 실행 설정
 
-// Powershell에서 프로젝트 루트로 이동한 뒤 실행
+// 자동 실행 등록
 .\windows\manage_autostart.ps1 -Action Register `
   -DbPath ".\data\attendance_hardware_test.db" `
   -BranchCode TEST-BR-001 `
