@@ -1,15 +1,15 @@
 """Operator-only recovery. Stop attendance CLI first; review suspect scans manually."""
 import argparse
 from contextlib import closing
-import json
 import sqlite3
 import sys
-from uuid import uuid4
 
 from app.database.connection import get_connection
 from app.infrastructure.system_clock import capture_clock
 from app.repositories.clock_state_repository import ClockStateRepository
 from app.repositories.attendance_event_repository import AttendanceEventRepository
+from app.models.audit import AuditActor
+from app.services.audit_service import AuditService
 
 
 def release(conn, branch_code, device_code, reason, *, now=None):
@@ -38,13 +38,9 @@ def release(conn, branch_code, device_code, reason, *, now=None):
         wall = capture_clock()[0] if now is None else now
         if latest is not None and wall < latest:
             raise RuntimeError("Clock is still behind the last non-SUSPECT event")
-        state.clear()
-        conn.execute("""
-            INSERT INTO audit_logs(audit_id,branch_id,actor_type,action,target_table,
-              target_id,before_json,after_json,reason)
-            VALUES (?,?,'SYSTEM','CLOCK_HOLD_RELEASE','app_settings',?,?,?,?)
-        """, (str(uuid4()),b,state.key,json.dumps({'hold':hold}),
-              json.dumps({'hold':None,'quality':'LOCAL'}),reason))
+        audit = AuditService(conn,b,AuditActor.system())
+        with audit.track("app_settings",state.key,"CLOCK_HOLD_RELEASE",reason):
+            state.clear()
         conn.commit()
     except BaseException:
         conn.rollback()

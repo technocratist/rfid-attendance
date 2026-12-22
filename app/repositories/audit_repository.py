@@ -1,0 +1,162 @@
+"""Append-only audit persistence and allowlisted DB snapshots.
+
+SQL identifiers originate exclusively in this static registry. All external values
+are bound as SQL parameters. Private columns are compared in memory only.
+"""
+from dataclasses import dataclass
+import json
+from uuid import uuid4
+
+from app.models.audit import AuditActor, AuditLog
+
+
+@dataclass(frozen=True)
+class TargetSpec:
+    pk: str
+    fields: tuple[str, ...]
+    private: tuple[str, ...] = ()
+    join: str = ""
+    scope: str = "t.branch_id"
+
+
+def spec(pk, fields, private="", join="", scope="t.branch_id"):
+    return TargetSpec(pk, tuple(fields.split()), tuple(private.split()), join, scope)
+
+
+# Only known business fields may be persisted. Explicitly private values can
+# be compared to report which fields changed, never persisted as values.
+TARGETS = {
+    "employees": spec("employee_id", "employee_code hired_on resigned_on status", "name phone"),
+    "rfid_cards": spec("card_id", "card_number status", "uid"),
+    "card_assignments": spec("assignment_id", "card_id employee_id assigned_at returned_at assigned_by returned_by", "return_reason"),
+    "attendance_records": spec("record_id", "employee_id work_date check_in_at check_out_at check_in_event_id check_out_event_id status confirmed_at confirmed_by revision", "review_reason"),
+    "attendance_event_reviews": spec("review_id", "event_id record_id admin_id resolution", "reason",
+        "JOIN attendance_events p ON p.event_id=t.event_id", "p.branch_id"),
+    "break_records": spec("break_id", "record_id start_at end_at duration_seconds source", "",
+        "JOIN attendance_records p ON p.record_id=t.record_id", "p.branch_id"),
+    "employment_terms": spec("term_id", "employee_id effective_from effective_to hourly_wage_krw schedule_type weekly_contract_seconds weekly_contract_days normal_worker_days_per_week week_start_weekday weekly_rest_weekday", "note",
+        "JOIN employees p ON p.employee_id=t.employee_id", "p.branch_id"),
+    "work_schedules": spec("schedule_id", "employee_id work_date start_at end_at planned_break_seconds contracted_seconds schedule_kind status", "note",
+        "JOIN employees p ON p.employee_id=t.employee_id", "p.branch_id"),
+    "work_day_status": spec("day_status_id", "employee_id work_date day_type attendance_status counts_as_attended reviewed_at reviewed_by", "reason",
+        "JOIN employees p ON p.employee_id=t.employee_id", "p.branch_id"),
+    "weekly_allowances": spec("allowance_id", "employee_id week_start week_end rest_date revision avg_contract_seconds contracted_days attended_days eligibility paid_seconds hourly_wage_krw amount_krw rule_version", "input_snapshot_json reason",
+        "JOIN employees p ON p.employee_id=t.employee_id", "p.branch_id"),
+    "payroll": spec("payroll_id", "employee_id period_start period_end revision supersedes_payroll_id status calc_rule_version gross_amount_krw deduction_amount_krw net_amount_krw finalized_at finalized_by", "input_snapshot_json"),
+    "payroll_items": spec("item_id", "payroll_id item_type category source_record_id source_allowance_id units_seconds hourly_wage_krw rate_basis_points amount_krw", "description calculation_json",
+        "JOIN payroll p ON p.payroll_id=t.payroll_id", "p.branch_id"),
+    "devices": spec("device_id", "device_code is_active", "name"),
+    "admin_users": spec("admin_id", "is_active", "username display_name password_hash", scope="NULL"),
+    "branches": spec("branch_id", "branch_code timezone currency", "name"),
+}
+NUMERIC_SETTINGS = {"duplicate_window_seconds", "review_session_max_seconds", "backup_retention_days"}
+OTHER_SETTINGS = {"timezone", "sync_enabled"}
+CLOCK_REASONS = {"CLOCK_REVERSED", "CLOCK_REVERSED_DB", "CLOCK_DRIFT", "MONOTONIC_REVERSED", "BEFORE_PREVIOUS_END"}
+REDACTED = "[REDACTED]"
+
+
+@dataclass(frozen=True, repr=False)
+class Snapshot:
+    public: dict
+    private: dict
+
+
+class AuditRepository:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def branch_exists(self, branch_id):
+        return self.conn.execute("SELECT 1 FROM branches WHERE branch_id=?", (branch_id,)).fetchone() is not None
+
+    def active_admin(self, admin_id):
+        return self.conn.execute("SELECT 1 FROM admin_users WHERE admin_id=? AND is_active=1", (admin_id,)).fetchone() is not None
+
+    def snapshot(self, branch_id, table, target_id):
+        if table == "app_settings":
+            return self._setting_snapshot(branch_id, target_id)
+        rule = TARGETS.get(table)
+        if rule is None:
+            raise ValueError("Unsupported audit target table")
+        cols = rule.fields + rule.private
+        select = ", ".join("t." + field for field in cols)
+        # rule, table and field names are all from the static registry above.
+        row = self.conn.execute(
+            f"SELECT {select}, {rule.scope} AS audit_scope FROM {table} t {rule.join} WHERE t.{rule.pk}=?",
+            (target_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if rule.scope != "NULL" and row["audit_scope"] != branch_id:
+            raise ValueError("Audit target belongs to a different branch")
+        return Snapshot({k: row[k] for k in rule.fields}, {k: row[k] for k in rule.private})
+
+    def _setting_snapshot(self, branch_id, key):
+        is_clock = key.startswith("clock_hold:")
+        if is_clock:
+            device_id = key.removeprefix("clock_hold:")
+            device = self.conn.execute("SELECT branch_id FROM devices WHERE device_id=?", (device_id,)).fetchone()
+            if device is None or device["branch_id"] != branch_id:
+                raise ValueError("Clock hold target does not belong to branch")
+        elif key not in NUMERIC_SETTINGS | OTHER_SETTINGS:
+            raise ValueError("Unsupported audit setting key")
+        row = self.conn.execute("SELECT value_json, note FROM app_settings WHERE setting_key=?", (key,)).fetchone()
+        if row is None:
+            return None
+        value = json.loads(row["value_json"])
+        safe = REDACTED
+        if key in NUMERIC_SETTINGS and type(value) is int:
+            safe = value
+        elif key == "timezone" and value == "Asia/Seoul":
+            safe = value
+        elif key == "sync_enabled" and type(value) is bool:
+            safe = value
+        elif is_clock and isinstance(value,str) and value in CLOCK_REASONS:
+            safe = value
+        public = {"hold" if is_clock else "value": safe}
+        # Track a change even when both old/new values are redacted. Notes and
+        # arbitrary JSON are never copied to audit rows.
+        return Snapshot(public, {"value_json": row["value_json"], "note": row["note"]})
+
+    def append(self, *, branch_id, actor: AuditActor, action, table, target_id,
+               before, after, reason):
+        """Caller must have an active write transaction. No commits here."""
+        if not self.conn.in_transaction:
+            raise RuntimeError("Audit insert requires an active transaction")
+        audit_id = str(uuid4())
+        def encode(snapshot):
+            return None if snapshot is None else json.dumps(snapshot, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        self.conn.execute("""
+            INSERT INTO audit_logs(audit_id,branch_id,admin_id,actor_type,action,
+              target_table,target_id,before_json,after_json,reason)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+        """, (audit_id,branch_id,actor.admin_id,actor.actor_type,action,table,target_id,
+              encode(before),encode(after),reason))
+        return audit_id
+
+    def list(self, branch_id, *, target_table=None, target_id=None, action=None,
+             admin_id=None, actor_type=None, start_at=None, end_at=None, limit=100, offset=0):
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("limit must be 1..500")
+        if type(offset) is not int or offset < 0:
+            raise ValueError("offset must be nonnegative")
+        if any(v is not None and type(v) is not int for v in (start_at,end_at)):
+            raise ValueError("Audit time filters must be Unix seconds")
+        if start_at is not None and end_at is not None and end_at <= start_at:
+            raise ValueError("Invalid time range")
+        clauses = ["branch_id=?"]
+        params = [branch_id]
+        for column, op, value in (
+            ("target_table","=",target_table),("target_id","=",target_id),
+            ("action","=",action),("admin_id","=",admin_id),("actor_type","=",actor_type),
+            ("created_at",">=",start_at),("created_at","<",end_at),
+        ):
+            if value is not None:
+                clauses.append(f"{column}{op}?")
+                params.append(value)
+        params.extend((limit,offset))
+        rows = self.conn.execute(
+            "SELECT audit_id,branch_id,admin_id,actor_type,action,target_table,target_id,before_json,after_json,reason,created_at "
+            "FROM audit_logs WHERE " + " AND ".join(clauses) +
+            " ORDER BY created_at DESC,audit_id DESC LIMIT ? OFFSET ?", params
+        ).fetchall()
+        return [AuditLog(**dict(row)) for row in rows]

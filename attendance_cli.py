@@ -9,6 +9,8 @@ from app.cli.output_handler import format_result, show_banner
 from app.cli.error_handler import log_result, log_error
 from app.infrastructure.logging_config import DEFAULT_LOG_DIR, configure_logging, close_logging, get_logger
 from app.infrastructure.sound_player import play_sound
+from app.infrastructure.backup_worker import BackupWorker
+from app.services.backup_service import DEFAULT_INTERVAL_MINUTES, DEFAULT_KEEP
 from app.models.exceptions import ConfigurationError, SchemaVersionError, PostCommitStateError
 from app.repositories.settings_repository import SettingsRepository
 from app.services.attendance_service import AttendanceService
@@ -25,7 +27,8 @@ def _safe_notice(emit, message):
 
 
 def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
-        reader=input, emit=print, player=play_sound, clock_monitor=None, logger=None):
+        reader=input, emit=print, player=play_sound, clock_monitor=None, logger=None,
+        backup_worker=None):
     logger = logger if logger is not None else get_logger()
     if conn.execute('PRAGMA user_version').fetchone()[0] != 1:
         raise SchemaVersionError('지원하지 않는 DB 스키마 버전')
@@ -50,6 +53,11 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
         emit("경고: 단말기 시간 차단 상태입니다. 태그는 검토용으로만 저장됩니다.")
     else:
         emit("Clock: LOCAL | 시간 검증: 로컬 편차 감시 (외부 동기화 검증 아님)")
+    if backup_worker is not None:
+        try:
+            backup_worker.start()
+        except Exception as exc:
+            logger.error("BACKUP_START_FAILED exception=%s", type(exc).__name__)
     warned = False
 
     def notify(outcome, scan_no, *, committed, event_id=None):
@@ -120,7 +128,13 @@ def main(argv=None):
     parser.add_argument('--hid',action='store_true',help='실제 출퇴근 기록 허용')
     parser.add_argument('--no-sound',action='store_true')
     parser.add_argument('--log-dir',default=str(DEFAULT_LOG_DIR),help='운영 로그 디렉터리')
+    parser.add_argument("--backup-dir", help="백업 저장 상위 폴더 (기본: DB 폴더/backups)")
+    parser.add_argument("--backup-interval-minutes", type=int, default=DEFAULT_INTERVAL_MINUTES)
+    parser.add_argument("--backup-keep", type=int, default=DEFAULT_KEEP)
+    parser.add_argument("--no-auto-backup", action="store_true", help="자동 백업 비활성화 (수동 백업은 가능)")
     args = parser.parse_args(argv)
+    if not 1 <= args.backup_interval_minutes <= 10080 or not 1 <= args.backup_keep <= 10000:
+        parser.error("backup interval: 1~10080 minutes; keep: 1~10000")
     try:
         logger = configure_logging(args.log_dir)
     except (OSError, ValueError):
@@ -130,13 +144,19 @@ def main(argv=None):
 
     code = 1
     phase = "CONNECT"
+    backup_worker = None
     try:
         logger.info("APP_START step=12")
         with closing(get_connection(args.db)) as conn:
             phase = "STARTUP"
+            if not args.no_auto_backup:
+                backup_worker = BackupWorker(args.db, args.backup_dir,
+                                             args.backup_interval_minutes, args.backup_keep, logger)
+            else:
+                logger.warning("BACKUP_DISABLED")
             code = run(conn,args.branch_code,args.device_code,
                        source='HID' if args.hid else 'MANUAL_TEST',
-                       sound=not args.no_sound, logger=logger)
+                       sound=not args.no_sound, logger=logger, backup_worker=backup_worker)
             phase = "CLEANUP"
         return code
     except KeyboardInterrupt:
@@ -150,6 +170,8 @@ def main(argv=None):
         _safe_notice(lambda s: print(s,file=sys.stderr),f'실행 오류 [{info.code}]: {info.message}')
         return code
     finally:
+        if backup_worker is not None:
+            backup_worker.close()
         logger.info("APP_STOP exit_code=%d", code)
         close_logging(logger)
 

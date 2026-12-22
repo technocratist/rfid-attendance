@@ -633,3 +633,72 @@ git add .
 git status
 git commit -m "feat: implement exception handling and rotating system logs"
 git push
+
+
+
+○ STEP 13. 관리자 감사 로그 공통 기능
+
+// 감사 로그 전체 조회
+python -m scripts.inspect_audit_logs --db data/attendance_hardware_test.db --branch-code TEST-BR-001
+// 직원 정보 변경 이력 상세 조회
+python -m scripts.inspect_audit_logs --db data/attendance_hardware_test.db --branch-code TEST-BR-001 --table employees --action UPDATE --details
+
+python -m unittest discover -s tests -p test_logging.py -v
+python -m unittest discover -s tests -v
+
+git add .
+git status
+git commit -m "feat: implement centralized audit logging"
+git push
+
+
+
+
+○ 14. SQLite DB 자동 백업 및 복구 기능 작성
+// 수동 백업
+python -m scripts.db_backup create --db data/attendance.db
+// 백업 목록 조회
+python -m scripts.db_backup list --db data/attendance.db
+// 백업 검증
+python -m scripts.db_backup verify --snapshot "$snapshot"
+DB 복구
+python -m scripts.db_backup restore --snapshot "$snapshot" --target data/attendance_recovered.db --confirm
+
+python -m unittest discover -s tests -p test_logging.py -v
+python -m unittest discover -s tests -v
+
+git add .
+git status
+git commit -m "feat: implement automatic SQLite backup and recovery"
+git push
+
+
+
+○ 15. Windows 자동 실행 설정
+
+// Powershell에서 프로젝트 루트로 이동한 뒤 실행
+.\windows\manage_autostart.ps1 -Action Register `
+  -DbPath ".\data\attendance_hardware_test.db" `
+  -BranchCode TEST-BR-001 `
+  -DeviceCode TEST-DEV-001 `
+  -Mode TEST
+
+python -m unittest discover -s tests -p test_logging.py -v
+python -m unittest discover -s tests -v
+
+git add .
+git status
+git commit -m "feat: implement Windows automatic startup using Task Scheduler"
+git push
+
+
+
+
+○ 16. CLI 재실행 및 장애 복구 테스트
+
+
+
+
+
+○ 현재 CLI 기능은 전부 개발이 완료되었나? 구동 방식은 어떻게 되지? 윈도우즈 시작 시 python 명령어로 백그라운드로 돌게 되어있나? 어떻게 켜지?
+CLI.exe 같이 프로그램 패키지도 하나 있었으면 좋겠는데.
