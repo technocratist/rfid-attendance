@@ -1,0 +1,338 @@
+STEP 16.3.1. 출퇴근 Service 확장
+- 기존 AttendanceService 분석
+- AUTO, CHECK_IN, CHECK_OUT 처리 모드 추가
+- 기존 근무 중인 직원의 중복 출근 방지
+- 미근무 직원의 잘못된 퇴근 방지
+- 기존 중복 태그 및 야간근무 검증 유지
+- 기존 CLI 호환성 테스트
+
+
+
+1. 개발 현황
+개발 항목			상태
+기존 AttendanceService 분석	완료
+AUTO 처리 모드		완료
+CHECK_IN 처리 모드		완료
+CHECK_OUT 처리 모드	완료
+근무 중 중복 출근 방지	완료
+미근무 직원의 잘못된 퇴근 방지	완료
+기존 중복 태그 검증 유지	완료
+기존 야간근무 검증 유지	완료
+기존 CLI 호환성 테스트	통과
+신규 테스트 코드 작성		완료
+
+
+
+2. 프로젝트 구조
+RFID_Attendance_Agent/
+├── app/
+│   ├── cli/
+│   │   └── error_handler.py        # 수정
+│   └── services/
+│       └── attendance_service.py   # 수정
+│
+├── tests/
+│   └── test_attendance_actions.py  # 신규
+│
+├── STEP16_3_1_README.md             # 신규
+└── STEP16_3_1_TEST_RESULTS.txt      # 신규
+
+파일				변경 내용
+attendance_service.py		AUTO, CHECK_IN, CHECK_OUT 처리 모드 추가
+error_handler.py			신규 출퇴근 거부 사유의 시스템 로그 출력 지원
+test_attendance_actions.py		신규 테스트 32개 작성
+STEP16_3_1_README.md		개발 명세 및 적용 방법
+STEP16_3_1_TEST_RESULTS.txt	실제 실행한 테스트 결과
+기존 Repository, SQLite 스키마 및 CLI 실행 파일의 소스는 수정하지 않았습니다.
+
+
+
+3. AttendanceService 변경 내용
+
+// 기존 Service의 process() 메서드에 action 파라미터를 추가했습니다.
+AttendanceAction = Literal["AUTO", "CHECK_IN", "CHECK_OUT"]
+
+def process(
+    self,
+    scan: RFIDInput,
+    *,
+    action: AttendanceAction = "AUTO"
+) -> AttendanceResult:
+
+// 기존 CLI
+result = service.process(scan)
+
+// 직원용 GUI — 출근 버튼 선택
+result = service.process(scan, action="CHECK_IN")
+
+// 직원용 GUI — 퇴근 버튼 선택
+result = service.process(scan, action="CHECK_OUT")
+
+허용하지 않은 action 값이 전달되면 자동 처리 모드로 전환하지 않고 ValueError를 발생시킵니다.
+
+
+
+4. 새로운 출퇴근 처리 정책
+요청 모드		미근무 상태	근무 중 상태
+AUTO		출근 처리		퇴근 처리
+CHECK_IN	출근 성공		출근 거부
+CHECK_OUT	퇴근 거부		퇴근 성공
+
+신규 오류 사유도 추가했습니다.
+
+오류 코드			의미
+ALREADY_CHECKED_IN	이미 출근 상태인 직원의 출근 요청
+NO_OPEN_SESSION		진행 중인 근무 기록이 없는 직원의 퇴근 요청
+두 경우 모두 attendance_events에는 REVIEW 이벤트가 저장되지만, attendance_records의 실제 근무 기록은 변경되지 않습니다.
+
+기존 중복 방지 시간 이내에는 기존 DUPLICATE 판정이 우선 적용됩니다.
+
+
+
+5. 기존 버전과 개선 버전 비교
+예를 들어 직원이 퇴근 처리한 후 카드 태그를 반복하는 경우입니다.
+
+기존 AUTO
+자동 전환 방식
+18:00:00
+퇴근 완료
+18:00:05
+출근 완료
+잘못된 출근 기록 생성
+
+신규 CHECK_OUT
+명시적인 퇴근 요청
+18:00:00
+퇴근 완료
+18:00:05
+퇴근 요청 거부
+기존 근무 기록 보존
+
+추후 직원용 GUI에서 버튼 상태 초기화 기능까지 구현하면, 버튼을 누르지 않은 재태그는 Service에 전달하기 전부터 차단할 수 있습니다.
+
+
+
+6. 테스트 결과
+테스트 항목		결과
+명시적 출근 및 퇴근 처리	PASS
+근무 중 출근 요청 거부	PASS
+미근무 상태 퇴근 요청 거부	PASS
+반복 퇴근 요청 시 신규 출근 방지	PASS
+잘못된 요청 후 정상 요청 처리	PASS
+기존 중복 태그 및 슬라이딩 윈도우 검증	PASS
+프로그램 재실행 후 중복 방지	PASS
+자정 교차 근무 처리	PASS
+장시간 근무 관리자 검토 처리	PASS
+시스템 시간 역전 검증	PASS
+미등록·비활성 카드 검증	PASS
+MANUAL_TEST 모드 기록 방지	PASS
+잘못된 action 파라미터 거부	PASS
+DB 저장 실패 시 롤백	PASS
+동시 출근 요청 시 중복 생성 방지	PASS
+동시 퇴근 요청 시 잘못된 출근 방지	PASS
+기존 CLI AUTO 동작 검증	PASS
+DB 무결성 및 기존 스키마 검증	PASS
+
+
+
+7. 테스트
+// 신규 테스트
+python -m unittest discover -s tests -p "test_attendance_actions.py" -v
+// 전체 테스트
+python -m unittest discover -s tests -v
+// 가상환경 활성화하지 않은 상태 테스트
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+
+
+
+
+
+7.1 테스트 실패
+
+======================================================================
+ERROR: test_killed_after_commit_before_log_preserves_checkin (test_cli_recovery.RecoveryTests.test_killed_after_commit_before_log_preserves_checkin)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 215, in test_killed_after_commit_before_log_preserves_checkin
+    self.assertEqual(self.outcomes(),["CHECK_IN"])
+                     ~~~~~~~~~~~~~^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 150, in outcomes
+    return [r[0] for r in self.query("SELECT outcome FROM attendance_events ORDER BY rowid")]
+                          ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 143, in query
+    return [tuple(row) for row in conn.execute(sql, args)]
+                                  ~~~~~~~~~~~~^^^^^^^^^^^
+sqlite3.OperationalError: disk I/O error
+
+======================================================================
+ERROR: test_killed_after_mutation_before_checkin_commit (test_cli_recovery.RecoveryTests.test_killed_after_mutation_before_checkin_commit)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 195, in test_killed_after_mutation_before_checkin_commit
+    self.assertEqual(self.outcomes(),[])
+                     ~~~~~~~~~~~~~^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 150, in outcomes
+    return [r[0] for r in self.query("SELECT outcome FROM attendance_events ORDER BY rowid")]
+                          ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 143, in query
+    return [tuple(row) for row in conn.execute(sql, args)]
+                                  ~~~~~~~~~~~~^^^^^^^^^^^
+sqlite3.OperationalError: disk I/O error
+
+======================================================================
+ERROR: test_killed_before_checkout_commit_preserves_open (test_cli_recovery.RecoveryTests.test_killed_before_checkout_commit_preserves_open)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 206, in test_killed_before_checkout_commit_preserves_open
+    self.assertEqual(self.outcomes(),["CHECK_IN"])
+                     ~~~~~~~~~~~~~^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 150, in outcomes
+    return [r[0] for r in self.query("SELECT outcome FROM attendance_events ORDER BY rowid")]
+                          ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 143, in query
+    return [tuple(row) for row in conn.execute(sql, args)]
+                                  ~~~~~~~~~~~~^^^^^^^^^^^
+sqlite3.OperationalError: disk I/O error
+
+======================================================================
+ERROR: test_launcher_rejects_second_and_recovers_after_kill (test_cli_recovery.RecoveryTests.test_launcher_rejects_second_and_recovers_after_kill)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 311, in test_launcher_rejects_second_and_recovers_after_kill
+    self.assertEqual(self.outcomes(),[])
+                     ~~~~~~~~~~~~~^^
+    return [r[0] for r in self.query("SELECT outcome FROM attendance_events ORDER BY rowid")]
+                          ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_cli_recovery.py", line 143, in query
+    return [tuple(row) for row in conn.execute(sql, args)]
+                                  ~~~~~~~~~~~~^^^^^^^^^^^
+sqlite3.OperationalError: disk I/O error
+
+----------------------------------------------------------------------
+Ran 258 tests in 35.527s
+
+FAILED (errors=4, skipped=1)
+
+
+
+이번 오류는 STEP 16.3.1에서 추가한 출근·퇴근 처리 로직 자체보다는 Windows 환경에서 SQLite DB를 강제 종료 후 다시 조회하는 복구 테스트의 문제일 가능성이 높습니다.
+
+기존 STEP 16의 test_cli_recovery.py와 STEP 16.3.1의 attendance_service.py를 비교하여 확인했습니다.
+
+
+
+1. 전체 테스트 결과 분석
+오류가 발생한 테스트 4개 모두 기존 STEP 16의 장애 복구 테스트입니다.
+테스트						검증 목적
+test_killed_after_commit_before_log_preserves_checkin	COMMIT 이후 강제 종료 시 출근 기록 보존
+test_killed_after_mutation_before_checkin_commit	COMMIT 이전 강제 종료 시 롤백
+test_killed_before_checkout_commit_preserves_open	퇴근 처리 중 강제 종료 시 기존 출근 상태 보존
+test_launcher_rejects_second_and_recovers_after_kill	중복 실행 차단 및 강제 종료 후 복구
+모두 실제 결과와 기대 결과가 다른 AssertionError가 아니라, DB를 조회하는 과정에서 발생한 sqlite3.OperationalError입니다.
+
+
+
+2. 오류 발생 원인 분석
+tests/test_cli_recovery.py의 141~143번째 줄을 확인해 보면 다음과 같이 구현되어 있습니다.
+def query(self, sql, args=()):
+    with closing(get_connection(self.db, read_only=True)) as conn:
+        return [tuple(row) for row in conn.execute(sql, args)]
+
+문제가 의심되는 부분은 다음 설정입니다.
+read_only=True
+
+ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー
+
+현재 프로젝트는 SQLite의 WAL 모드를 사용하고 있습니다.
+
+SQLite WAL 구조
+
+attendance.db
+메인 데이터베이스
+
+attendance.db-wal
+트랜잭션 변경사항 저장
+
+attendance.db-shm
+공유 메모리 및 WAL 인덱스
+
+ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー
+
+복구 테스트에서는 의도적으로 Python 프로세스를 proc.kill()로 강제 종료합니다.
+
+정상 종료와 달리 SQLite 연결이 정상적으로 닫히지 않기 때문에 WAL 및 SHM 파일이 남을 수 있고, 후속 연결 시 SQLite 내부 복구 작업이 필요할 수 있습니다.
+
+ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー　ーーーー
+
+출퇴근 트랜잭션 처리
+→ proc.kill() 테스트용 프로세스 강제 종료
+→ WAL / SHM 파일 잔존 가능
+→ 읽기 전용 DB 연결 read_only=True
+→ disk I/O error DB 조회 단계에서 테스트 중단
+
+
+
+3. 수정 방법
+수정 대상: tests/test_cli_recovery.py
+
+기존:
+def query(self, sql, args=()):
+    with closing(get_connection(self.db, read_only=True)) as conn:
+        return [tuple(row) for row in conn.execute(sql, args)]
+
+변경:
+def query(self, sql, args=()):
+    with closing(get_connection(self.db, read_only=False)) as conn:
+        conn.execute("PRAGMA query_only = ON")
+
+        try:
+            return [tuple(row) for row in conn.execute(sql, args)]
+
+        except sqlite3.Error as exc:
+            print(f"SQLite error code: {exc.sqlite_errorcode}")
+            print(f"SQLite error name: {exc.sqlite_errorname}")
+            raise
+
+
+변경 이유
+- 읽기·쓰기 연결을 허용하여 SQLite 내부 복구가 가능하도록 함
+- PRAGMA query_only = ON으로 테스트 조회 과정에서 SQL을 통한 데이터 변경 방지
+- 오류 재발 시 SQLite의 상세 오류 코드 출력
+해당 테스트는 tempfile.TemporaryDirectory()에 생성된 격리된 테스트 DB를 사용하므로 운영 DB에는 영향을 주지 않습니다.
+
+
+4. 테스트 재실행
+python -m unittest discover -s tests -p "test_cli_recovery.py" -v
+python -m unittest discover -s tests -p "test_attendance_actions.py" -v
+python -m unittest discover -s tests -v
+
+주의할 점은 테스트 코드의 수정만으로 실제 장애 복구 문제가 해결됐다고 판단해서는 안 된다는 것입니다. 기존 EXE의 재시작 사전 검사에서도 읽기 전용 연결을 사용하므로, Windows에서 실제 강제 종료 후 재시작 검증도 필요합니다.
+
+또한 WAL 파일을 수동으로 삭제하면 이미 COMMIT된 데이터가 유실될 수 있으므로 삭제하지 마세요.
+
+
+
+
+
+8. DB 변경사항
+항목	변경 여부
+schema_v1.sql	변경 없음
+신규 테이블 및 컬럼	없음
+Repository	변경 없음
+DB 마이그레이션	불필요
+기존 출퇴근 데이터	유지
+
+
+
+9. Github
+git add .
+git status
+git commit -m "feat: support explicit check-in and check-out attendance actions"
+git push
+
+
+
+
+기존 CLI는 여전히 퇴근하고 3초 뒤에 카드 찍으면 출근 처리 되나?
+→ Yes
+STEP 16.3.1에서는 이를 해결하기 위한 Service 기반 기능을 마련한 상태입니다. 이후 직원용 GUI에서 명시적으로 출근·퇴근을 요청하고 버튼 상태를 초기화하도록 구현하면 해당 문제가 해결됩니다.

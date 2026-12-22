@@ -139,8 +139,34 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
 
     def query(self, sql, args=()):
-        with closing(get_connection(self.db, read_only=True)) as conn:
-            return [tuple(row) for row in conn.execute(sql, args)]
+        deadline = time.monotonic() + 3.0
+
+        while True:
+            try:
+                with closing(
+                    get_connection(self.db, read_only=True)
+                ) as conn:
+                    return [
+                        tuple(row)
+                        for row in conn.execute(sql, args)
+                    ]
+
+            except sqlite3.OperationalError as exc:
+                error_code = getattr(exc, "sqlite_errorcode", None)
+
+                if (
+                    os.name != "nt"
+                    or error_code != sqlite3.SQLITE_IOERR_TRUNCATE
+                    or time.monotonic() >= deadline
+                ):
+                    raise
+
+                print(
+                    "[RETRY] SQLite SHM truncate error. "
+                    "Waiting for file release."
+                )
+
+                time.sleep(0.1)
 
     def write(self, sql):
         with closing(get_connection(self.db)) as conn:

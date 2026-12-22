@@ -1,4 +1,9 @@
-"""STEP 12: atomic attendance processing. Caller owns connection lifetime."""
+"""Atomic attendance processing (STEP 16.3.1).
+
+AUTO preserves the original CLI toggle. Explicit CHECK_IN / CHECK_OUT requests
+never perform the opposite transition. Caller owns the connection lifetime.
+"""
+from typing import Literal
 from app.infrastructure.system_clock import ClockMonitor, local_datetime, ClockDecision
 from app.repositories.clock_state_repository import ClockStateRepository
 from app.infrastructure.duplicate_guard import DuplicateGuard
@@ -12,6 +17,9 @@ from app.repositories.employee_repository import EmployeeRepository
 from app.repositories.assignment_repository import AssignmentRepository
 from app.repositories.attendance_event_repository import AttendanceEventRepository
 from app.repositories.attendance_record_repository import AttendanceRecordRepository
+
+AttendanceAction = Literal["AUTO", "CHECK_IN", "CHECK_OUT"]
+
 
 class AttendanceService:
     def __init__(self, conn, branch_id: str, device_id: str, *, clock_monitor=None):
@@ -27,14 +35,23 @@ class AttendanceService:
         self.clock = clock_monitor if clock_monitor is not None else ClockMonitor()
         self.clock_state = ClockStateRepository(conn, device_id)
 
-    def process(self, scan: RFIDInput) -> AttendanceResult:
-        # Acquire write lock before reading current session to avoid concurrent toggles.
+    def process(self, scan: RFIDInput, *, action: AttendanceAction = "AUTO") -> AttendanceResult:
+        """Commit one RFID event and, only when permitted, one requested transition.
+
+        An explicit action is mandatory for the future employee GUI. The default
+        AUTO is retained for all existing CLI callers. Invalid actions fail before
+        opening a transaction or accessing the clock/DB; no fallback to AUTO.
+        """
+        if not isinstance(action, str) or action not in ("AUTO", "CHECK_IN", "CHECK_OUT"):
+            raise ValueError("Invalid attendance action: expected AUTO, CHECK_IN or CHECK_OUT")
+        # Acquire write lock before reading current session to avoid races.
         if self.conn.in_transaction:
             raise RuntimeError('Service requires its own transaction')
         self._pending_guard = None
         self.conn.execute('BEGIN IMMEDIATE')
         try:
-            result = self._process(scan)
+            # Preserve the AUTO call shape for existing recovery hooks/subclasses.
+            result = self._process(scan) if action == "AUTO" else self._process(scan, action=action)
             self.conn.commit()
         except BaseException:
             if self.conn.in_transaction:
@@ -49,7 +66,7 @@ class AttendanceService:
             raise PostCommitStateError(result) from exc
         return result
 
-    def _process(self, scan):
+    def _process(self, scan, *, action: AttendanceAction = "AUTO"):
         b, d = self.branch_id, self.device_id
         device = self.conn.execute('''SELECT d.is_active, b.timezone FROM devices d
             JOIN branches b ON b.branch_id=d.branch_id WHERE d.branch_id=? AND d.device_id=?''', (b,d)).fetchone()
@@ -135,12 +152,23 @@ class AttendanceService:
                 return clock_review(reason,rid)
             if reason:
                 return finish('REVIEW',reason,rid)
+            if action == "CHECK_IN":
+                # An intent mismatch is not a successful transition or a duplicate.
+                # Do not extend the debounce window solely because of this refusal.
+                # The employee may correct the selected button immediately, unless
+                # a real transition/duplicate already occupies the normal window.
+                self._pending_guard = None
+                return finish('REVIEW', 'ALREADY_CHECKED_IN', rid)
             result = finish('CHECK_OUT',record_id=rid)
             self.records.close(b,rid,scan.tagged_at,result.event_id)
             return result
         end = self.records.latest_end(b,e)
         if end is not None and scan.tagged_at < end:
             return clock_review('BEFORE_PREVIOUS_END')
+        if action == "CHECK_OUT":
+            # Never create an OPEN session in response to an explicit checkout.
+            self._pending_guard = None
+            return finish('REVIEW', 'NO_OPEN_SESSION')
         result = finish('CHECK_IN')
         rid = self.records.open(b,e,work_date,scan.tagged_at,result.event_id)
         return AttendanceResult(result.event_id,result.outcome,result.tagged_at,None,e,employee['name'],rid,result.clock_quality)
