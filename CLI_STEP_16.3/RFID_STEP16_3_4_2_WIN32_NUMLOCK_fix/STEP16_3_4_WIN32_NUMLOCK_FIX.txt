@@ -1,0 +1,64 @@
+원인을 찾았습니다. Windows에서 Num Lock 상태를 Alt 키 입력으로 잘못 판단하고 있었습니다. RFID 리더기, GUI 포커스, DB 연결 문제가 아니었습니다.
+
+1. 문제 원인
+보내주신 로그에서 핵심은 state=0x8입니다.
+
+Windows와 Linux에서는 Tkinter 키보드 이벤트의 상태 비트 의미가 다릅니다. 
+Python tracker
+
+State	Windows	Linux(X11, 일반적인 설정)
+0x1	Shift	Shift
+0x2	Caps Lock	Caps Lock
+0x4	Ctrl	Ctrl
+0x8	Num Lock	Alt
+0x20000	Alt	-
+기존 rfid_input.py에는 다음 코드가 있었습니다.
+
+if state & (0x4 | 0x8 | 0x20000):
+    self.buffer.invalidate()
+    return None
+
+Windows에서 Num Lock이 활성화되어 state=0x8이 전달되면 UID와 Enter 입력이 모두 무시되는 구조였습니다.
+
+
+
+2. 수정 완료
+WIN32_SHORTCUT_MASK = 0x4 | 0x20000
+OTHER_SHORTCUT_MASK = 0x4 | 0x8 | 0x20000
+
+- Windows Num Lock 활성화 상태에서 RFID 입력 허용
+- 실제 Ctrl 및 Alt 단축키 입력 차단 유지
+- 기존 Linux 입력 처리 유지
+- Service, Repository, DB 스키마 변경 없음
+
+
+
+
+3. 테스트 결과
+테스트 항목	결과
+Windows Num Lock 활성 상태 UID 수신	PASS
+Windows Num Lock 비활성 상태 UID 수신	PASS
+실제 Ctrl/Alt 차단	PASS
+Num Lock 상태에서 출퇴근 DB 기록	PASS
+버튼 미선택 태그 차단	PASS
+기존 CLI 호환성	PASS
+
+
+
+
+4. 재실행
+python attendance_gui.py --diagnose-hid
+HID BACKEND: win32 shortcut_mask=0x20004
+// 나오니?
+카드 태그 ㄱ
+
+python attendance_gui.py --config .\cli_config.json
+// 찐 테스트
+
+
+
+
+git add .
+git status
+git commit -m "feat: integrate RFID HID input with employee GUI and attendance service" -m "- Implement explicit check-in and check-out processing" -m "- Add dedicated HID input focus and diagnostic mode" -m "- Fix Windows Num Lock modifier handling" -m "- Prevent attendance recording without button selection" -m "- Add regression and SQLite integration tests"
+git push

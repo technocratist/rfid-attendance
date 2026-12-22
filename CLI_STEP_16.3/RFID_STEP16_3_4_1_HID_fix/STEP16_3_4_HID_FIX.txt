@@ -1,0 +1,46 @@
+RFID_STEP16_3_4_HID_fix.zip
+
+2. RFID 입력 진단 테스트
+먼저 실제 DB에 연결하지 않는 진단 모드로 실행해 주세요.
+python attendance_gui.py --diagnose-hid
+
+RFID 상태 표시 영역을 클릭하고 카드를 태그하면 정상적인 경우 다음과 같은 메시지가 출력됩니다.
+UID 10자리 + Enter 수신 정상 (DB 미저장)
+
+진단 결과			의미
+KEY PRINTABLE		UID 문자 수신
+KEY ENTER		Enter 수신
+FOCUS: GUI inactive	GUI 포커스 미확보
+아무 메시지도 없음		GUI 키 이벤트 미수신
+진단 모드에서는 DB에 어떤 기록도 저장하지 않습니다.
+
+
+python attendance_gui.py --config .\cli_config.json
+// 잘 됨?
+
+
+
+
+python attendance_gui.py --diagnose-hid 으로 보면
+
+FOCUS: GUI inactive (click the RFID field)
+FOCUS: GUI active
+KEY PRINTABLE state=0x8 char_len=1
+KEY PRINTABLE state=0x8 char_len=1
+KEY PRINTABLE state=0x8 char_len=1
+KEY PRINTABLE state=0x8 char_len=1
+KEY PRINTABLE state=0x8 char_len=1
+KEY PRINTABLE state=0x8 char_len=1
+KEY PRINTABLE state=0x8 char_len=1
+KEY PRINTABLE state=0x8 char_len=1
+KEY PRINTABLE state=0x8 char_len=1
+KEY ENTER state=0x8 char_len=1
+
+나옴.
+
+하지만, 
+python attendance_gui.py --config .\cli_config.json에선 여전히 카드 태그해도 반응없음.
+
+
+
+

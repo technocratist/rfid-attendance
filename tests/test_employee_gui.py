@@ -105,17 +105,26 @@ class EntryTests(unittest.TestCase):
         root.winfo_exists.return_value = 1
         with patch("tkinter.Tk", return_value=root) as factory, \
              patch("app.employee_gui.main_window.EmployeeAttendanceWindow") as window:
-            self.assertEqual(attendance_gui.main([]), 0)
+            self.assertEqual(attendance_gui.main(["--preview"]), 0)
         factory.assert_called_once_with()
         window.assert_called_once_with(root, sound=True)
         root.mainloop.assert_called_once_with()
         root.destroy.assert_called_once_with()
 
+    def test_hid_diagnostic_does_not_run_live_db(self):
+        root=MagicMock()
+        root.winfo_exists.return_value=1
+        with patch("tkinter.Tk",return_value=root), patch("attendance_gui.run_live") as live, \
+             patch("attendance_gui.run_hid_diagnostic",return_value=0) as diagnostic:
+            self.assertEqual(attendance_gui.main(["--diagnose-hid"]),0)
+        live.assert_not_called()
+        diagnostic.assert_called_once()
+
     def test_no_sound_flag_forwarded(self):
         root = MagicMock()
         root.winfo_exists.return_value = 1
         with patch("tkinter.Tk", return_value=root), patch("app.employee_gui.main_window.EmployeeAttendanceWindow") as window:
-            self.assertEqual(attendance_gui.main(["--no-sound"]), 0)
+            self.assertEqual(attendance_gui.main(["--preview", "--no-sound"]), 0)
         window.assert_called_once_with(root, sound=False)
 
     def test_no_display_reports_error_without_constructing_window(self):
@@ -133,7 +142,7 @@ class EntryTests(unittest.TestCase):
         with patch("tkinter.Tk", return_value=root), \
              patch("app.employee_gui.main_window.EmployeeAttendanceWindow"), \
              self.assertRaises(RuntimeError):
-            attendance_gui.main([])
+            attendance_gui.main(["--preview"])
         root.destroy.assert_called_once_with()
 
     def test_gui_import_does_not_import_db_or_attendance_service(self):

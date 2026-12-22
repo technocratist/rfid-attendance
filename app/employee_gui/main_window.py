@@ -1,4 +1,4 @@
-"""STEP 16.3.3: employee-only UI and one-shot intent, no card/DB integration."""
+"""Employee attendance UI; database/RFID controller is separate."""
 from collections.abc import Callable
 import math
 import time
@@ -28,7 +28,8 @@ class EmployeeAttendanceWindow:
                  on_action: Callable[[EmployeeAction], None] | None = None,
                  max_log_entries: int = DEFAULT_MAX_ENTRIES,
                  timeout_seconds: float = 10.0, monotonic=time.monotonic,
-                 sound: bool = True, feedback=None):
+                 sound: bool = True, feedback=None, preview: bool = True,
+                 status_suffix: str | None = None, startup_message: str | None = None):
         self.root = root
         self._on_action = on_action
         self.selection = SelectionState(timeout_seconds=timeout_seconds, monotonic=monotonic)
@@ -36,6 +37,9 @@ class EmployeeAttendanceWindow:
         self._timeout_job = self._audio_job = self._focus_job = None
         self._timer_generation = 0
         self._closed = False
+        self.preview = preview
+        self.status_suffix = PREVIEW_STATUS if status_suffix is None else status_suffix
+        self._blocked_message = None
 
         root.title("RFID 출퇴근 관리")
         root.configure(bg=BG)
@@ -65,11 +69,23 @@ class EmployeeAttendanceWindow:
 
         self.log_view = LogView(root, max_entries=max_log_entries)
         self.log_view.grid(row=1, column=0, sticky="nsew", padx=20, pady=(0, 8))
-        self.status_var = tk.StringVar(master=root, value=PREVIEW_STATUS)
+        self.status_var = tk.StringVar(master=root, value=self.status_suffix)
         self.status_label = tk.Label(root, textvariable=self.status_var, bg=BG,
                                      fg="#475569", font=self.status_font, anchor="w")
-        self.status_label.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 12))
-        self.append_log(PREVIEW_START)
+        self.rfid_focus = None
+        if not preview:
+            # A mapped, native focus target receives the keyboard-wedge input
+            # even when top-level focus behaves differently on Windows.
+            self.rfid_status_var = tk.StringVar(master=root, value="RFID 입력 대기")
+            self.rfid_focus = tk.Entry(root, textvariable=self.rfid_status_var,
+                                       state="readonly", takefocus=True,
+                                       readonlybackground="#ffffff", fg="#334155",
+                                       font=self.status_font, relief="solid", borderwidth=1)
+            self.rfid_focus.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 5))
+            root.grid_rowconfigure(3, weight=0)
+        self.status_label.grid(row=3 if not preview else 2, column=0,
+                               sticky="ew", padx=20, pady=(0, 12))
+        self.append_log(PREVIEW_START if startup_message is None else startup_message)
 
         # A child losing focus to another widget is normal; only cancel when
         # no widget in this top-level retains focus (or the window is unmapped).
@@ -83,6 +99,26 @@ class EmployeeAttendanceWindow:
     @property
     def state(self):
         return self.selection.state
+
+    @property
+    def intent_token(self):
+        """Unique armed selection generation; no selection/blocked => None."""
+        if self._closed or self._blocked_message or self.selection.selected_action is None:
+            return None
+        return self._timer_generation
+
+    def set_rfid_status(self, message):
+        if self.rfid_focus is not None and not self._closed:
+            self.rfid_status_var.set(message)
+
+    def set_selection_listener(self, callback):
+        self._on_action = callback
+
+    def block_input(self, message):
+        self._blocked_message = message
+        self.selection.cancel()
+        self._schedule_timeout()
+        self._render()
 
     def _make_button(self, label, action, palette):
         return RoundedButton(self.buttons_frame, label=label, command=lambda: self.select(action),
@@ -109,18 +145,20 @@ class EmployeeAttendanceWindow:
         busy = self.state == ButtonState.PROCESSING
         current = self.selection.request.action if busy else selected
         for action, button in (("CHECK_IN", self.check_in_button), ("CHECK_OUT", self.check_out_button)):
-            button.set_visual(selected=action == current, enabled=not busy,
+            button.set_visual(selected=action == current, enabled=not busy and not self._blocked_message,
                               processing=busy and action == current)
-        if busy:
+        if self._blocked_message:
+            text = self._blocked_message
+        elif busy:
             text = f"{self._label(current)} 처리 중"
         elif selected:
             text = f"{self._label(selected)} 선택 · 카드를 태그해주세요"
         else:
             text = "출근 또는 퇴근 버튼을 눌러주세요"
-        self.set_status(f"{text}  |  {PREVIEW_STATUS}")
+        self.set_status(f"{text}  |  {self.status_suffix}")
 
     def select(self, action: EmployeeAction):
-        if self._closed:
+        if self._closed or self._blocked_message:
             return "BLOCKED"
         expired = self.selection.expire()
         if expired:
@@ -132,7 +170,7 @@ class EmployeeAttendanceWindow:
         self._render()
         label = self._label(action)
         if result == "SELECTED":
-            self.append_log(f"{label} 버튼 선택 · 카드 태그 대기 (화면 테스트)")
+            self.append_log(f"{label} 버튼 선택 · 카드 태그 대기" + (" (화면 테스트)" if self.preview else ""))
         else:
             self.append_log(f"{label} 버튼 선택 취소")
         self.feedback.request()
@@ -221,7 +259,7 @@ class EmployeeAttendanceWindow:
 
     def begin_processing(self) -> ProcessingRequest | None:
         """Consume a valid selection once; never invoke Service implicitly."""
-        if self._closed:
+        if self._closed or self._blocked_message:
             return None
         was_selected = self.selection.selected_action is not None
         request = self.selection.begin_processing()
