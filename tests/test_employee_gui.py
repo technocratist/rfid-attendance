@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, Mock, patch
 import attendance_gui
 from app.employee_gui.log_buffer import LogBuffer, LOG_LEVELS, make_entry
 from app.employee_gui.main_window import EmployeeAttendanceWindow, PREVIEW_STATUS, PREVIEW_START
+from app.employee_gui.button_state import ButtonState
+from app.employee_gui.click_feedback import ClickFeedback
 
 ROOT = Path(__file__).resolve().parents[1]
 T = int(datetime(2026, 12, 19, 14, 50, tzinfo=timezone.utc).timestamp())
@@ -105,9 +107,16 @@ class EntryTests(unittest.TestCase):
              patch("app.employee_gui.main_window.EmployeeAttendanceWindow") as window:
             self.assertEqual(attendance_gui.main([]), 0)
         factory.assert_called_once_with()
-        window.assert_called_once_with(root)
+        window.assert_called_once_with(root, sound=True)
         root.mainloop.assert_called_once_with()
         root.destroy.assert_called_once_with()
+
+    def test_no_sound_flag_forwarded(self):
+        root = MagicMock()
+        root.winfo_exists.return_value = 1
+        with patch("tkinter.Tk", return_value=root), patch("app.employee_gui.main_window.EmployeeAttendanceWindow") as window:
+            self.assertEqual(attendance_gui.main(["--no-sound"]), 0)
+        window.assert_called_once_with(root, sound=False)
 
     def test_no_display_reports_error_without_constructing_window(self):
         with patch("tkinter.Tk", side_effect=tk.TclError("no display")), \
@@ -145,17 +154,18 @@ assert 'app.infrastructure.rfid_reader' not in sys.modules
 class HeadlessWindowTests(unittest.TestCase):
     """Mock only the native widget objects, while running actual window logic."""
 
-    def fixture(self, on_action=None):
+    def fixture(self, on_action=None, **kwargs):
         root = MagicMock()
+        root.tk.call.return_value = 1.25
         with patch("app.employee_gui.main_window.tk.Frame", return_value=MagicMock()) as frame, \
-             patch("app.employee_gui.main_window.tk.Button", side_effect=[MagicMock(),MagicMock()]) as button, \
+             patch("app.employee_gui.main_window.RoundedButton", side_effect=[MagicMock(),MagicMock()]) as button, \
              patch("app.employee_gui.main_window.tk.Label",return_value=MagicMock()), \
              patch("app.employee_gui.main_window.tk.StringVar",return_value=MagicMock()) as status, \
              patch("app.employee_gui.main_window.tkfont.nametofont") as default_font, \
-             patch("app.employee_gui.main_window.tkfont.Font",side_effect=[MagicMock(),MagicMock()]), \
+             patch("app.employee_gui.main_window.tkfont.Font",side_effect=[MagicMock(),MagicMock(),MagicMock()]), \
              patch("app.employee_gui.main_window.LogView",return_value=MagicMock()) as log:
             default_font.return_value.actual.return_value = "Example Font"
-            window = EmployeeAttendanceWindow(root, on_action=on_action, max_log_entries=7)
+            window = EmployeeAttendanceWindow(root, on_action=on_action, max_log_entries=7, sound=False, **kwargs)
         return window, root, frame, button, status, log
 
     def test_layout_configures_equal_columns_resizable_rows_and_minimum(self):
@@ -177,7 +187,7 @@ class HeadlessWindowTests(unittest.TestCase):
         selected = Mock()
         w, _, _, make_button, _, _ = self.fixture(on_action=selected)
         first,second = [call.kwargs for call in make_button.call_args_list]
-        self.assertEqual((first["text"],second["text"]),("출근","퇴근"))
+        self.assertEqual((first["label"],second["label"]),("출근","퇴근"))
         first["command"]()
         second["command"]()
         self.assertEqual([x.args for x in selected.call_args_list],[("CHECK_IN",),("CHECK_OUT",)])
@@ -188,29 +198,151 @@ class HeadlessWindowTests(unittest.TestCase):
             call.kwargs["command"]()
         messages = [call.args[0] for call in log.return_value.append.call_args_list]
         self.assertEqual(messages, [PREVIEW_START,
-            "출근 버튼 클릭  ·  화면 테스트 (저장 없음)",
-            "퇴근 버튼 클릭  ·  화면 테스트 (저장 없음)"])
+            "출근 버튼 선택 · 카드 태그 대기 (화면 테스트)",
+            "퇴근 버튼 선택 · 카드 태그 대기 (화면 테스트)"])
         self.assertTrue(all("출근 완료" not in m and "퇴근 완료" not in m for m in messages))
         self.assertEqual(status.call_args.kwargs["value"], PREVIEW_STATUS)
 
     def test_status_and_log_public_methods(self):
         w, _, _, _, status, log = self.fixture()
         w.set_status("DB / RFID 미연동")
-        status.return_value.set.assert_called_once_with("DB / RFID 미연동")
+        status.return_value.set.assert_called_with("DB / RFID 미연동")
         w.append_log("메시지",level="warning",timestamp=T)
         log.return_value.append.assert_called_with("메시지",level="warning",timestamp=T)
 
     def test_resize_font_is_clamped_and_no_unnecessary_write(self):
         w, *_ = self.fixture()
         font = w.button_font
-        font.cget.return_value = 22
+        w.hint_font.metrics.return_value = 20
+        font.cget.return_value = 18
         w._resize_button_font(Mock(width=50,height=20))
         font.configure.assert_not_called()
         w._resize_button_font(Mock(width=3000,height=2000))
-        font.configure.assert_called_once_with(size=44)
+        font.configure.assert_called_once_with(size=64)
         font.configure.reset_mock()
         w._resize_button_font(Mock(width=900,height=200))
-        font.configure.assert_called_once_with(size=37)
+        font.configure.assert_called_once_with(size=60)
+
+    def test_toggle_switch_cancel_and_sound_only_accepted_clicks(self):
+        feedback = Mock()
+        w, *_ = self.fixture(feedback=feedback)
+        self.assertEqual(w.state,ButtonState.IDLE)
+        self.assertEqual(w.select("CHECK_IN"),"SELECTED")
+        w.check_in_button.set_visual.assert_called_with(selected=True,enabled=True,processing=False)
+        self.assertEqual(w.select("CHECK_OUT"),"SELECTED")
+        self.assertEqual(w.state,ButtonState.CHECK_OUT_SELECTED)
+        w.check_in_button.set_visual.assert_called_with(selected=False,enabled=True,processing=False)
+        self.assertEqual(w.select("CHECK_OUT"),"CANCELLED")
+        self.assertEqual(w.state,ButtonState.IDLE)
+        self.assertEqual(feedback.request.call_count,3)
+
+    def test_processing_consumes_selection_disables_buttons_and_returns_idle(self):
+        feedback = Mock()
+        w, *_ = self.fixture(feedback=feedback)
+        self.assertIsNone(w.begin_processing())
+        w.select("CHECK_IN")
+        req=w.begin_processing()
+        self.assertEqual(req.action,"CHECK_IN")
+        self.assertEqual(w.state,ButtonState.PROCESSING)
+        w.check_in_button.set_visual.assert_called_with(selected=True,enabled=False,processing=True)
+        w.check_out_button.set_visual.assert_called_with(selected=False,enabled=False,processing=False)
+        self.assertIsNone(w.begin_processing())
+        self.assertEqual(w.select("CHECK_OUT"),"BLOCKED")
+        self.assertFalse(w.cancel_selection())
+        self.assertEqual(feedback.request.call_count,1)
+        self.assertTrue(w.finish_processing(req))
+        self.assertEqual(w.state,ButtonState.IDLE)
+        w.check_in_button.set_visual.assert_called_with(selected=False,enabled=True,processing=False)
+        self.assertFalse(w.finish_processing(req))
+
+    def test_timeout_uses_monotonic_and_stale_timer_is_ignored(self):
+        clock=Mock(return_value=100.0)
+        feedback=Mock()
+        w, root, *_=self.fixture(monotonic=clock,feedback=feedback)
+        w.select("CHECK_IN")
+        first=w._timer_generation
+        self.assertTrue(any(c.args[0]==10000 for c in root.after.call_args_list))
+        clock.return_value=104
+        w.select("CHECK_OUT")
+        generation=w._timer_generation
+        clock.return_value=110
+        w._on_timeout(first)
+        self.assertEqual(w.state,ButtonState.CHECK_OUT_SELECTED)
+        w._on_timeout(generation)  # early timer re-schedules remaining 4s
+        self.assertEqual(w.state,ButtonState.CHECK_OUT_SELECTED)
+        clock.return_value=114
+        w._on_timeout(w._timer_generation)
+        self.assertEqual(w.state,ButtonState.IDLE)
+        self.assertEqual(feedback.request.call_count,2)
+
+    def test_expired_selection_cannot_be_consumed_even_before_timer_callback(self):
+        clock=Mock(return_value=100.0)
+        w, *_=self.fixture(monotonic=clock)
+        w.select("CHECK_IN")
+        clock.return_value=110.0
+        self.assertIsNone(w.begin_processing())
+        self.assertEqual(w.state,ButtonState.IDLE)
+
+    def test_child_focus_change_does_not_cancel_but_window_loss_does(self):
+        feedback=Mock()
+        w, root, *_=self.fixture(feedback=feedback)
+        w.select("CHECK_OUT")
+        child=Mock()
+        child.winfo_toplevel.return_value=root
+        root.focus_displayof.return_value=child
+        w._check_window_focus()
+        self.assertEqual(w.state,ButtonState.CHECK_OUT_SELECTED)
+        root.focus_displayof.return_value=None
+        w._check_window_focus()
+        self.assertEqual(w.state,ButtonState.IDLE)
+        self.assertEqual(feedback.request.call_count,1)
+
+    def test_unmap_only_main_window_and_not_processing(self):
+        w, root, *_=self.fixture()
+        w.select("CHECK_IN")
+        w._unmapped(Mock(widget=Mock()))
+        self.assertEqual(w.state,ButtonState.CHECK_IN_SELECTED)
+        w._unmapped(Mock(widget=root))
+        self.assertEqual(w.state,ButtonState.IDLE)
+        w.select("CHECK_OUT")
+        req=w.begin_processing()
+        root.focus_displayof.return_value=None
+        w._check_window_focus()
+        w._unmapped(Mock(widget=root))
+        self.assertEqual(w.state,ButtonState.PROCESSING)
+        self.assertTrue(w.finish_processing(req))
+
+    def test_feedback_failure_only_warns_and_keeps_selection(self):
+        feedback=Mock()
+        feedback.take_warning.side_effect=[True,False,False,False]
+        feedback.busy=False
+        w, _, _, _, _, log=self.fixture(feedback=feedback)
+        w.select("CHECK_IN")
+        w._poll_audio()
+        w._poll_audio()
+        messages=[c.args[0] for c in log.return_value.append.call_args_list]
+        self.assertEqual(sum("비프음을 재생할 수 없습니다" in m for m in messages),1)
+        self.assertEqual(w.state,ButtonState.CHECK_IN_SELECTED)
+
+    def test_close_cancels_jobs_and_disables_new_intents(self):
+        feedback=Mock()
+        w,root,*_=self.fixture(feedback=feedback)
+        w.select("CHECK_IN")
+        w._focus_out(Mock())
+        w.close()
+        feedback.close.assert_called_once_with()
+        root.destroy.assert_called_once_with()
+        self.assertTrue(root.after_cancel.called)
+        self.assertEqual(w.select("CHECK_OUT"),"BLOCKED")
+        self.assertIsNone(w.begin_processing())
+
+    def test_callback_error_cancels_selection_without_success(self):
+        notify=Mock(side_effect=RuntimeError("fixture"))
+        w, _, _, _, _, log=self.fixture(on_action=notify)
+        w.select("CHECK_IN")
+        self.assertEqual(w.state,ButtonState.IDLE)
+        self.assertIn("오류",log.return_value.append.call_args.args[0])
+
 
 
 class RealTkWindowTests(unittest.TestCase):
@@ -230,7 +362,7 @@ class RealTkWindowTests(unittest.TestCase):
             pass
 
     def window(self, **kwargs):
-        w = EmployeeAttendanceWindow(self.root, **kwargs)
+        w = EmployeeAttendanceWindow(self.root, sound=False, **kwargs)
         self.root.update_idletasks()
         self.root.update()
         return w
@@ -238,8 +370,8 @@ class RealTkWindowTests(unittest.TestCase):
     def test_real_window_title_labels_preview_status(self):
         w = self.window()
         self.assertEqual(self.root.title(), "RFID 출퇴근 관리")
-        self.assertEqual((w.check_in_button.cget("text"),w.check_out_button.cget("text")),("출근","퇴근"))
-        self.assertEqual(w.status_var.get(),PREVIEW_STATUS)
+        self.assertEqual((w.check_in_button.label,w.check_out_button.label),("출근","퇴근"))
+        self.assertIn(PREVIEW_STATUS,w.status_var.get())
         self.assertEqual(str(w.log_view.text.cget("state")),"disabled")
         self.assertIn(PREVIEW_START,w.log_view.text.get("1.0","end"))
 
@@ -255,8 +387,8 @@ class RealTkWindowTests(unittest.TestCase):
         w.check_in_button.invoke()
         w.check_out_button.invoke()
         content=w.log_view.text.get("1.0","end")
-        self.assertIn("출근 버튼 클릭",content)
-        self.assertIn("퇴근 버튼 클릭",content)
+        self.assertIn("출근 버튼 선택",content)
+        self.assertIn("퇴근 버튼 선택",content)
         self.assertNotIn("출근 완료",content)
         self.assertNotIn("퇴근 완료",content)
 
@@ -298,26 +430,61 @@ class RealTkWindowTests(unittest.TestCase):
                           w.log_view.winfo_width(),w.log_view.winfo_height()))
         self.assertTrue(all(b>a for a,b in zip(sizes[0],sizes[1])),sizes)
 
-    def test_real_log_scrolls_to_newest(self):
-        w = self.window()
-
-        self.root.geometry("640x420")
-
-        # 창 크기 및 레이아웃 변경 반영
+    def test_real_rounded_buttons_toggle_and_render_hint(self):
+        w=self.window()
+        w.check_in_button.invoke()
         self.root.update_idletasks()
-        self.root.update()
+        self.assertTrue(w.check_in_button.selected)
+        self.assertFalse(w.check_out_button.selected)
+        self.assertTrue(w.check_in_button.find_withtag("hint"))
+        w.check_out_button.invoke()
+        self.assertFalse(w.check_in_button.selected)
+        self.assertTrue(w.check_out_button.selected)
+        w.check_out_button.invoke()
+        self.assertEqual(w.state,ButtonState.IDLE)
+        self.assertFalse(w.check_out_button.selected)
 
+    def test_real_processing_blocks_button_invoke(self):
+        w=self.window()
+        w.check_in_button.invoke()
+        req=w.begin_processing()
+        self.assertFalse(w.check_in_button.enabled)
+        self.assertFalse(w.check_out_button.enabled)
+        self.assertTrue(w.check_in_button.processing)
+        w.check_out_button.invoke()
+        self.assertEqual(w.state,ButtonState.PROCESSING)
+        self.assertTrue(w.finish_processing(req))
+        self.assertTrue(w.check_in_button.enabled)
+        self.assertTrue(w.check_out_button.enabled)
+
+    def test_real_selected_text_fits_in_minimum_window(self):
+        w=self.window()
+        self.root.geometry("640x420")
+        self.root.update()
+        w.check_in_button.invoke()
+        self.root.update_idletasks()
+        b=w.check_in_button
+        for tag in ("title","hint"):
+            x0,y0,x1,y1=b.bbox(tag)
+            self.assertGreaterEqual(x0,0)
+            self.assertGreaterEqual(y0,0)
+            self.assertLessEqual(x1,b.winfo_width())
+            self.assertLessEqual(y1,b.winfo_height())
+
+
+    def test_real_log_scrolls_to_newest(self):
+        w=self.window()
+        self.root.geometry("640x420")
         for i in range(100):
             w.append_log(f"test {i}", timestamp=T+i)
-
         self.root.update_idletasks()
         self.root.update()
-
-        self.assertAlmostEqual(
-            w.log_view.text.yview()[1],
-            1.0,
-            places=2
-        )
+        # Test the actual user-visible last log line, not Windows Tk's
+        # approximate yview fractions. Flush geometry before checking.
+        text = w.log_view.text
+        last = text.index("end-2c linestart")
+        self.assertIn("test 99", text.get(last, "end-1c"))
+        self.assertIsNotNone(text.dlineinfo(last), "Latest log line is not visible")
 
 
 if __name__ == "__main__":

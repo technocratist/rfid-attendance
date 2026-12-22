@@ -23,6 +23,7 @@ class LogView(tk.Frame):
 
     def __init__(self, master, *, max_entries: int = DEFAULT_MAX_ENTRIES):
         self.buffer = LogBuffer(max_entries)
+        self._scroll_job = None
         super().__init__(master, bg=BG, highlightthickness=1,
                          highlightbackground="#d1d5db")
         self.grid_columnconfigure(0, weight=1)
@@ -45,6 +46,7 @@ class LogView(tk.Frame):
         self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.scrollbar.grid(row=1, column=1, sticky="ns", padx=(0, 6), pady=(0, 8))
         self.text.configure(yscrollcommand=self.scrollbar.set)
+        self.text.bind("<Configure>", self._queue_scroll, add="+")
         self.text.tag_configure("timestamp", foreground="#64748b")
         for level, color in LEVEL_COLORS.items():
             self.text.tag_configure(level, foreground=color,
@@ -58,7 +60,28 @@ class LogView(tk.Frame):
                 self.text.delete("1.0", "2.0")
             self.text.insert("end", f"[{item.stamp}]  ", ("timestamp",))
             self.text.insert("end", item.message + "\n", (item.level,))
-            self.text.see("end")
+            self.text.yview_moveto(1.0)
         finally:
             self.text.configure(state="disabled")
+        self._queue_scroll()
         return item
+
+    def _queue_scroll(self, _event=None):
+        # Tk Text line metrics change after layout/resize on Windows. A
+        # coalesced idle scroll keeps the final real log line visible.
+        if self._scroll_job is None:
+            self._scroll_job = self.after_idle(self._scroll_to_bottom)
+
+    def _scroll_to_bottom(self):
+        self._scroll_job = None
+        self.text.yview_moveto(1.0)
+        self.text.see("end")
+
+    def destroy(self):
+        if self._scroll_job is not None:
+            try:
+                self.after_cancel(self._scroll_job)
+            except tk.TclError:
+                pass
+            self._scroll_job = None
+        super().destroy()
