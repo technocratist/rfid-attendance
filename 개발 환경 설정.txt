@@ -696,9 +696,24 @@ git push
 
 ○ 16. CLI 재실행 및 장애 복구 테스트
 
+python -m unittest discover -s tests -p test_cli_recovery.py -v
+python -m unittest discover -s tests -v
+
+// 장애 발생 후 읽기 전용 DB 진단
+python -m scripts.recovery_status `
+  --db data/attendance_hardware_test.db `
+  --branch-code TEST-BR-001 `
+  --device-code TEST-DEV-001
+
+git add .
+git status
+git commit -m "test: add CLI restart and database recovery integration tests"
+git push
 
 
 
 
-○ 현재 CLI 기능은 전부 개발이 완료되었나? 구동 방식은 어떻게 되지? 윈도우즈 시작 시 python 명령어로 백그라운드로 돌게 되어있나? 어떻게 켜지?
-CLI.exe 같이 프로그램 패키지도 하나 있었으면 좋겠는데.
+
+○ 현재 CLI 기능은 전부 개발이 완료되었나? 구동 방식은 어떻게 되지?
+윈도우즈 시작 시 python 명령어로 백그라운드로 돌게 되어있나?
+CLI.exe 같이 프로그램 패키지도 하나 있었으면 좋겠는데. 윈도우가 구동되면 CLI가 켜질텐데. 실수로 직원이 해당 콘솔 창을 닫으면 다시 켜야하니까.
