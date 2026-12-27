@@ -1,0 +1,48 @@
+Python 3.12.16
+Tk 9.0 SQLite 3.55.0
+test_confirmation_returns_true_only_on_explicit_true (test_admin_dialogs.DialogAPIContractTests.test_confirmation_returns_true_only_on_explicit_true) ... ok
+test_destroyed_parent_or_invisible_owner_cancels (test_admin_dialogs.DialogAPIContractTests.test_destroyed_parent_or_invisible_owner_cancels) ... ok
+test_input_public_api_preserves_empty_string_and_none (test_admin_dialogs.DialogAPIContractTests.test_input_public_api_preserves_empty_string_and_none) ... ok
+test_invalid_input_rules_do_not_create_window (test_admin_dialogs.DialogAPIContractTests.test_invalid_input_rules_do_not_create_window) ... ok
+test_modal_wont_replace_global_grab (test_admin_dialogs.DialogAPIContractTests.test_modal_wont_replace_global_grab) ... ok
+test_notice_apis_do_not_return_approval (test_admin_dialogs.DialogAPIContractTests.test_notice_apis_do_not_return_approval) ... ok
+test_preview_approval_changes_only_memory (test_admin_dialogs.DialogAPIContractTests.test_preview_approval_changes_only_memory) ... ok
+test_preview_cancel_changes_neither_count_nor_sample (test_admin_dialogs.DialogAPIContractTests.test_preview_cancel_changes_neither_count_nor_sample) ... ok
+test_single_use_guard (test_admin_dialogs.DialogAPIContractTests.test_single_use_guard) ... ok
+test_preview_dialogs_does_not_create_auth_or_db_context (test_admin_dialogs.DialogEntryTests.test_preview_dialogs_does_not_create_auth_or_db_context) ... ok
+test_preview_dialogs_rejects_db_and_other_modes (test_admin_dialogs.DialogEntryTests.test_preview_dialogs_rejects_db_and_other_modes) ... ok
+test_bad_custom_validator_return_fails_closed (test_admin_dialogs.DialogPolicyTests.test_bad_custom_validator_return_fails_closed) ... ok
+test_builtin_validation_runs_before_custom_validation (test_admin_dialogs.DialogPolicyTests.test_builtin_validation_runs_before_custom_validation) ... ok
+test_confirmations_default_to_cancel (test_admin_dialogs.DialogPolicyTests.test_confirmations_default_to_cancel) ... ok
+test_custom_validator_receives_normalized_text (test_admin_dialogs.DialogPolicyTests.test_custom_validator_receives_normalized_text) ... ok
+test_custom_validator_success (test_admin_dialogs.DialogPolicyTests.test_custom_validator_success) ... ok
+test_delete_is_danger_not_primary (test_admin_dialogs.DialogPolicyTests.test_delete_is_danger_not_primary) ... ok
+test_every_kind_has_spec (test_admin_dialogs.DialogPolicyTests.test_every_kind_has_spec) ... ok
+test_invalid_rule_length_rejected_early (test_admin_dialogs.DialogPolicyTests.test_invalid_rule_length_rejected_early) ... ok
+test_length_boundary_and_zero_prefix (test_admin_dialogs.DialogPolicyTests.test_length_boundary_and_zero_prefix) ... ok
+test_multiline_is_rejected_including_trailing_newline (test_admin_dialogs.DialogPolicyTests.test_multiline_is_rejected_including_trailing_newline) ... ok
+test_notices_have_only_acknowledgement (test_admin_dialogs.DialogPolicyTests.test_notices_have_only_acknowledgement) ... ok
+test_optional_empty_is_valid_and_distinct_from_cancellation (test_admin_dialogs.DialogPolicyTests.test_optional_empty_is_valid_and_distinct_from_cancellation) ... ok
+test_preserves_whitespace_when_requested (test_admin_dialogs.DialogPolicyTests.test_preserves_whitespace_when_requested) ... ok
+test_rejects_whitespace_only_even_without_stripping (test_admin_dialogs.DialogPolicyTests.test_rejects_whitespace_only_even_without_stripping) ... ok
+test_required_rejects_empty_or_whitespace (test_admin_dialogs.DialogPolicyTests.test_required_rejects_empty_or_whitespace) ... ok
+test_strips_only_outer_whitespace_by_default (test_admin_dialogs.DialogPolicyTests.test_strips_only_outer_whitespace_by_default) ... ok
+test_validator_failure_is_not_approved_or_leaked (test_admin_dialogs.DialogPolicyTests.test_validator_failure_is_not_approved_or_leaked) ... ok
+test_validator_must_be_callable (test_admin_dialogs.DialogPolicyTests.test_validator_must_be_callable) ... ok
+test_delete_uses_danger_and_default_cancel (test_admin_dialogs.RealDialogTests.test_delete_uses_danger_and_default_cancel) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_escape_dismisses_confirmation (test_admin_dialogs.RealDialogTests.test_escape_dismisses_confirmation) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_input_cancel_and_empty_optional_have_distinct_results (test_admin_dialogs.RealDialogTests.test_input_cancel_and_empty_optional_have_distinct_results) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_long_message_is_readonly_scrollable_text (test_admin_dialogs.RealDialogTests.test_long_message_is_readonly_scrollable_text) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_nested_local_grab_restored (test_admin_dialogs.RealDialogTests.test_nested_local_grab_restored) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_notice_acknowledgement_has_no_cancel_or_approval (test_admin_dialogs.RealDialogTests.test_notice_acknowledgement_has_no_cancel_or_approval) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_parent_teardown_cancels_without_leaking_grab (test_admin_dialogs.RealDialogTests.test_parent_teardown_cancels_without_leaking_grab) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_preview_constructs_no_real_context_and_buttons_exist (test_admin_dialogs.RealDialogTests.test_preview_constructs_no_real_context_and_buttons_exist) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_required_input_invalid_keeps_dialog_open_then_accepts (test_admin_dialogs.RealDialogTests.test_required_input_invalid_keeps_dialog_open_then_accepts) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_return_on_default_cancel_does_not_approve (test_admin_dialogs.RealDialogTests.test_return_on_default_cancel_does_not_approve) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_save_confirm_and_cancel_and_grab_released (test_admin_dialogs.RealDialogTests.test_save_confirm_and_cancel_and_grab_released) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_window_manager_close_is_cancel (test_admin_dialogs.RealDialogTests.test_window_manager_close_is_cancel) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+
+----------------------------------------------------------------------
+Ran 41 tests in 0.124s
+
+OK (skipped=12)

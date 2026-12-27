@@ -1,0 +1,112 @@
+STEP 17.5. 공통 팝업 및 확인 다이얼로그 작성
+STEP 17.4에서 개발한 공통 버튼·입력창·폰트·색상 스타일을 기반으로 향후 관리자 GUI의 업무 화면에서 재사용할 공통 팝업 및 모달 다이얼로그를 구현했습니다.
+
+2. 주요 개발 내용
+개발 항목	주요 기능	상태
+저장 확인	저장 승인 및 취소	완료
+삭제 확인	삭제 승인 및 취소	완료
+성공 안내	등록·수정·저장 완료 안내	완료
+오류 경고	작업 및 처리 실패 안내	완료
+일반 안내	일반적인 시스템 메시지 출력	완료
+주의 경고	관리자 주의 사항 안내	완료
+공통 입력 팝업	문자열 및 수정 사유 입력	완료
+입력값 검증	필수 입력, 최대 길이, 사용자 정의 검증	완료
+모달 제어	팝업 활성화 중 부모 화면 조작 제한	완료
+키보드 연동	Enter, Esc 및 창 닫기 처리	완료
+
+4. 공통 다이얼로그 API
+향후 업무 화면마다 팝업을 개별적으로 개발할 필요 없이 공통 함수를 호출하면 됩니다.
+함수	역할	반환값
+confirm_save()	저장 확인	True / False
+confirm_delete()	삭제 확인	True / False
+show_success()	성공 안내	None
+show_error()	오류 경고	None
+show_info()	일반 안내	None
+show_warning()	주의 경고	None
+ask_text()	문자열 입력	str / None
+
+4.1. 저장 확인 사용 예시
+from app.gui.components.dialogs import confirm_save
+
+if confirm_save(self, self.theme, "저장하시겠습니까?"):
+    # 업무 Service 호출
+    pass
+
+4.2. 삭제 확인 사용 예시
+from app.gui.components.dialogs import confirm_delete
+
+if confirm_delete(self, self.theme, "직원 정보를 삭제하시겠습니까?"):
+    # 업무 Service 호출
+    pass
+
+4.3. 수정 사유 입력 사용 예시
+from app.gui.components.dialogs import ask_text
+
+reason = ask_text(
+    self,
+    self.theme,
+    "출퇴근 기록 수정 사유를 입력하세요.",
+    title="수정 사유",
+    required=True,
+    max_length=200,
+)
+
+if reason is not None:
+    # 수정 사유를 Service에 전달
+    pass
+
+공통 입력 팝업은 향후 출퇴근 기록 수정, 대타근무 사유 등록, RFID 카드 회수, 감사 로그 기록 등에 활용할 수 있습니다.
+
+
+5. 안전한 확인 처리
+특히 직원 정보 및 근태 기록의 잘못된 저장·삭제를 방지하기 위해 다음과 같이 구성했습니다.
+사용자 동작	저장·삭제 승인 여부
+저장 또는 삭제 버튼 클릭	승인
+취소 버튼 클릭	미승인
+Esc 키 입력	미승인
+팝업 창 X 버튼 클릭	미승인
+부모 창 종료	미승인
+기본 취소 포커스 상태에서 Enter	미승인
+저장 및 삭제 확인 팝업은 기본 포커스를 취소 버튼에 두었습니다.
+
+또한 팝업 자체에서 DB를 수정하지 않고, 승인 여부만 반환하여 실제 업무 Service에서 데이터 검증과 트랜잭션 처리를 진행할 수 있도록 분리했습니다.
+
+
+6. 프로젝트 구조
+app/gui/
+├── bootstrap.py
+├── dialog_policy.py            # 신규: 팝업 정책 및 입력값 검증
+├── dialog_preview.py           # 신규: 팝업 미리보기
+├── styles.py
+├── theme.py
+│
+├── components/
+│   ├── dialogs.py              # 신규: 공통 다이얼로그
+│   ├── widgets.py
+│   ├── table.py
+│   ├── header.py
+│   ├── sidebar.py
+│   └── status_bar.py
+│
+└── pages/
+
+tests/
+└── test_admin_dialogs.py        # 신규 테스트
+
+dialogs.py에는 세 가지 핵심 클래스가 작성되어 있습니다.
+클래스	역할
+ModalDialog	공통 모달 창 및 생명주기 관리
+MessageDialog	저장·삭제 확인 및 안내 팝업
+TextInputDialog	공통 입력 팝업 및 입력값 검증
+
+
+7. 실행 및 테스트
+// 실제 DB에 연결 안함
+// 팝업 미리보기
+python admin_gui.py --preview-dialogs
+// 신규 테스트
+python -m unittest discover -s tests -p "test_admin_dialogs.py" -v
+// 어드민 GUI 전체 테스트
+python -m unittest discover -s tests -p "test_admin_*.py" -v
+python -m unittest discover -s tests -v
+

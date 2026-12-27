@@ -12,7 +12,7 @@ class PageSpec:
 
 
 PAGES = (
-    PageSpec("home", "홈", "관리할 화면을 선택하세요.", "업무"),
+    PageSpec("home", "홈", "지점별 근태 요약 및 업무 바로가기", "업무"),
     PageSpec("employees", "직원 관리", "직원 명부 및 인사 정보", "업무",
              ("직원 등록 및 정보 수정", "재직 상태 관리")),
     PageSpec("cards", "RFID 카드 관리", "카드 등록 및 직원 할당", "업무",

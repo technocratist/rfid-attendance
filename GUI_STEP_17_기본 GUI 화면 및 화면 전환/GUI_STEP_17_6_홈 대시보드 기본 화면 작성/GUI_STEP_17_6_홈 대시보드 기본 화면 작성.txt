@@ -1,0 +1,110 @@
+STEP 17.6. 홈 대시보드 기본 화면 작성
+기존 관리자 GUI의 홈 화면을 지점별 출퇴근 현황과 주요 업무 정보를 한눈에 확인할 수 있는 대시보드로 확장했습니다.
+
+3. 대시보드 집계 기준
+단순히 화면에 숫자만 배치하는 것이 아니라, 기존 SQLite DB에서 실제 데이터를 조회하는 집계 기능까지 작성했습니다.
+요약 항목	집계 기준	단위
+전체 직원 수	해당 지점에 등록된 전체 직원	명
+활성 재직 인원	재직 기간 및 ACTIVE 상태 충족 직원	명
+금일 출근 인원	금일 출근 기록이 존재하는 직원	명
+금일 퇴근 인원	금일 퇴근 기록이 존재하는 직원	명
+현재 근무 인원	정상 세션 시간 범위 내 미퇴근 직원	명
+검토 필요 기록	검토 대상 근무 기록 및 RFID 이벤트	건
+
+
+3.1. 중복 출퇴근 집계 방지
+한 직원이 하루에 여러 번 출근과 퇴근을 하더라도 인원 집계에서는 각각 한 명으로 계산합니다.
+직원	금일 출근 기록	금일 퇴근 기록
+김직원	2회	2회
+이직원	1회	1회
+박직원	1회	0회
+대시보드 집계	3명	2명
+
+SQL의 COUNT(DISTINCT employee_id)를 활용했습니다.
+
+
+3.2. 자정 교차 근무 처리
+기존 출퇴근 Service와 동일한 한국 표준시(KST)를 적용했습니다.
+
+예를 들어 전날 23시에 출근하여 다음 날 07시에 퇴근한 경우:
+- 출근 인원: 전날 집계
+- 퇴근 인원: 다음 날 집계
+- 근무 중 자정이 지나더라도 정상 근무 범위라면 현재 근무 인원에 포함
+
+
+3.3. 검토 필요 기록
+검토 유형	판정 기준
+검토 대상 근무 기록	attendance_records.status = REVIEW
+비정상 미퇴근 기록	기존 최대 세션 시간 초과 또는 미래 출근 시각
+미검토 RFID 이벤트	검토 이력이 없는 실제 HID REVIEW 이벤트
+
+기존 DB의 review_session_max_seconds 설정값을 활용합니다. 초기 기준은 16시간입니다.
+
+장시간 미퇴근 기록을 검토 대상으로 표시하되, 자동 퇴근 처리하거나 DB 기록을 수정하지 않습니다.
+
+현재 검토 필요 건수는 위 세 항목의 합계로, 동일 사건의 근무 기록과 RFID 이벤트가 별도로 계수될 수 있습니다. 실제 미해결 상태 판정 및 근태 확정 정책은 STEP 23에서 개발합니다.
+
+
+4. 프로젝트 구조
+app/
+├── models/
+│   └── dashboard.py                 # 신규
+│
+├── repositories/
+│   └── dashboard_repository.py      # 신규
+│
+├── services/
+│   └── dashboard_service.py         # 신규
+│
+└── gui/
+    ├── application.py
+    ├── bootstrap.py
+    ├── dashboard_view.py            # 신규
+    ├── layout_preview.py
+    ├── navigation.py
+    │
+    └── pages/
+        └── home.py                  # 기존 홈 화면 확장
+
+tests/
+└── test_admin_dashboard.py          # 신규
+
+
+
+데이터 처리 구조
+
+관리자 GUI의 화면 코드에서 SQL을 직접 실행하지 않고 기존 계층형 설계에 맞추어 Repository와 Service를 분리했습니다.
+
+DB 연결은 읽기 전용으로 생성하고 집계가 완료되면 즉시 종료합니다.
+
+
+
+5. 새로고침 및 조회 실패 처리
+상황	처리 방식
+관리자 로그인 후 홈 진입	자동 조회
+다른 메뉴에서 홈으로 복귀	자동 재조회
+새로고침 버튼 클릭	수동 재조회
+조회 결과가 0건	0 표시
+DB 조회 실패	— 표시 및 오류 안내
+관리자 인증 확인 실패	기존 수치 제거 및 재로그인 안내
+주기적인 백그라운드 조회는 아직 추가하지 않았습니다. 불필요한 DB 연결 및 동시 접근을 최소화하기 위해 홈 진입과 수동 새로고침 방식으로 구성했습니다.
+
+다만 동기식 조회이므로 DB 잠금 상황에서는 기존 SQLite 연결 정책에 따라 화면 응답이 일시적으로 지연될 수 있습니다.
+
+
+6. 실행 방법
+// 대시보드 미리보기
+python admin_gui.py --preview-dashboard
+// 실제 DB 연동 실행
+python admin_gui.py --config .\cli_config.json
+// 기존 관리자 GUI 미리보기
+python admin_gui.py --preview-layout
+python admin_gui.py --preview-styles
+python admin_gui.py --preview-dialogs
+
+// 신규 테스트
+python -m unittest discover -s tests -p "test_admin_dashboard.py" -v
+// 관리자 GUI 관련
+python -m unittest discover -s tests -p "test_admin_*.py" -v
+
+git commit -m "feat(admin-gui): add authenticated read-only home dashboard summary"

@@ -1,5 +1,6 @@
 """Main Tk window and lazy, reusable page navigation."""
 import tkinter as tk
+from functools import partial
 
 from app.gui.navigation import NavigationModel
 from app.gui.page_navigator import PageNavigator, PageTransitionError, PageRecoveryError
@@ -26,12 +27,16 @@ class AdminApplication(tk.Frame):
         if set(overrides) - set(self._factories):
             raise ValueError("Factory provided for an unknown page")
         self._factories.update(overrides)
+        if context is not None and "home" not in overrides:
+            from app.services.dashboard_service import DashboardService
+            service = DashboardService(context.settings.db_path, context.auth)
+            self._factories["home"] = partial(self._factories["home"], summary_loader=service.load)
         self.pack(fill="both", expand=True)
         self.layout = MainLayout(
             self, self.theme, self.navigation.pages, self.show_page,
             actions=(HeaderAction("password", "비밀번호 변경", self.on_change_password),
                      HeaderAction("logout", "로그아웃", self.on_logout, primary=True)),
-            state="관리자 인증 완료", detail="업무 DB 상태: 조회 미연동", authenticated=True,
+            state="관리자 인증 완료", detail="시스템 상태 점검: 미연동", authenticated=True,
         )
         self.layout.pack(fill="both", expand=True)
         self.header = self.layout.header

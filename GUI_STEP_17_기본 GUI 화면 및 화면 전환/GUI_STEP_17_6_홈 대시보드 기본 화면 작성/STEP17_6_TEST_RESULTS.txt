@@ -1,0 +1,32 @@
+Python 3.12.16
+Tk 9.0 SQLite 3.55.0
+test_actual_auth_gate_logs_out_without_dashboard_access (test_admin_dashboard.DashboardDatabaseTests.test_actual_auth_gate_logs_out_without_dashboard_access) ... ok
+test_auth_failure_precedes_summary_db_access (test_admin_dashboard.DashboardDatabaseTests.test_auth_failure_precedes_summary_db_access) ... ok
+test_empty_branch_is_real_zero (test_admin_dashboard.DashboardDatabaseTests.test_empty_branch_is_real_zero) ... ok
+test_exact_branch_snapshot (test_admin_dashboard.DashboardDatabaseTests.test_exact_branch_snapshot) ... ok
+test_invalid_setting_and_missing_branch_fail_without_fake_zero (test_admin_dashboard.DashboardDatabaseTests.test_invalid_setting_and_missing_branch_fail_without_fake_zero) ... ok
+test_missing_database_never_created (test_admin_dashboard.DashboardDatabaseTests.test_missing_database_never_created) ... ok
+test_new_day_boundary_and_future_timestamp (test_admin_dashboard.DashboardDatabaseTests.test_new_day_boundary_and_future_timestamp) ... ok
+test_other_branch_uses_session_branch_only (test_admin_dashboard.DashboardDatabaseTests.test_other_branch_uses_session_branch_only) ... ok
+test_query_failure_does_not_leak_path_or_sql (test_admin_dashboard.DashboardDatabaseTests.test_query_failure_does_not_leak_path_or_sql) ... ok
+test_read_only_connection_and_no_writes (test_admin_dashboard.DashboardDatabaseTests.test_read_only_connection_and_no_writes) ... ok
+test_threshold_is_loaded_from_existing_setting (test_admin_dashboard.DashboardDatabaseTests.test_threshold_is_loaded_from_existing_setting) ... ok
+test_unsupported_schema_safe_error (test_admin_dashboard.DashboardDatabaseTests.test_unsupported_schema_safe_error) ... ok
+test_preview_conflicts_rejected_before_io (test_admin_dashboard.DashboardEntryTests.test_preview_conflicts_rejected_before_io) ... ok
+test_preview_entry_does_not_create_context (test_admin_dashboard.DashboardEntryTests.test_preview_entry_does_not_create_context) ... ok
+test_card_order_units_details (test_admin_dashboard.DashboardPolicyTests.test_card_order_units_details) ... ok
+test_kst_day_boundaries (test_admin_dashboard.DashboardPolicyTests.test_kst_day_boundaries) ... ok
+test_preview_sample_is_explicit_and_consistent (test_admin_dashboard.DashboardPolicyTests.test_preview_sample_is_explicit_and_consistent) ... ok
+test_unknown_and_zero_not_conflated (test_admin_dashboard.DashboardPolicyTests.test_unknown_and_zero_not_conflated) ... ok
+test_auth_failure_clears_previous_summary (test_admin_dashboard.DashboardRefreshContractTests.test_auth_failure_clears_previous_summary) ... ok
+test_error_clears_previous_summary (test_admin_dashboard.DashboardRefreshContractTests.test_error_clears_previous_summary) ... ok
+test_no_loader_never_queries (test_admin_dashboard.DashboardRefreshContractTests.test_no_loader_never_queries) ... ok
+test_success_renders_same_snapshot (test_admin_dashboard.DashboardRefreshContractTests.test_success_renders_same_snapshot) ... ok
+test_authenticated_factory_refreshes_on_entry_and_button (test_admin_dashboard.RealDashboardTests.test_authenticated_factory_refreshes_on_entry_and_button) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_preview_sample_cards_and_shortcuts_no_db (test_admin_dashboard.RealDashboardTests.test_preview_sample_cards_and_shortcuts_no_db) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_production_without_context_does_not_use_demo_data (test_admin_dashboard.RealDashboardTests.test_production_without_context_does_not_use_demo_data) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+
+----------------------------------------------------------------------
+Ran 25 tests in 0.269s
+
+OK (skipped=3)

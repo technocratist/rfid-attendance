@@ -33,11 +33,12 @@ class PreviewPage(BasePage):
 
 
 class LayoutPreview(tk.Frame):
-    def __init__(self, root):
+    def __init__(self, root, *, dashboard=False):
         super().__init__(root, bg=BG, bd=0)
         self.pack(fill="both", expand=True)
         self.theme = Theme(root)
         self.navigation = NavigationModel()
+        self.dashboard = dashboard
         self.layout = MainLayout(
             self, self.theme, self.navigation.pages, self.show_page,
             actions=(HeaderAction("close", "닫기", root.destroy, primary=True),),
@@ -46,16 +47,25 @@ class LayoutPreview(tk.Frame):
         self.layout.pack(fill="both", expand=True)
         self.navigator = PageNavigator(
             self.navigation,
-            lambda spec: PreviewPage(self.layout.content, self.theme, spec, self.show_page),
+            self._create_page,
             self.layout.show_selection,
         )
         try:
             self.navigator.show("home")
             configure_main_window(root, self.layout,
-                                  title="RFID 관리자 GUI | STEP 17.3 화면 전환 미리보기")
+                                  title=("RFID 관리자 GUI | STEP 17.6 대시보드 미리보기" if dashboard
+                                         else "RFID 관리자 GUI | STEP 17.3 화면 전환 미리보기"))
         except BaseException:
             self.destroy()
             raise
+
+    def _create_page(self, spec):
+        if self.dashboard and spec.key == "home":
+            from app.gui.dashboard_view import sample_summary
+            from app.gui.pages.home import HomePage
+            return HomePage(self.layout.content, self.theme, spec, self.show_page,
+                            summary_loader=sample_summary, preview=True)
+        return PreviewPage(self.layout.content, self.theme, spec, self.show_page)
 
     def show_page(self, key):
         try:
