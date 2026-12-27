@@ -1,0 +1,32 @@
+test_activate_deactivate_and_noop (test_admin_repository.AdminRepositoryTests.test_activate_deactivate_and_noop) ... ok
+test_actual_read_only_connection_can_read_but_not_write (test_admin_repository.AdminRepositoryTests.test_actual_read_only_connection_can_read_but_not_write) ... ok
+test_audit_failure_rolls_back_account_insert (test_admin_repository.AdminRepositoryTests.test_audit_failure_rolls_back_account_insert) ... ok
+test_caller_rollback_undoes_new_create_and_mutations (test_admin_repository.AdminRepositoryTests.test_caller_rollback_undoes_new_create_and_mutations) ... ok
+test_case_insensitive_duplicate_rejected_without_overwrite (test_admin_repository.AdminRepositoryTests.test_case_insensitive_duplicate_rejected_without_overwrite) ... ok
+test_compatible_with_existing_audit_transaction_and_redaction (test_admin_repository.AdminRepositoryTests.test_compatible_with_existing_audit_transaction_and_redaction) ... ok
+test_create_and_public_projection (test_admin_repository.AdminRepositoryTests.test_create_and_public_projection) ... ok
+test_display_name_update_preserves_identity_and_hash (test_admin_repository.AdminRepositoryTests.test_display_name_update_preserves_identity_and_hash) ... ok
+test_distinct_admins_and_ordered_list (test_admin_repository.AdminRepositoryTests.test_distinct_admins_and_ordered_list) ... ok
+test_duplicate_primary_id_rejected_no_raw_value (test_admin_repository.AdminRepositoryTests.test_duplicate_primary_id_rejected_no_raw_value) ... ok
+test_empty_lookup_and_counts (test_admin_repository.AdminRepositoryTests.test_empty_lookup_and_counts) ... ok
+test_inactive_noop_and_plaintext_hash_updates_blocked (test_admin_repository.AdminRepositoryTests.test_inactive_noop_and_plaintext_hash_updates_blocked) ... ok
+test_inactive_username_reserved_and_lookup_includes_status (test_admin_repository.AdminRepositoryTests.test_inactive_username_reserved_and_lookup_includes_status) ... ok
+test_last_active_protected_even_when_inactive_accounts_exist (test_admin_repository.AdminRepositoryTests.test_last_active_protected_even_when_inactive_accounts_exist) ... ok
+test_legacy_api_remains_fixed_admin_and_throttle (test_admin_repository.AdminRepositoryTests.test_legacy_api_remains_fixed_admin_and_throttle) ... ok
+test_legacy_invalid_hash_cannot_be_activated (test_admin_repository.AdminRepositoryTests.test_legacy_invalid_hash_cannot_be_activated) ... ok
+test_legacy_writes_also_refuse_plaintext (test_admin_repository.AdminRepositoryTests.test_legacy_writes_also_refuse_plaintext) ... ok
+test_mutations_require_transaction (test_admin_repository.AdminRepositoryTests.test_mutations_require_transaction) ... ok
+test_no_plaintext_or_malformed_hash_written (test_admin_repository.AdminRepositoryTests.test_no_plaintext_or_malformed_hash_written) ... ok
+test_nul_lookup_rejected_to_avoid_nocase_truncation (test_admin_repository.AdminRepositoryTests.test_nul_lookup_rejected_to_avoid_nocase_truncation) ... ok
+test_password_hash_compare_and_swap (test_admin_repository.AdminRepositoryTests.test_password_hash_compare_and_swap) ... ok
+test_query_parameters_not_sql_fragments (test_admin_repository.AdminRepositoryTests.test_query_parameters_not_sql_fragments) ... ok
+test_required_persistence_fields_reject_empty_nul_and_surrogate (test_admin_repository.AdminRepositoryTests.test_required_persistence_fields_reject_empty_nul_and_surrogate) ... ok
+test_schema_and_db_settings_unchanged (test_admin_repository.AdminRepositoryTests.test_schema_and_db_settings_unchanged) ... ok
+test_separate_transactions_cannot_disable_both_admins (test_admin_repository.AdminRepositoryTests.test_separate_transactions_cannot_disable_both_admins) ... ok
+test_status_requires_bool_no_string_or_integer_coercion (test_admin_repository.AdminRepositoryTests.test_status_requires_bool_no_string_or_integer_coercion) ... ok
+test_unknown_account_updates_fail_safely (test_admin_repository.AdminRepositoryTests.test_unknown_account_updates_fail_safely) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 1.685s
+
+OK

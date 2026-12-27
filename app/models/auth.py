@@ -1,4 +1,4 @@
-"""Internal singleton administrator authentication models."""
+"""Administrator account and authentication models."""
 from dataclasses import dataclass
 
 ADMIN_USERNAME = "admin"
@@ -34,6 +34,48 @@ class LoginLocked(AuthError):
 
 class SessionRequired(AuthError):
     pass
+
+
+class AdminAccountError(AuthError):
+    """Safe account persistence errors; no identifiers or secrets in messages."""
+
+
+class DuplicateAdminUsername(AdminAccountError):
+    def __init__(self):
+        super().__init__("이미 사용 중인 관리자 아이디입니다.")
+
+
+class AdminAccountNotFound(AdminAccountError):
+    def __init__(self):
+        super().__init__("관리자 계정을 찾을 수 없습니다.")
+
+
+class AdminAccountConflict(AdminAccountError):
+    def __init__(self):
+        super().__init__("관리자 계정 정보가 충돌합니다. 다시 조회하세요.")
+
+
+class LastActiveAdminError(AdminAccountError):
+    def __init__(self):
+        super().__init__("마지막 활성 관리자 계정은 비활성화할 수 없습니다.")
+
+
+@dataclass(frozen=True)
+class AdminAccount:
+    """Public account metadata: no credential/hash fields."""
+    admin_id: str
+    username: str
+    display_name: str
+    is_active: bool
+    created_at: int
+    updated_at: int
+
+
+@dataclass(frozen=True, repr=False)
+class AdminAccountCredential:
+    """Authentication-only projection; never pass to a GUI or serialize."""
+    account: AdminAccount
+    password_hash: str
 
 
 @dataclass(frozen=True, repr=False)
