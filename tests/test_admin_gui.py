@@ -139,9 +139,19 @@ class AdminGuiTests(unittest.TestCase):
             active = self.app.pages[key]
             self.assertGreater(active.winfo_width(), 300)
             self.assertGreater(active.winfo_height(), 190)
-            # All visible nav buttons and page shortcuts fit their window.
-            widgets = list(self.app.nav_buttons.values())
-            widgets += (list(active.shortcuts.values()) if key == "home" else [active.home_button])
+            # Ten menu entries may require vertical scrolling. Verify each
+            # can be made visible inside the sidebar without changing routes.
+            canvas = self.app.sidebar.canvas
+            for route, button in self.app.nav_buttons.items():
+                self.app.sidebar.ensure_visible(route)
+                self.root.update()
+                self.assertTrue(button.winfo_ismapped())
+                self.assertGreaterEqual(button.winfo_rooty(), canvas.winfo_rooty())
+                self.assertLessEqual(button.winfo_rooty() + button.winfo_height(),
+                                     canvas.winfo_rooty() + canvas.winfo_height())
+            self.app.sidebar.ensure_visible(key)
+            self.root.update()
+            widgets = list(active.shortcuts.values()) if key == "home" else [active.home_button]
             for widget in widgets:
                 self.assertTrue(widget.winfo_ismapped())
                 x = widget.winfo_rootx()-self.root.winfo_rootx()
@@ -150,6 +160,58 @@ class AdminGuiTests(unittest.TestCase):
                 self.assertGreaterEqual(y, 0)
                 self.assertLessEqual(x+widget.winfo_width(), self.root.winfo_width())
                 self.assertLessEqual(y+widget.winfo_height(), self.root.winfo_height())
+
+    def test_on_show_failure_restores_menu_content_and_status(self):
+        from app.gui.pages.base import BasePage
+        class FailingPage(BasePage):
+            def on_show(self):
+                raise RuntimeError("private detail")
+        self.app._factories["employees"] = FailingPage
+        self.assertFalse(self.app.show_page("employees"))
+        self.assert_page("home")
+        self.assertNotIn("employees", self.app.pages)
+        self.assertIn("화면 전환 실패", self.app.status_bar.detail_label.cget("text"))
+        self.assertNotIn("private", self.app.status_bar.detail_label.cget("text"))
+        self.assertTrue(self.app.show_page("cards"))
+        self.assert_page("cards")
+        self.assertIn("미연동", self.app.status_bar.detail_label.cget("text"))
+
+    def test_partial_factory_failure_removes_orphan_widgets(self):
+        prior = set(self.app.content.winfo_children())
+        def broken(parent, theme, spec, navigate):
+            tk.Frame(parent)
+            raise RuntimeError("constructor error")
+        self.app._factories["employees"] = broken
+        self.assertFalse(self.app.show_page("employees"))
+        self.assertEqual(set(self.app.content.winfo_children()), prior)
+        self.assert_page("home")
+
+    def test_destroy_calls_lifecycle_for_all_cached_pages(self):
+        self.app.show_page("employees")
+        pages = list(self.app.pages.values())
+        for page in pages:
+            page.on_hide = Mock()
+            page.on_close = Mock()
+        self.app.destroy()
+        pages[0].on_hide.assert_not_called()
+        pages[1].on_hide.assert_called_once_with()
+        for page in pages:
+            page.on_close.assert_called_once_with()
+            self.assertFalse(page.winfo_exists())
+        self.assertFalse(self.app.pages)
+
+    def test_recovery_failure_requests_logout_and_releases_views(self):
+        self.app.show_page("employees")
+        self.app.pages["employees"].on_show = Mock(side_effect=RuntimeError("rollback"))
+        from app.gui.pages.base import BasePage
+        class FailingPage(BasePage):
+            def on_show(self):
+                raise RuntimeError("target")
+        self.app._factories["cards"] = FailingPage
+        self.assertFalse(self.app.show_page("cards"))
+        self.app.on_logout.assert_called_once()
+        self.assertIn("화면 복구 실패", self.app.on_logout.call_args.args[0])
+        self.assertFalse(self.app.pages)
 
 
 if __name__ == "__main__":

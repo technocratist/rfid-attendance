@@ -16,3 +16,6 @@ class BasePage(tk.Frame):
 
     def on_hide(self):
         """Called before a visible page is hidden; override in future pages."""
+
+    def on_close(self):
+        """Release page-owned resources before destruction (including logout)."""

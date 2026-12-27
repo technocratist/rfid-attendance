@@ -1,0 +1,116 @@
+STEP 17.3. 사이드바 메뉴 및 화면 전환 기능
+STEP 17.2에서 작성한 공통 메인 윈도우를 기반으로 메뉴별 화면 이동, 활성 메뉴 강조, 화면 캐싱 및 생명주기 관리 기능을 구현했습니다.
+
+기존 프로젝트 루트에 압축을 해제하고 변경 파일을 덮어쓰시면 됩니다.
+- STEP 17.2 기준 부분 업데이트
+- 추가 패키지 설치 불필요
+- DB 스키마 변경 없음
+- 기존 CLI 및 직원용 RFID GUI 변경 없음
+- 기존 Service 및 Repository 변경 없음
+
+2. 사이드바 메뉴 구성
+향후 STEP 19~26의 개발 범위를 고려하여 기존 8개 메뉴를 10개로 확장했습니다.
+그룹	메뉴	Route Key	개발 단계
+업무	홈	home	17.6
+업무	직원 관리	employees	19
+업무	RFID 카드 관리	cards	20
+업무	출퇴근 기록	attendance	21
+업무	근무 일정	schedules	22
+업무	근태 관리	attendance_review	23
+급여	급여 정책	payroll_policy	24
+급여	급여 정산	payroll	25
+운영	감사 로그	audit	26
+운영	시스템 관리	system	26
+기존 로드맵에 맞춰 근태 관리와 급여 정책을 독립 메뉴로 추가했습니다.
+
+
+4. 주요 개발 내용
+기능	구현 내용
+메뉴 그룹화	업무·급여·운영 영역 분리
+활성 메뉴 강조	현재 선택된 메뉴를 파란색으로 표시
+헤더 연동	화면 전환 시 제목 및 설명 변경
+Lazy Initialization	최초 접근 시에만 해당 화면 생성
+페이지 캐싱	기존 생성 화면 재사용
+중복 전환 방지	동일 메뉴 재선택 시 불필요한 처리 방지
+생명주기 관리	화면 표시·숨김·종료 시 호출되는 공통 메서드
+전환 오류 처리	화면 전환 실패 시 이전 화면 복원
+화면 자원 정리	로그아웃 및 종료 시 생성된 화면 정리
+접근 제어	기존 관리자 인증 검사 유지
+
+
+
+화면 생명주기 관리
+향후 직원 명부, 출퇴근 기록, 급여 정산 등의 실제 업무 기능을 연결할 때 다음 세 메서드를 공통으로 사용할 수 있도록 구성했습니다.
+메서드	호출 시점	향후 활용
+on_show()	화면 표시	DB 조회 및 데이터 갱신
+on_hide()	다른 화면으로 이동	타이머 및 화면 전용 작업 중지
+on_close()	로그아웃 및 프로그램 종료	화면 소유 자원 해제
+
+
+5. 프로젝트 구조
+RFID_Attendance_Agent/
+├── admin_gui.py
+├── app/
+│   └── gui/
+│       ├── application.py
+│       ├── bootstrap.py
+│       ├── auth_controller.py
+│       ├── navigation.py
+│       ├── page_navigator.py          # 신규
+│       ├── page_registry.py
+│       ├── layout_preview.py
+│       ├── window_layout.py
+│       │
+│       ├── components/
+│       │   ├── header.py
+│       │   ├── sidebar.py
+│       │   └── status_bar.py
+│       │
+│       └── pages/
+│           ├── base.py
+│           ├── home.py
+│           ├── employees.py
+│           ├── cards.py
+│           ├── attendance.py
+│           ├── schedules.py
+│           ├── attendance_review.py   # 신규
+│           ├── payroll_policy.py      # 신규
+│           ├── payroll.py
+│           ├── audit.py
+│           └── system.py
+│
+└── tests/
+    ├── test_page_navigator.py         # 신규
+    ├── test_gui_navigation.py
+    ├── test_admin_gui.py
+    └── test_admin_layout.py
+
+핵심은 새롭게 작성한 page_navigator.py입니다.
+
+Tkinter의 화면 표시 로직과 독립적으로 화면 전환 상태를 관리하기 때문에 그래픽 환경 없이도 주요 전환 로직을 테스트할 수 있습니다.
+
+
+6. 실행 및 테스트
+
+// GUI 실행
+python admin_gui.py --preview-layout
+// 등록된 메뉴
+python admin_gui.py --list-pages
+// 신규 화면 전환 테스트
+python -m unittest discover -s tests -p "test_page_navigator.py" -v
+// 관리자 GUI 테스트
+python -m unittest discover -s tests -p "test_admin_*.py" -v
+// 전체 테스트
+python -m unittest discover -s tests -v
+
+8. 수동 테스트 체크리스트
+- [ ] 10개 메뉴 정상 표시
+- [ ] 업무·급여·운영 그룹 구분
+- [ ] 메뉴 클릭 시 해당 화면으로 이동
+- [ ] 활성 메뉴 색상 변경
+- [ ] 상단 제목 및 설명 변경
+- [ ] 동일 메뉴 반복 클릭 시 이상 없음
+- [ ] 창 크기 조절 및 사이드바 스크롤 정상 동작
+- [ ] 전체 회귀 테스트 통과
+
+git commit -m "feat(admin-gui): implement grouped sidebar navigation and page lifecycle"

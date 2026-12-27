@@ -98,9 +98,9 @@ class Sidebar(tk.Frame):
             return
         visible_top = self.canvas.canvasy(0)
         if top < visible_top:
-            self.canvas.yview_moveto(max(0, top) / total)
+            self.canvas.yview_moveto(max(0, top - 16) / total)
         elif bottom > visible_top + viewport:
-            self.canvas.yview_moveto(min(total, bottom - viewport + 4) / total)
+            self.canvas.yview_moveto(min(total, bottom - viewport + 16) / total)
 
     def select(self, key, *, focus=True):
         if key not in self.buttons:

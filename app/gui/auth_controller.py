@@ -1,5 +1,6 @@
 """Authentication gate for the Tk admin shell. No protected view before login."""
 from app.gui.application import AdminApplication
+from app.gui.page_navigator import PageTransitionError
 from app.gui.auth_views import LoginFrame, PasswordChangeDialog
 from app.models.auth import AuthError, AuthSetupRequired, AuthUnavailable, SessionRequired
 
@@ -52,7 +53,7 @@ class AuthController:
             self.app = AdminApplication(self.root, authorize=self.auth.require_session,
                                         on_logout=self.show_login, on_change_password=self.open_change,
                                         initial=self.initial, context=self.context)
-        except AuthError as exc:
+        except (AuthError, PageTransitionError) as exc:
             self.auth.logout()
             return str(exc)
         if self.login_frame is not None:

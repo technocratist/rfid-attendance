@@ -119,12 +119,12 @@ class SidebarLogicTests(unittest.TestCase):
         canvas.canvasy.return_value = 0
         local = types.SimpleNamespace(buttons={"system": button}, menu=menu, canvas=canvas)
         Sidebar.ensure_visible(local, "system")
-        canvas.yview_moveto.assert_called_once_with(204 / 420)
+        canvas.yview_moveto.assert_called_once_with(216 / 420)
         canvas.reset_mock()
         canvas.canvasy.return_value = 240
         button.winfo_y.return_value = 10
         Sidebar.ensure_visible(local, "system")
-        canvas.yview_moveto.assert_called_once_with(10 / 420)
+        canvas.yview_moveto.assert_called_once_with(0 / 420)
 
 
 @unittest.skipIf(importlib.util.find_spec("tkinter") is None, "Tkinter not installed")
@@ -283,6 +283,12 @@ class RealLayoutPreviewTests(unittest.TestCase):
                 root.update()
                 self.assertEqual(preview.navigation.current.key, spec.key)
                 self.assertEqual(preview.layout.header.title_label.cget("text"), spec.title)
+            first = preview.navigator.pages["home"]
+            preview.show_page("home")
+            root.update()
+            self.assertIs(preview.navigator.pages["home"], first)
+            self.assertFalse(preview.show_page("home"))
+            self.assertEqual(len(preview.navigator.pages), len(PAGE_KEYS))
             self.assertIn("미리보기", preview.layout.status_bar.state_label.cget("text"))
             self.assertEqual(tuple(preview.layout.header.buttons), ("close",))
             self.assertIn("DB 미접속", preview.layout.status_bar.detail_label.cget("text"))

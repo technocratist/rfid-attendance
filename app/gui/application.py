@@ -2,6 +2,7 @@
 import tkinter as tk
 
 from app.gui.navigation import NavigationModel
+from app.gui.page_navigator import PageNavigator, PageTransitionError, PageRecoveryError
 from app.models.auth import AuthError
 from app.gui.page_registry import build_page_factories
 from app.gui.theme import BG, Theme
@@ -25,8 +26,6 @@ class AdminApplication(tk.Frame):
         if set(overrides) - set(self._factories):
             raise ValueError("Factory provided for an unknown page")
         self._factories.update(overrides)
-        self.pages = {}
-        self.active_key = None
         self.pack(fill="both", expand=True)
         self.layout = MainLayout(
             self, self.theme, self.navigation.pages, self.show_page,
@@ -46,6 +45,9 @@ class AdminApplication(tk.Frame):
         self.password_button = self.header.buttons["password"]
         self.logout_button = self.header.buttons["logout"]
 
+        self.navigator = PageNavigator(self.navigation, self._create_page, self.layout.show_selection)
+        self.pages = self.navigator.pages
+        self._navigation_error_detail = None
         self._initializing = True
         try:
             self.show_page(initial)
@@ -56,8 +58,23 @@ class AdminApplication(tk.Frame):
         finally:
             self._initializing = False
 
+    @property
+    def active_key(self):
+        return self.navigator.active_key
+
+    def _create_page(self, spec):
+        # Remove widgets left behind by a partially failed constructor.
+        before = set(self.content.winfo_children())
+        try:
+            return self._factories[spec.key](self.content, self.theme, spec, self.show_page)
+        except Exception:
+            for child in self.content.winfo_children():
+                if child not in before:
+                    child.destroy()
+            raise
+
     def show_page(self, key):
-        """Resolve first; create once, then hide/show with explicit lifecycle hooks."""
+        """Authorize every request, then delegate the protected transition."""
         try:
             self.authorize()
         except AuthError as exc:
@@ -65,20 +82,29 @@ class AdminApplication(tk.Frame):
                 raise
             self.on_logout(str(exc))
             return False
-        spec = self.navigation.resolve(key)
-        if key == self.active_key:
+        try:
+            changed = self.navigator.show(key)
+        except PageRecoveryError as exc:
+            if self._initializing:
+                raise
+            # The navigator has already destroyed its cached pages.
+            self.on_logout(str(exc))
             return False
-        if key not in self.pages:
-            factory = self._factories[key]
-            self.pages[key] = factory(self.content, self.theme, spec, self.show_page)
-        page = self.pages[key]
-        if self.active_key is not None:
-            old = self.pages[self.active_key]
-            old.on_hide()
-            old.grid_remove()
-        page.grid(row=0, column=0, sticky="nsew")
-        self.active_key = key
-        self.navigation.select(key)
-        self.layout.show_selection(spec)
-        page.on_show()
-        return True
+        except PageTransitionError as exc:
+            if self._initializing:
+                raise
+            detail = self.status_bar.detail_label
+            if self._navigation_error_detail is None:
+                self._navigation_error_detail = detail.cget("text")
+            detail.configure(text=str(exc))
+            return False
+        if changed and self._navigation_error_detail is not None:
+            self.status_bar.detail_label.configure(text=self._navigation_error_detail)
+            self._navigation_error_detail = None
+        return changed
+
+    def destroy(self):
+        navigator = getattr(self, "navigator", None)
+        if navigator is not None:
+            navigator.close()
+        super().destroy()

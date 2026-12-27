@@ -14,7 +14,7 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(nav.current.key, "home")
 
     def test_all_unique_routes(self):
-        self.assertEqual(len(PAGE_KEYS), 8)
+        self.assertEqual(len(PAGE_KEYS), 10)
         self.assertEqual(len(set(PAGE_KEYS)), len(PAGES))
 
     def test_switch_every_route(self):

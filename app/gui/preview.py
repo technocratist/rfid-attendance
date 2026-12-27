@@ -9,8 +9,8 @@ class StructurePreview(ttk.Frame):
     def __init__(self, root):
         super().__init__(root, padding=24)
         root.title("RFID 관리자 GUI | STEP 17.1 구조 확인")
-        root.minsize(460, 370)
-        root.geometry("540x440")
+        root.minsize(460, 440)
+        root.geometry("540x480")
         self.pack(fill="both", expand=True)
         ttk.Label(self, text="관리자 GUI 프로젝트 구조",
                   font=("TkDefaultFont", 16, "bold")).pack(anchor="w", pady=(0, 10))

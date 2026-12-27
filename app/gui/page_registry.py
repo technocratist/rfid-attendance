@@ -12,6 +12,8 @@ def build_page_factories():
     from app.gui.pages.cards import CardsPage
     from app.gui.pages.attendance import AttendancePage
     from app.gui.pages.schedules import SchedulesPage
+    from app.gui.pages.attendance_review import AttendanceReviewPage
+    from app.gui.pages.payroll_policy import PayrollPolicyPage
     from app.gui.pages.payroll import PayrollPage
     from app.gui.pages.audit import AuditPage
     from app.gui.pages.system import SystemPage
@@ -22,6 +24,8 @@ def build_page_factories():
         "cards": CardsPage,
         "attendance": AttendancePage,
         "schedules": SchedulesPage,
+        "attendance_review": AttendanceReviewPage,
+        "payroll_policy": PayrollPolicyPage,
         "payroll": PayrollPage,
         "audit": AuditPage,
         "system": SystemPage,

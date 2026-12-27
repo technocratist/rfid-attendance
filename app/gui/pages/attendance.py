@@ -1,4 +1,4 @@
-"""출퇴근 조회 및 근태 검토 — STEP 21 / 23."""
+"""출퇴근 기록 조회 — STEP 21."""
 from app.gui.pages.placeholder import PlaceholderPage
 
 

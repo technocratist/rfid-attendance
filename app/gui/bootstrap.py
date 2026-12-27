@@ -4,12 +4,13 @@ import sys
 
 from app.gui.context import AdminContext, AdminSettings
 from app.gui.navigation import PAGE_KEYS, PAGES
+from app.gui.page_navigator import PageTransitionError
 from app.models.auth import AuthError
 from app.infrastructure.cli_deployment import DeploymentError
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 17.2")
+    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 17.3")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true",
                       help="구조 확인용 독립 화면 (DB 및 로그인 사용 안 함)")
@@ -69,9 +70,11 @@ def main(argv=None):
             from app.gui.auth_controller import AuthController
             AuthController(root, context.auth, initial=args.page or "home", context=context)
         root.mainloop()
-    except (AuthError, DeploymentError, OSError, ValueError) as exc:
+    except (AuthError, DeploymentError, OSError, ValueError, PageTransitionError) as exc:
         # Do not reveal deployment config contents or authentication secrets.
         if isinstance(exc, AuthError):
+            message = str(exc)
+        elif isinstance(exc, PageTransitionError):
             message = str(exc)
         else:
             message = "관리자 GUI 설정 오류: DB 경로, 설정 파일 및 지점 코드를 확인하세요."
