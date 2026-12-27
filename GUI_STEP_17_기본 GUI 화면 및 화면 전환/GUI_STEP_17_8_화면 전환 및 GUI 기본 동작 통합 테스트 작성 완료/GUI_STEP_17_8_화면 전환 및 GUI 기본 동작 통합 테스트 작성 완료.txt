@@ -1,0 +1,75 @@
+STEP 17.8. 화면 전환 및 GUI 기본 동작 통합 테스트 작성 완료
+STEP 17.1~17.7에서 개발한 관리자 GUI 기능을 종합적으로 검증하는 통합 테스트를 작성했습니다.
+
+
+2. 통합 테스트 범위
+검증 항목	주요 검증 내용
+프로그램 실행	관리자 로그인 및 메인 윈도우 실행
+메뉴 이동	전체 10개 메뉴 화면 전환
+화면 상태 관리	활성 메뉴, 헤더, 콘텐츠 영역 일치
+화면 캐싱	기존 화면 인스턴스 재사용
+창 크기 조정	최소 크기 및 확대 시 레이아웃 검증
+공통 UI	Button, Entry, Combobox, Checkbutton, Treeview
+공통 팝업	확인, 취소, 입력값 검증
+대시보드	실제 DB 기반 출퇴근 현황 집계
+지점 분리	다른 지점 직원 및 출퇴근 기록 제외
+DB 연결	정상 연결, 연결 실패, 스키마 버전 불일치
+시스템 상태	최근 백업 상태 및 시각 확인
+장애 복구	조회 오류 발생 후 정상 상태 복귀
+화면 전환 실패	이전 화면 복구 및 오류 메시지 표시
+리소스 관리	로그아웃 및 타이머 해제
+데이터 보존	조회 과정에서 기존 DB 내용 변경 방지
+모든 신규 DB 테스트는 별도의 임시 SQLite DB를 생성하여 진행합니다. 실제 운영 중인 출퇴근 DB에는 영향을 주지 않습니다.
+
+
+
+3. 프로젝트 구조
+RFID_Attendance_Agent/
+├── scripts/
+│   └── run_admin_gui_tests.py              # 신규
+├── tests/
+│   └── test_admin_integration.py           # 신규
+├── STEP17_8_README.md
+├── STEP17_8_ADMIN_GUI_TEST_RESULTS.txt
+└── STEP17_8_FULL_REGRESSION_RESULTS.txt
+
+
+4. 테스트 실행 방법
+// 신규
+python -m unittest discover -s tests -p "test_admin_integration.py" -v
+// STEP 17 전체 통합
+python -m scripts.run_admin_gui_tests --require-gui
+
+다음 테스트들을 일괄 실행합니다.
+- test_admin_structure.py
+- test_admin_layout.py
+- test_admin_gui.py
+- test_admin_styles.py
+- test_admin_dialogs.py
+- test_admin_dashboard.py
+- test_admin_system_status.py
+- test_admin_integration.py
+- test_gui_navigation.py
+- test_page_navigator.py
+- test_auth_gui.py
+--require-gui 옵션은 테스트 실패뿐 아니라 SKIP이 발생한 경우에도 검증 미완료로 처리하도록 작성했습니다.
+
+// 전체
+python -m unittest discover -s tests -v
+
+
+
+6. Windows 수동 테스트 체크리스트
+[ ] 관리자 GUI 정상 실행 및 로그인
+[ ] 전체 10개 메뉴 이동
+[ ] 창 확대 및 축소
+[ ] 사이드바 스크롤
+[ ] 공통 입력창 및 팝업 정상 동작
+[ ] 홈 대시보드 실제 데이터 표시
+[ ] 시스템 관리 DB 연결 및 백업 상태 표시
+[ ] 시스템 시각 갱신
+[ ] 로그아웃 및 재로그인
+[ ] 프로그램 정상 종료
+
+
+git commit -m "test(admin-gui): add integrated navigation and system status tests"

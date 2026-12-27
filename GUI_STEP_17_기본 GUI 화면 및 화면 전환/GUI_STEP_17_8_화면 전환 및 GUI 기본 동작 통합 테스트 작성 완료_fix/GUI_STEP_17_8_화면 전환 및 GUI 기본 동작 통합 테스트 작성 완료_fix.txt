@@ -1,0 +1,163 @@
+// STEP 17 테스트
+python -m scripts.run_admin_gui_tests --require-gui 실패함.
+
+
+FAIL: test_required_input_invalid_keeps_dialog_open_then_accepts (test_admin_dialogs.RealDialogTests.test_required_input_invalid_keeps_dialog_open_then_accepts)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_dialogs.py", line 351, in test_required_input_invalid_keeps_dialog_open_then_accepts
+    self.assertEqual(self.drive(dialog, action), "0001")
+                     ~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_dialogs.py", line 285, in drive
+    raise errors[0]
+AssertionError: Modal action timed out
+
+======================================================================
+FAIL: test_return_on_default_cancel_does_not_approve (test_admin_dialogs.RealDialogTests.test_return_on_default_cancel_does_not_approve)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_dialogs.py", line 328, in test_return_on_default_cancel_does_not_approve
+    self.assertIs(self.drive(dialog, enter_cancel), False)
+                  ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_dialogs.py", line 285, in drive
+    raise errors[0]
+AssertionError: Modal action timed out
+
+----------------------------------------------------------------------
+Ran 214 tests in 47.786s
+
+FAILED (failures=2)
+
+
+
+
+이번 오류는 STEP 17.5에서 구현한 공통 팝업의 Enter 키 입력 테스트에서 발생한 문제입니다.
+
+STEP 17.5의 dialogs.py, test_admin_dialogs.py와 STEP 17.8의 통합 테스트 실행 코드를 확인했습니다.
+
+1. 테스트 결과
+실패한 테스트	검증 내용
+test_required_input_invalid_keeps_dialog_open_then_accepts	잘못된 입력을 거부한 후 정상 입력을 Enter로 확정
+test_return_on_default_cancel_does_not_approve	삭제 확인 팝업에서 취소 버튼에 포커스가 있을 때 Enter를 눌러도 삭제 미승인
+
+2. 오류 발생 원인
+두 테스트 모두 다음과 같은 방식으로 키보드 입력을 시뮬레이션합니다.
+
+dialog.cancel_button.focus_force()
+dialog.cancel_button.event_generate("<Return>")
+
+문제는 Windows의 Tkinter 환경에서 키보드 포커스 변경이 완전히 반영되기 전에 Enter 이벤트를 발생시켰을 가능성이 있다는 것입니다.
+
+Tkinter의 키보드 이벤트 처리는 위젯의 포커스 상태에 영향을 받습니다. 
+
+모달 팝업 실행
+→ focus_force()
+→ 포커스 반영 전 Enter 이벤트 발생 가능
+→ 팝업이 닫히지 않음
+→ Modal action timed out (4초 후 테스트 감시 타이머 작동)
+
+
+
+3. 테스트 코드 수정
+
+수정 대상: tests/test_admin_dialogs.py
+수정 ① test_return_on_default_cancel_does_not_approve
+해당 함수 전체를 다음 코드로 교체합니다.
+
+    def test_return_on_default_cancel_does_not_approve(self):
+        from app.gui.components.dialogs import MessageDialog
+
+        dialog = MessageDialog(
+            self.root,
+            self.theme,
+            DialogKind.DELETE,
+            "삭제할까요?"
+        )
+
+        def enter_cancel():
+            dialog.cancel_button.focus_force()
+
+            self.root.update_idletasks()
+            self.root.update()
+
+            self.assertIs(
+                dialog.cancel_button.focus_get(),
+                dialog.cancel_button
+            )
+
+            dialog.cancel_button.event_generate(
+                "<KeyPress-Return>",
+                when="tail"
+            )
+
+        self.assertIs(self.drive(dialog, enter_cancel), False)
+
+
+수정 ② test_required_input_invalid_keeps_dialog_open_then_accepts
+해당 함수 전체를 다음 코드로 교체합니다.
+
+    def test_required_input_invalid_keeps_dialog_open_then_accepts(self):
+        from app.gui.components.dialogs import TextInputDialog
+
+        dialog = TextInputDialog(
+            self.root,
+            self.theme,
+            "입력",
+            rules=InputRules(max_length=4)
+        )
+
+        def action():
+            dialog.submit()
+
+            self.assertTrue(dialog.winfo_exists())
+            self.assertTrue(dialog.input.instate(["invalid"]))
+            self.assertIn("입력", dialog.error.cget("text"))
+
+            dialog.value.set("12345")
+            dialog.submit()
+
+            self.assertTrue(dialog.winfo_exists())
+
+            dialog.value.set(" 0001 ")
+            dialog.input.focus_force()
+
+            self.root.update_idletasks()
+            self.root.update()
+
+            self.assertIs(
+                dialog.input.focus_get(),
+                dialog.input
+            )
+
+            dialog.input.event_generate(
+                "<KeyPress-Return>",
+                when="tail"
+            )
+
+        self.assertEqual(self.drive(dialog, action), "0001")
+
+
+
+주요 변경 사항
+변경 코드			목적
+update_idletasks()		대기 중인 레이아웃 처리
+update()	GUI 이벤트 처리
+focus_get()	실제 포커스 적용 여부 검증
+"when=""tail"""	Enter 이벤트를 이벤트 큐 뒤에 등록
+기존 테스트의 합격 조건은 변경하지 않았습니다.
+
+// STEP 17.5만
+python -m unittest discover -s tests -p "test_admin_dialogs.py" -v
+// STEP 17
+python -m scripts.run_admin_gui_tests --require-gui
+
+python admin_gui.py --preview-dialogs
+
+확인
+- [ ] 삭제 확인 팝업의 기본 포커스가 취소 버튼에 위치
+- [ ] 기본 포커스 상태에서 Enter를 누르면 취소
+- [ ] 빈 문자열 입력 시 오류 표시
+- [ ] 정상 문자열 입력 후 Enter를 누르면 입력 확정
+- [ ] 팝업 종료 후 부모 창 정상 작동
+
+git commit -m "test: stabilize modal dialog keyboard events on Windows"

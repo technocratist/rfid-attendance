@@ -321,10 +321,30 @@ class RealDialogTests(unittest.TestCase):
 
     def test_return_on_default_cancel_does_not_approve(self):
         from app.gui.components.dialogs import MessageDialog
-        dialog = MessageDialog(self.root, self.theme, DialogKind.DELETE, "삭제할까요?")
+
+        dialog = MessageDialog(
+            self.root,
+            self.theme,
+            DialogKind.DELETE,
+            "삭제할까요?"
+        )
+
         def enter_cancel():
             dialog.cancel_button.focus_force()
-            dialog.cancel_button.event_generate("<Return>")
+
+            self.root.update_idletasks()
+            self.root.update()
+
+            self.assertIs(
+                dialog.cancel_button.focus_get(),
+                dialog.cancel_button
+            )
+
+            dialog.cancel_button.event_generate(
+                "<KeyPress-Return>",
+                when="tail"
+            )
+
         self.assertIs(self.drive(dialog, enter_cancel), False)
 
     def test_notice_acknowledgement_has_no_cancel_or_approval(self):
@@ -336,18 +356,42 @@ class RealDialogTests(unittest.TestCase):
 
     def test_required_input_invalid_keeps_dialog_open_then_accepts(self):
         from app.gui.components.dialogs import TextInputDialog
-        dialog = TextInputDialog(self.root, self.theme, "입력", rules=InputRules(max_length=4))
+
+        dialog = TextInputDialog(
+            self.root,
+            self.theme,
+            "입력",
+            rules=InputRules(max_length=4)
+        )
+
         def action():
             dialog.submit()
+
             self.assertTrue(dialog.winfo_exists())
             self.assertTrue(dialog.input.instate(["invalid"]))
             self.assertIn("입력", dialog.error.cget("text"))
+
             dialog.value.set("12345")
             dialog.submit()
+
             self.assertTrue(dialog.winfo_exists())
+
             dialog.value.set(" 0001 ")
             dialog.input.focus_force()
-            dialog.input.event_generate("<Return>")
+
+            self.root.update_idletasks()
+            self.root.update()
+
+            self.assertIs(
+                dialog.input.focus_get(),
+                dialog.input
+            )
+
+            dialog.input.event_generate(
+                "<KeyPress-Return>",
+                when="tail"
+            )
+
         self.assertEqual(self.drive(dialog, action), "0001")
 
     def test_input_cancel_and_empty_optional_have_distinct_results(self):
