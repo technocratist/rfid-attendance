@@ -1,0 +1,30 @@
+test_authenticated_initial_entry_and_refresh (test_admin_system_status.RealStatusGuiTests.test_authenticated_initial_entry_and_refresh) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_system_preview_refresh_and_timer_cleanup (test_admin_system_status.RealStatusGuiTests.test_system_preview_refresh_and_timer_cleanup) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_actual_completed_snapshots_latest_and_readonly (test_admin_system_status.StatusDatabaseTests.test_actual_completed_snapshots_latest_and_readonly) ... ok
+test_backup_io_error_preserves_db_status_no_secret (test_admin_system_status.StatusDatabaseTests.test_backup_io_error_preserves_db_status_no_secret) ... ok
+test_bad_manifest_warning_keeps_valid_snapshot (test_admin_system_status.StatusDatabaseTests.test_bad_manifest_warning_keeps_valid_snapshot) ... ok
+test_config_external_backup_path_resolved (test_admin_system_status.StatusDatabaseTests.test_config_external_backup_path_resolved) ... ok
+test_corruption_not_marked_connected (test_admin_system_status.StatusDatabaseTests.test_corruption_not_marked_connected) ... ok
+test_db_error_is_sanitized_and_backup_independent (test_admin_system_status.StatusDatabaseTests.test_db_error_is_sanitized_and_backup_independent) ... ok
+test_default_backup_path_matches_existing_service (test_admin_system_status.StatusDatabaseTests.test_default_backup_path_matches_existing_service) ... ok
+test_different_db_backup_never_used (test_admin_system_status.StatusDatabaseTests.test_different_db_backup_never_used) ... ok
+test_invalid_backup_directory_reports_error (test_admin_system_status.StatusDatabaseTests.test_invalid_backup_directory_reports_error) ... ok
+test_missing_db_never_created (test_admin_system_status.StatusDatabaseTests.test_missing_db_never_created) ... ok
+test_partial_staging_ignored (test_admin_system_status.StatusDatabaseTests.test_partial_staging_ignored) ... ok
+test_readonly_real_probe_no_backup_creation_or_schema_change (test_admin_system_status.StatusDatabaseTests.test_readonly_real_probe_no_backup_creation_or_schema_change) ... ok
+test_version_mismatch_not_normal (test_admin_system_status.StatusDatabaseTests.test_version_mismatch_not_normal) ... ok
+test_warning_only_is_not_success (test_admin_system_status.StatusDatabaseTests.test_warning_only_is_not_success) ... ok
+test_contextless_refresh_no_access (test_admin_system_status.StatusGuiContractTests.test_contextless_refresh_no_access) ... ok
+test_footer_refresh_does_not_overwrite_navigation_error (test_admin_system_status.StatusGuiContractTests.test_footer_refresh_does_not_overwrite_navigation_error) ... ok
+test_refresh_renders_error_snapshot_without_stale_values (test_admin_system_status.StatusGuiContractTests.test_refresh_renders_error_snapshot_without_stale_values) ... ok
+test_tick_updates_clock_only_and_schedules_one_callback (test_admin_system_status.StatusGuiContractTests.test_tick_updates_clock_only_and_schedules_one_callback) ... ok
+test_kst_day_transition (test_admin_system_status.StatusPresentationTests.test_kst_day_transition) ... ok
+test_preview_conflicts_rejected_before_io (test_admin_system_status.StatusPresentationTests.test_preview_conflicts_rejected_before_io) ... ok
+test_preview_entry_does_not_construct_context (test_admin_system_status.StatusPresentationTests.test_preview_entry_does_not_construct_context) ... ok
+test_preview_sample_no_io (test_admin_system_status.StatusPresentationTests.test_preview_sample_no_io) ... ok
+test_unknown_schema_and_backup_differ_from_zero (test_admin_system_status.StatusPresentationTests.test_unknown_schema_and_backup_differ_from_zero) ... ok
+
+----------------------------------------------------------------------
+Ran 25 tests in 0.344s
+
+OK (skipped=2)

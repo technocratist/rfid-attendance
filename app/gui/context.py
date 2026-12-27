@@ -14,6 +14,7 @@ class AdminSettings:
     db_path: Path
     branch_code: str | None = None
     config_path: Path | None = None
+    backup_dir: Path | None = None
 
     @classmethod
     def from_options(cls, *, db=None, branch_code=None, config=None):
@@ -25,7 +26,7 @@ class AdminSettings:
             # rules. This only reads settings; it does not take attendance locks.
             from app.infrastructure.cli_deployment import load_config
             source = load_config(config)
-            return cls(source.db, source.branch, source.path)
+            return cls(source.db, source.branch, source.path, source.backups)
         return cls(Path(db if db is not None else DEFAULT_DB_PATH).expanduser().resolve(),
                    branch_code)
 

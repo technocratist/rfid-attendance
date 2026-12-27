@@ -31,6 +31,14 @@ class AdminApplication(tk.Frame):
             from app.services.dashboard_service import DashboardService
             service = DashboardService(context.settings.db_path, context.auth)
             self._factories["home"] = partial(self._factories["home"], summary_loader=service.load)
+        self._system_status_service = None
+        if context is not None:
+            from app.services.system_status_service import SystemStatusService
+            self._system_status_service = SystemStatusService(
+                context.settings.db_path, getattr(context.settings, "backup_dir", None))
+            if "system" not in overrides:
+                self._factories["system"] = partial(self._factories["system"],
+                                                     status_loader=self.refresh_system_status)
         self.pack(fill="both", expand=True)
         self.layout = MainLayout(
             self, self.theme, self.navigation.pages, self.show_page,
@@ -55,6 +63,10 @@ class AdminApplication(tk.Frame):
         self._navigation_error_detail = None
         self._initializing = True
         try:
+            if self._system_status_service is not None:
+                self.status_bar.start_clock()
+                if initial != "system" or "system" in overrides:
+                    self.refresh_system_status()
             self.show_page(initial)
             configure_main_window(root, self.layout, title="RFID 출퇴근 관리 | 관리자")
         except BaseException:
@@ -100,13 +112,27 @@ class AdminApplication(tk.Frame):
                 raise
             detail = self.status_bar.detail_label
             if self._navigation_error_detail is None:
-                self._navigation_error_detail = detail.cget("text")
-            detail.configure(text=str(exc))
+                self._navigation_error_detail = (detail.cget("text"), detail.cget("fg"))
+            from app.gui.styles import DANGER
+            detail.configure(text=str(exc), fg=DANGER)
             return False
         if changed and self._navigation_error_detail is not None:
-            self.status_bar.detail_label.configure(text=self._navigation_error_detail)
+            detail, color = self._navigation_error_detail
+            self.status_bar.detail_label.configure(text=detail, fg=color)
             self._navigation_error_detail = None
         return changed
+
+    def refresh_system_status(self):
+        # Operational metadata only; no attendance or auth data. The shell
+        # and page transitions are gated by the existing authorization.
+        from app.gui.system_status_view import footer_display
+        snapshot = self._system_status_service.load()
+        detail, color = footer_display(snapshot)
+        if self._navigation_error_detail is None:
+            self.status_bar.detail_label.configure(text=detail, fg=color)
+        else:
+            self._navigation_error_detail = (detail, color)
+        return snapshot
 
     def destroy(self):
         navigator = getattr(self, "navigator", None)
