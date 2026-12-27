@@ -2,10 +2,9 @@
 from dataclasses import dataclass
 from typing import Callable
 import tkinter as tk
-from tkinter import ttk
 
 from app.gui.styles import WHITE, INK, MUTED, BORDER
-from app.gui.components.widgets import label
+from app.gui.components.widgets import label, button
 
 
 @dataclass(frozen=True)
@@ -41,10 +40,10 @@ class HeaderBar(tk.Frame):
         for action in actions:
             if action.key in self.buttons:
                 raise ValueError("Duplicate header action")
-            button = ttk.Button(self.action_frame, text=action.text, command=action.command,
-                                style="Admin.Primary.TButton" if action.primary else "Admin.Secondary.TButton")
-            button.pack(side="left", padx=(0, 8))
-            self.buttons[action.key] = button
+            control = button(self.action_frame, action.text, action.command,
+                             variant="primary" if action.primary else "secondary")
+            control.pack(side="left", padx=(0, 8))
+            self.buttons[action.key] = control
         tk.Frame(self, bg=BORDER, height=1, bd=0).grid(row=1, column=0, columnspan=3, sticky="ew")
 
     def _wrap_headings(self, event):

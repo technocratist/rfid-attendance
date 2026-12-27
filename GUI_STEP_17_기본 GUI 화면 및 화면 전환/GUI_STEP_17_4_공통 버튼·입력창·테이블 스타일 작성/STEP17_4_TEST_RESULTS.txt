@@ -1,0 +1,32 @@
+Python 3.12.16
+Tk 9.0 SQLite 3.55.0
+test_bad_rows_fail_before_widget_is_touched (test_admin_styles.DataTableContractTests.test_bad_rows_fail_before_widget_is_touched) ... ok
+test_column_contract (test_admin_styles.DataTableContractTests.test_column_contract) ... ok
+test_demo_filters_are_combined (test_admin_styles.DataTableContractTests.test_demo_filters_are_combined) ... ok
+test_empty_duplicate_and_invalid_columns (test_admin_styles.DataTableContractTests.test_empty_duplicate_and_invalid_columns) ... ok
+test_empty_table_no_delete_on_empty_tree (test_admin_styles.DataTableContractTests.test_empty_table_no_delete_on_empty_tree) ... ok
+test_invalid_state_helper_does_not_change_other_states (test_admin_styles.DataTableContractTests.test_invalid_state_helper_does_not_change_other_states) ... ok
+test_row_conversion_preserves_leading_zero_and_korean (test_admin_styles.DataTableContractTests.test_row_conversion_preserves_leading_zero_and_korean) ... ok
+test_table_replacement_preserves_selection_and_alternates_tags (test_admin_styles.DataTableContractTests.test_table_replacement_preserves_selection_and_alternates_tags) ... ok
+test_buttons_and_disabled_callback (test_admin_styles.RealStyleTests.test_buttons_and_disabled_callback) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_checkbox_variable_binding (test_admin_styles.RealStyleTests.test_checkbox_variable_binding) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_inputs_and_password (test_admin_styles.RealStyleTests.test_inputs_and_password) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_preview_filters_reset_and_removes_only_samples (test_admin_styles.RealStyleTests.test_preview_filters_reset_and_removes_only_samples) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_table_scrollbars_row_tags_and_selection (test_admin_styles.RealStyleTests.test_table_scrollbars_row_tags_and_selection) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_checkbutton_panel_and_page_surfaces (test_admin_styles.StyleContractTests.test_checkbutton_panel_and_page_surfaces) ... ok
+test_danger_distinct_from_primary_and_secondary (test_admin_styles.StyleContractTests.test_danger_distinct_from_primary_and_secondary) ... ok
+test_disabled_precedes_mouse_states_in_each_button (test_admin_styles.StyleContractTests.test_disabled_precedes_mouse_states_in_each_button) ... ok
+test_font_names_are_unique_and_legacy_names_remain (test_admin_styles.StyleContractTests.test_font_names_are_unique_and_legacy_names_remain) ... ok
+test_invalid_and_focus_and_disabled_field_precedence (test_admin_styles.StyleContractTests.test_invalid_and_focus_and_disabled_field_precedence) ... ok
+test_namespaced_styles_only (test_admin_styles.StyleContractTests.test_namespaced_styles_only) ... ok
+test_original_button_style_metrics_are_retained (test_admin_styles.StyleContractTests.test_original_button_style_metrics_are_retained) ... ok
+test_spacing_tokens_are_ordered (test_admin_styles.StyleContractTests.test_spacing_tokens_are_ordered) ... ok
+test_table_selected_state_overrides_base_colors (test_admin_styles.StyleContractTests.test_table_selected_state_overrides_base_colors) ... ok
+test_table_uses_font_based_row_height (test_admin_styles.StyleContractTests.test_table_uses_font_based_row_height) ... ok
+test_preview_styles_no_auth_context (test_admin_styles.StyleEntryTests.test_preview_styles_no_auth_context) ... ok
+test_preview_styles_rejects_db_options_and_other_modes_without_io (test_admin_styles.StyleEntryTests.test_preview_styles_rejects_db_options_and_other_modes_without_io) ... ok
+
+----------------------------------------------------------------------
+Ran 25 tests in 0.115s
+
+OK (skipped=5)

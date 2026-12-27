@@ -10,12 +10,14 @@ from app.infrastructure.cli_deployment import DeploymentError
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 17.3")
+    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 17.4")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true",
                       help="구조 확인용 독립 화면 (DB 및 로그인 사용 안 함)")
     mode.add_argument("--preview-layout", action="store_true",
                       help="메인 레이아웃 미리보기 (실제 DB 및 로그인 사용 안 함)")
+    mode.add_argument("--preview-styles", action="store_true",
+                      help="공통 입력/버튼/테이블 스타일 미리보기 (DB 및 로그인 사용 안 함)")
     mode.add_argument("--list-pages", action="store_true",
                       help="화면 경로 목록 출력 (Tk/DB 사용 안 함)")
     group = parser.add_mutually_exclusive_group()
@@ -30,10 +32,10 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    if (args.preview or args.preview_layout or args.list_pages) and any(
+    if (args.preview or args.preview_layout or args.preview_styles or args.list_pages) and any(
         value is not None for value in (args.db, args.config, args.branch_code, args.page)
     ):
-        parser.error("--preview/--preview-layout/--list-pages cannot be combined with DB or page options")
+        parser.error("--preview/--preview-layout/--preview-styles/--list-pages cannot be combined with DB or page options")
     if args.config is not None and args.branch_code is not None:
         parser.error("--config already defines the branch; omit --branch-code")
     if args.list_pages:
@@ -63,6 +65,9 @@ def main(argv=None):
         elif args.preview_layout:
             from app.gui.layout_preview import LayoutPreview
             LayoutPreview(root)
+        elif args.preview_styles:
+            from app.gui.style_preview import StylePreview
+            StylePreview(root)
         else:
             settings = AdminSettings.from_options(db=args.db, branch_code=args.branch_code,
                                                   config=args.config)

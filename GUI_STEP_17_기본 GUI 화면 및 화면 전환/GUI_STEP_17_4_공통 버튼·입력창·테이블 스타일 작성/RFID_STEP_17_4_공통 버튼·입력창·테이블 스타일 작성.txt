@@ -1,0 +1,140 @@
+STEP 17.4. 공통 버튼·입력창·테이블 스타일 작성
+STEP 17.3의 관리자 GUI 구조를 기반으로 향후 STEP 18~26에서 공통으로 사용할 GUI 디자인 시스템 및 재사용 가능한 컴포넌트를 구현했습니다.
+
+2. 주요 개발 내용
+구분	개발 내용	상태
+Button	기본·보조·위험 버튼 스타일	완료
+Entry	일반·비밀번호·읽기 전용 입력창	완료
+Combobox	드롭다운 선택창	완료
+Checkbutton	공통 체크박스	완료
+Treeview	엑셀형 테이블 스타일	완료
+Scrollbar	수직·수평 스크롤바	완료
+Font	공통 글꼴 및 크기 정의	완료
+Color	공통 색상 정의	완료
+Spacing	컴포넌트 간 여백 규격 정의	완료
+Preview	DB 미접속 컴포넌트 테스트 화면	완료
+
+3. 공통 디자인 시스템
+3.1. 색상
+기존 관리자 GUI의 밝은 배경과 파란색 계열 디자인을 유지했습니다.
+기본 버튼
+#235CC8
+위험 버튼
+#B4232B
+사이드바
+#17263C
+메인 배경
+#F3F6FA
+기본 텍스트
+#18283D
+보조 텍스트
+#52647A
+테이블 헤더
+#E8EEF6
+테이블 교차행
+#F5F8FC
+비활성 상태
+#E8EDF3
+
+3.2. 버튼 스타일
+저장
+취소
+삭제
+비활성
+
+스타일	활용 목적
+Primary	저장, 등록, 검색, 확정
+Secondary	취소, 초기화, 뒤로 가기
+Danger	삭제, 무효 처리, 등록 해제
+Disabled	실행 조건이 충족되지 않은 기능
+
+마우스 Hover, 클릭, 키보드 포커스 및 비활성 상태에 따른 스타일도 적용했습니다.
+
+4. 공통 컴포넌트 미리보기
+// 미리보기
+python admin_gui.py --preview-styles
+
+미리보기에서는 다음 기능을 직접 확인할 수 있습니다.
+- 직원명 및 직원 코드 검색
+- Combobox 근무지 선택
+- 재직 여부 체크박스 필터링
+- 테이블 행 선택 및 강조
+- 선택 샘플 제거 및 초기화
+- 수직·수평 스크롤
+- 검색어 20자 초과 시 입력창 오류 표시
+24개의 가상 직원 데이터를 사용하며 실제 출퇴근 DB에는 접근하지 않습니다.
+
+
+5. 공통 Treeview 컴포넌트
+
+향후 전체 직원 명부, 출퇴근 기록, 급여 정산 명부에서 공통으로 사용할 DataTable 클래스를 작성했습니다.
+
+기능	구현 내용
+헤더	공통 배경색 및 Bold 폰트
+교차행	홀수·짝수 행 배경색 구분
+선택 강조	선택된 행 파란색 표시
+열 크기	열별 너비 및 최소 너비 설정
+정렬 위치	좌측·중앙·우측 정렬
+스크롤	수직·수평 스크롤 지원
+행 높이	실제 글꼴 높이에 따라 계산
+행 선택 유지	데이터 갱신 시 기존 행 ID의 선택 유지
+데이터 검증	중복 행 ID 및 열 개수 검증
+실제 업무 데이터의 열별 정렬, 검색 SQL 및 수정 기능은 이후 개발 단계에서 연결합니다.
+
+
+6. 프로젝트 구조
+app/gui/
+├── styles.py                  # 색상·폰트·여백 정의
+├── theme.py                   # 공통 테마 관리
+├── style_catalog.py           # 신규: ttk 스타일 등록
+├── style_preview.py           # 신규: 컴포넌트 미리보기
+├── bootstrap.py
+│
+├── components/
+│   ├── widgets.py             # 공통 버튼·입력창 등
+│   ├── table.py               # 신규: DataTable
+│   ├── header.py
+│   ├── sidebar.py
+│   └── status_bar.py
+│
+├── pages/
+└── auth_views.py
+
+tests/
+└── test_admin_styles.py       # 신규 테스트
+
+향후 공통 컴포넌트 사용 방식
+from app.gui.components import (
+    button,
+    entry,
+    combobox,
+    checkbutton,
+)
+
+save_button = button(
+    parent,
+    "저장",
+    on_save,
+    variant="primary",
+)
+
+name_entry = entry(parent, theme)
+
+branch_combo = combobox(
+    parent,
+    theme,
+    values=("본점", "2호점"),
+)
+
+앞으로 업무 화면마다 버튼 색상이나 글꼴을 개별적으로 설정하지 않고 공통 컴포넌트를 호출하면 됩니다.
+
+
+7. 테스트 실행
+// 신규 테스트
+python -m unittest discover -s tests -p "test_admin_styles.py" -v
+// 관리자 GUI
+python -m unittest discover -s tests -p "test_admin_*.py" -v
+// 전체 테스트
+python -m unittest discover -s tests -v
+
+git commit -m "feat(admin-gui): define shared widget styles and reusable data table"

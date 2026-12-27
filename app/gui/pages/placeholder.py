@@ -1,4 +1,4 @@
-from tkinter import ttk
+from app.gui.components import button
 
 from app.gui.pages.base import BasePage
 from app.gui.theme import WHITE, MUTED, label, panel
@@ -22,6 +22,5 @@ class PlaceholderPage(BasePage):
             anchor="w", padx=24, pady=(0, 8))
         for item in spec.planned:
             label(card, theme, "•  " + item, bg=WHITE).pack(anchor="w", padx=24, pady=(0, 7))
-        self.home_button = ttk.Button(card, text="홈으로 이동", style="Admin.Primary.TButton",
-                                      command=lambda: navigate("home"), takefocus=True)
+        self.home_button = button(card, "홈으로 이동", lambda: navigate("home"))
         self.home_button.pack(anchor="w", padx=24, pady=(20, 24))

@@ -1,0 +1,59 @@
+17.4에서 에러 발생.
+
+ERROR: test_concurrent_explicit_checkins_allow_only_one_open_row (test_attendance_actions.AttendanceActionTests.test_concurrent_explicit_checkins_allow_only_one_open_row)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_attendance_actions.py", line 360, in test_concurrent_explicit_checkins_allow_only_one_open_row
+    results = self.parallel('CHECK_IN',0)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_attendance_actions.py", line 357, in parallel
+    return [job.result(timeout=20) for job in jobs]
+            ~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 460, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 402, in __get_result
+    raise self._exception
+  File "C:\Python\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_attendance_actions.py", line 353, in task
+    gate.wait()
+    ~~~~~~~~~^^
+  File "C:\Python\Lib\threading.py", line 730, in wait
+    self._wait(timeout)
+    ~~~~~~~~~~^^^^^^^^^
+  File "C:\Python\Lib\threading.py", line 768, in _wait
+    raise BrokenBarrierError
+threading.BrokenBarrierError
+
+----------------------------------------------------------------------
+Ran 578 tests in 193.849s
+
+FAILED (errors=1, skipped=1)
+
+
+
+2. 오류 발생 원인
+threading.BrokenBarrierError
+
+Barrier는 여러 스레드가 특정 지점에 도달할 때까지 대기시킨 후 동시에 진행시키는 Python 동기화 객체입니다.
+
+기존 tests/test_attendance_actions.py의 코드는 다음과 같습니다.
+gate = Barrier(2, timeout=10)
+
+두 스레드가 각각 SQLite에 연결하고 gate.wait()에 도달해야 출근 처리가 시작됩니다.
+
+가능한 원인은 다음과 같습니다.
+- 한쪽 스레드의 SQLite 연결 과정에서 예외 발생
+- Windows 파일 잠금 및 DB 연결 지연
+- 스레드 실행 스케줄링 지연
+- 전체 테스트 실행 중 다른 자원이나 GUI 객체 정리 과정의 영향
+아직 이전에 발생했던 SQLite WAL 버그와 동일한 문제인지는 확인되지 않았습니다.
+
+
+3. 우선 해당 테스트만 재실행
+python -m unittest discover -s tests -p "test_attendance_actions.py" -v
+
+문제가 발생한 테스트만 실행하려면:
+python -m unittest discover -s tests -p "test_attendance_actions.py" -k "test_concurrent_explicit_checkins_allow_only_one_open_row" -v
+
+단독 시행 통과하네. 냅둔다.

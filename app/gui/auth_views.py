@@ -1,16 +1,15 @@
 """Password-only owner login and authenticated password-change view."""
 import tkinter as tk
-from tkinter import ttk
 
 from app.gui.theme import (BG, WHITE, NAV, NAV_MUTED, INK, MUTED, BORDER,
                            Theme, label, panel)
 
-ERROR = "#A92124"
+from app.gui.components import button, entry
+from app.gui.styles import DANGER as ERROR
 
 
 def _password_entry(parent, theme):
-    return ttk.Entry(parent, show="•", font=theme.fonts["body"],
-                     style="Admin.Password.TEntry", takefocus=True)
+    return entry(parent, theme, password=True)
 
 
 class LoginFrame(tk.Frame):
@@ -51,8 +50,7 @@ class LoginFrame(tk.Frame):
                             bg=WHITE, wraplength=320)
         self.status.grid(row=4, column=0, sticky="ew", padx=24, pady=(10, 12))
         self.status.bind("<Configure>", lambda event: self.status.configure(wraplength=max(1, event.width-2)))
-        self.button = ttk.Button(card, text="관리자 모드 입장", style="Admin.Primary.TButton",
-                                 command=self.submit)
+        self.button = button(card, "관리자 모드 입장", self.submit)
         self.button.grid(row=5, column=0, sticky="ew", padx=24, pady=(0, 25))
         if ready:
             self.entry.focus_set()
@@ -109,9 +107,9 @@ class PasswordChangeDialog(tk.Toplevel):
         self.status.grid(row=8, column=0, sticky="ew", padx=23, pady=(0, 8))
         actions = tk.Frame(body, bg=WHITE)
         actions.grid(row=9, column=0, sticky="e", padx=23, pady=(0, 22))
-        ttk.Button(actions, text="취소", style="Admin.Secondary.TButton", command=self.destroy).pack(
+        button(actions, "취소", self.destroy, variant="secondary").pack(
             side="left", padx=(0, 8))
-        self.save_button = ttk.Button(actions, text="변경", style="Admin.Primary.TButton", command=self.submit)
+        self.save_button = button(actions, "변경", self.submit)
         self.save_button.pack(side="left")
         self.bind("<Escape>", lambda event: self.destroy())
         self.protocol("WM_DELETE_WINDOW", self.destroy)
