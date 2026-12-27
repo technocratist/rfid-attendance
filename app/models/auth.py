@@ -40,6 +40,24 @@ class AdminAccountError(AuthError):
     """Safe account persistence errors; no identifiers or secrets in messages."""
 
 
+class RegistrationClosed(AdminAccountError):
+    def __init__(self):
+        super().__init__("최초 관리자 등록은 이미 종료되었습니다. 기존 관리자에게 문의하세요.")
+
+
+class RegistrationInputError(AdminAccountError):
+    """An input error with a stable field name for future GUI feedback."""
+
+    def __init__(self, field: str, message: str):
+        self.field = field
+        super().__init__(message)
+
+
+class PasswordConfirmationError(PasswordPolicyError):
+    def __init__(self):
+        super().__init__("비밀번호 확인이 일치하지 않습니다.")
+
+
 class DuplicateAdminUsername(AdminAccountError):
     def __init__(self):
         super().__init__("이미 사용 중인 관리자 아이디입니다.")
