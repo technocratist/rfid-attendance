@@ -1,0 +1,100 @@
+===== test_admin_registration.py =====
+test_name_empty_control_and_length_rejected (test_admin_registration.RegistrationPolicyTests.test_name_empty_control_and_length_rejected) ... ok
+test_name_unicode_trim_and_boundary (test_admin_registration.RegistrationPolicyTests.test_name_unicode_trim_and_boundary) ... ok
+test_password_policy_and_exact_confirmation (test_admin_registration.RegistrationPolicyTests.test_password_policy_and_exact_confirmation) ... ok
+test_username_ascii_boundaries_canonicalization (test_admin_registration.RegistrationPolicyTests.test_username_ascii_boundaries_canonicalization) ... ok
+test_username_invalid_values (test_admin_registration.RegistrationPolicyTests.test_username_invalid_values) ... ok
+test_additional_audit_error_rolls_back_and_clears_uncertain_session (test_admin_registration.RegistrationServiceTests.test_additional_audit_error_rolls_back_and_clears_uncertain_session) ... ok
+test_additional_duplicate_case_and_inactive_are_reserved (test_admin_registration.RegistrationServiceTests.test_additional_duplicate_case_and_inactive_are_reserved) ... ok
+test_additional_duplicate_rechecked_after_hash (test_admin_registration.RegistrationServiceTests.test_additional_duplicate_rechecked_after_hash) ... ok
+test_additional_registration_denies_no_session_before_hash (test_admin_registration.RegistrationServiceTests.test_additional_registration_denies_no_session_before_hash) ... ok
+test_authenticated_additional_registration_preserves_session_and_actor (test_admin_registration.RegistrationServiceTests.test_authenticated_additional_registration_preserves_session_and_actor) ... ok
+test_corrupt_throttle_fails_closed_without_hashing (test_admin_registration.RegistrationServiceTests.test_corrupt_throttle_fails_closed_without_hashing) ... ok
+test_db_schema_version_and_wal_unchanged (test_admin_registration.RegistrationServiceTests.test_db_schema_version_and_wal_unchanged) ... ok
+test_deleted_branch_blocks_signup (test_admin_registration.RegistrationServiceTests.test_deleted_branch_blocks_signup) ... ok
+test_first_registration_audit_error_rolls_back (test_admin_registration.RegistrationServiceTests.test_first_registration_audit_error_rolls_back) ... ok
+test_first_registration_does_not_sign_in_implicitly_even_admin_id (test_admin_registration.RegistrationServiceTests.test_first_registration_does_not_sign_in_implicitly_even_admin_id) ... ok
+test_first_registration_rechecks_inside_write_transaction (test_admin_registration.RegistrationServiceTests.test_first_registration_rechecks_inside_write_transaction) ... ok
+test_first_registration_uses_real_db_hash_and_system_audit (test_admin_registration.RegistrationServiceTests.test_first_registration_uses_real_db_hash_and_system_audit) ... ok
+test_hash_error_safe_no_first_registration (test_admin_registration.RegistrationServiceTests.test_hash_error_safe_no_first_registration) ... ok
+test_inactive_account_also_closes_public_signup_and_old_cli_for_real_hash (test_admin_registration.RegistrationServiceTests.test_inactive_account_also_closes_public_signup_and_old_cli_for_real_hash) ... ok
+test_inactive_unsupported_old_fixture_closes_public_signup_only (test_admin_registration.RegistrationServiceTests.test_inactive_unsupported_old_fixture_closes_public_signup_only) ... ok
+test_legacy_active_or_malformed_admin_closes_public_signup (test_admin_registration.RegistrationServiceTests.test_legacy_active_or_malformed_admin_closes_public_signup) ... ok
+test_old_console_admin_can_register_additional_account (test_admin_registration.RegistrationServiceTests.test_old_console_admin_can_register_additional_account) ... ok
+test_password_changed_during_hash_cannot_register (test_admin_registration.RegistrationServiceTests.test_password_changed_during_hash_cannot_register) ... ok
+test_public_registration_blocked_even_different_username_and_no_kdf (test_admin_registration.RegistrationServiceTests.test_public_registration_blocked_even_different_username_and_no_kdf) ... ok
+test_relogin_during_hash_rejects_prior_request (test_admin_registration.RegistrationServiceTests.test_relogin_during_hash_rejects_prior_request) ... ok
+test_required_fields_and_password_errors_make_no_changes_or_kdf (test_admin_registration.RegistrationServiceTests.test_required_fields_and_password_errors_make_no_changes_or_kdf) ... ok
+test_revoked_admin_during_hash_cannot_register (test_admin_registration.RegistrationServiceTests.test_revoked_admin_during_hash_cannot_register) ... ok
+test_schema_mismatch_blocks_signup_and_hint (test_admin_registration.RegistrationServiceTests.test_schema_mismatch_blocks_signup_and_hint) ... ok
+test_valid_old_throttle_is_cleared_on_success_only (test_admin_registration.RegistrationServiceTests.test_valid_old_throttle_is_cleared_on_success_only) ... ok
+
+----------------------------------------------------------------------
+Ran 29 tests in 11.699s
+
+OK
+===== test_admin_repository.py =====
+test_activate_deactivate_and_noop (test_admin_repository.AdminRepositoryTests.test_activate_deactivate_and_noop) ... ok
+test_actual_read_only_connection_can_read_but_not_write (test_admin_repository.AdminRepositoryTests.test_actual_read_only_connection_can_read_but_not_write) ... ok
+test_audit_failure_rolls_back_account_insert (test_admin_repository.AdminRepositoryTests.test_audit_failure_rolls_back_account_insert) ... ok
+test_caller_rollback_undoes_new_create_and_mutations (test_admin_repository.AdminRepositoryTests.test_caller_rollback_undoes_new_create_and_mutations) ... ok
+test_case_insensitive_duplicate_rejected_without_overwrite (test_admin_repository.AdminRepositoryTests.test_case_insensitive_duplicate_rejected_without_overwrite) ... ok
+test_compatible_with_existing_audit_transaction_and_redaction (test_admin_repository.AdminRepositoryTests.test_compatible_with_existing_audit_transaction_and_redaction) ... ok
+test_create_and_public_projection (test_admin_repository.AdminRepositoryTests.test_create_and_public_projection) ... ok
+test_display_name_update_preserves_identity_and_hash (test_admin_repository.AdminRepositoryTests.test_display_name_update_preserves_identity_and_hash) ... ok
+test_distinct_admins_and_ordered_list (test_admin_repository.AdminRepositoryTests.test_distinct_admins_and_ordered_list) ... ok
+test_duplicate_primary_id_rejected_no_raw_value (test_admin_repository.AdminRepositoryTests.test_duplicate_primary_id_rejected_no_raw_value) ... ok
+test_empty_lookup_and_counts (test_admin_repository.AdminRepositoryTests.test_empty_lookup_and_counts) ... ok
+test_inactive_noop_and_plaintext_hash_updates_blocked (test_admin_repository.AdminRepositoryTests.test_inactive_noop_and_plaintext_hash_updates_blocked) ... ok
+test_inactive_username_reserved_and_lookup_includes_status (test_admin_repository.AdminRepositoryTests.test_inactive_username_reserved_and_lookup_includes_status) ... ok
+test_last_active_protected_even_when_inactive_accounts_exist (test_admin_repository.AdminRepositoryTests.test_last_active_protected_even_when_inactive_accounts_exist) ... ok
+test_legacy_api_remains_fixed_admin_and_throttle (test_admin_repository.AdminRepositoryTests.test_legacy_api_remains_fixed_admin_and_throttle) ... ok
+test_legacy_invalid_hash_cannot_be_activated (test_admin_repository.AdminRepositoryTests.test_legacy_invalid_hash_cannot_be_activated) ... ok
+test_legacy_writes_also_refuse_plaintext (test_admin_repository.AdminRepositoryTests.test_legacy_writes_also_refuse_plaintext) ... ok
+test_mutations_require_transaction (test_admin_repository.AdminRepositoryTests.test_mutations_require_transaction) ... ok
+test_no_plaintext_or_malformed_hash_written (test_admin_repository.AdminRepositoryTests.test_no_plaintext_or_malformed_hash_written) ... ok
+test_nul_lookup_rejected_to_avoid_nocase_truncation (test_admin_repository.AdminRepositoryTests.test_nul_lookup_rejected_to_avoid_nocase_truncation) ... ok
+test_password_hash_compare_and_swap (test_admin_repository.AdminRepositoryTests.test_password_hash_compare_and_swap) ... ok
+test_query_parameters_not_sql_fragments (test_admin_repository.AdminRepositoryTests.test_query_parameters_not_sql_fragments) ... ok
+test_required_persistence_fields_reject_empty_nul_and_surrogate (test_admin_repository.AdminRepositoryTests.test_required_persistence_fields_reject_empty_nul_and_surrogate) ... ok
+test_schema_and_db_settings_unchanged (test_admin_repository.AdminRepositoryTests.test_schema_and_db_settings_unchanged) ... ok
+test_separate_transactions_cannot_disable_both_admins (test_admin_repository.AdminRepositoryTests.test_separate_transactions_cannot_disable_both_admins) ... ok
+test_status_requires_bool_no_string_or_integer_coercion (test_admin_repository.AdminRepositoryTests.test_status_requires_bool_no_string_or_integer_coercion) ... ok
+test_unknown_account_updates_fail_safely (test_admin_repository.AdminRepositoryTests.test_unknown_account_updates_fail_safely) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 1.370s
+
+OK
+===== test_auth_service.py =====
+test_bootstrap_cannot_overwrite (test_auth_service.AuthServiceTests.test_bootstrap_cannot_overwrite) ... ok
+test_bootstrap_preserves_inactive_legacy_record_audits (test_auth_service.AuthServiceTests.test_bootstrap_preserves_inactive_legacy_record_audits) ... ok
+test_bootstrap_rollback_when_audit_insert_fails (test_auth_service.AuthServiceTests.test_bootstrap_rollback_when_audit_insert_fails) ... ok
+test_change_policy_and_same_password (test_auth_service.AuthServiceTests.test_change_policy_and_same_password) ... ok
+test_change_preserves_id_audits_and_revokes_both_sessions (test_auth_service.AuthServiceTests.test_change_preserves_id_audits_and_revokes_both_sessions) ... ok
+test_change_requires_session_and_current_password (test_auth_service.AuthServiceTests.test_change_requires_session_and_current_password) ... ok
+test_change_rollback_when_audit_insert_fails (test_auth_service.AuthServiceTests.test_change_rollback_when_audit_insert_fails) ... ok
+test_existing_malformed_hash_not_overwritten (test_auth_service.AuthServiceTests.test_existing_malformed_hash_not_overwritten) ... ok
+test_failed_login_clears_prior_session (test_auth_service.AuthServiceTests.test_failed_login_clears_prior_session) ... ok
+test_inactive_revokes_session_and_denies_login (test_auth_service.AuthServiceTests.test_inactive_revokes_session_and_denies_login) ... ok
+test_init_cli_mismatch_then_success_without_password_output (test_auth_service.AuthServiceTests.test_init_cli_mismatch_then_success_without_password_output) ... ok
+test_init_cli_refuses_noninteractive (test_auth_service.AuthServiceTests.test_init_cli_refuses_noninteractive) ... ok
+test_lockout_persists_across_service_restarts (test_auth_service.AuthServiceTests.test_lockout_persists_across_service_restarts) ... ok
+test_login_identity_and_logout (test_auth_service.AuthServiceTests.test_login_identity_and_logout) ... ok
+test_malformed_throttle_fails_closed (test_auth_service.AuthServiceTests.test_malformed_throttle_fails_closed) ... ok
+test_missing_db_not_created (test_auth_service.AuthServiceTests.test_missing_db_not_created) ... ok
+test_multiple_branches_require_context (test_auth_service.AuthServiceTests.test_multiple_branches_require_context) ... ok
+test_no_admin_never_authenticates (test_auth_service.AuthServiceTests.test_no_admin_never_authenticates) ... ok
+test_other_active_account_blocks_bootstrap (test_auth_service.AuthServiceTests.test_other_active_account_blocks_bootstrap) ... ok
+test_parallel_at_fifth_failure_not_bypassed (test_auth_service.AuthServiceTests.test_parallel_at_fifth_failure_not_bypassed) ... ok
+test_success_resets_failures (test_auth_service.AuthServiceTests.test_success_resets_failures) ... ok
+test_hash_uses_random_salt_and_verifies (test_auth_service.PasswordTests.test_hash_uses_random_salt_and_verifies) ... ok
+test_oversized_input_rejected (test_auth_service.PasswordTests.test_oversized_input_rejected) ... ok
+test_password_limits (test_auth_service.PasswordTests.test_password_limits) ... ok
+test_reject_unknown_hash_and_unbounded_cost (test_auth_service.PasswordTests.test_reject_unknown_hash_and_unbounded_cost) ... ok
+test_unicode_nfc_and_no_strip (test_auth_service.PasswordTests.test_unicode_nfc_and_no_strip) ... ok
+
+----------------------------------------------------------------------
+Ran 26 tests in 13.436s
+
+OK

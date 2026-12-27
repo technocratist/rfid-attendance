@@ -1,0 +1,29 @@
+test_case_and_outer_spaces_are_not_ignored (test_password_hasher.PasswordHasherTests.test_case_and_outer_spaces_are_not_ignored) ... ok
+test_compare_backend_failure_fails_closed (test_password_hasher.PasswordHasherTests.test_compare_backend_failure_fails_closed) ... ok
+test_compare_digest_used_with_equal_length_binary_digests (test_password_hasher.PasswordHasherTests.test_compare_digest_used_with_equal_length_binary_digests) ... ok
+test_corrupt_storage_fails_even_with_invalid_guess (test_password_hasher.PasswordHasherTests.test_corrupt_storage_fails_even_with_invalid_guess) ... ok
+test_fixed_parameters_and_existing_storage_format (test_password_hasher.PasswordHasherTests.test_fixed_parameters_and_existing_storage_format) ... ok
+test_format_check_never_derives_or_generates_salt (test_password_hasher.PasswordHasherTests.test_format_check_never_derives_or_generates_salt) ... ok
+test_format_parser_rejects_noncanonical_or_untrusted_parameters (test_password_hasher.PasswordHasherTests.test_format_parser_rejects_noncanonical_or_untrusted_parameters) ... ok
+test_invalid_kdf_output_not_stored_or_compared (test_password_hasher.PasswordHasherTests.test_invalid_kdf_output_not_stored_or_compared) ... ok
+test_invalid_password_input_no_derivation_or_rng (test_password_hasher.PasswordHasherTests.test_invalid_password_input_no_derivation_or_rng) ... ok
+test_invalid_rng_result_refused (test_password_hasher.PasswordHasherTests.test_invalid_rng_result_refused) ... ok
+test_kdf_failure_no_raw_details_for_hash_or_verify (test_password_hasher.PasswordHasherTests.test_kdf_failure_no_raw_details_for_hash_or_verify) ... ok
+test_known_legacy_vector_exactly_compatible (test_password_hasher.PasswordHasherTests.test_known_legacy_vector_exactly_compatible) ... ok
+test_matches_independent_stdlib_derivation (test_password_hasher.PasswordHasherTests.test_matches_independent_stdlib_derivation) ... ok
+test_password_policy_boundaries_no_implicit_trim (test_password_hasher.PasswordHasherTests.test_password_policy_boundaries_no_implicit_trim) ... ok
+test_real_salt_is_fresh_per_hash (test_password_hasher.PasswordHasherTests.test_real_salt_is_fresh_per_hash) ... ok
+test_rng_failure_has_no_fallback_or_derivation (test_password_hasher.PasswordHasherTests.test_rng_failure_has_no_fallback_or_derivation) ... ok
+test_unicode_nfc_is_preserved_for_legacy_compatibility (test_password_hasher.PasswordHasherTests.test_unicode_nfc_is_preserved_for_legacy_compatibility) ... ok
+test_uses_csprng_and_fixed_kdf_parameters (test_password_hasher.PasswordHasherTests.test_uses_csprng_and_fixed_kdf_parameters) ... ok
+test_corrupted_credential_not_used_or_overwritten (test_password_hasher.PasswordPersistenceTests.test_corrupted_credential_not_used_or_overwritten) ... ok
+test_existing_db_hash_login_and_change_no_migration (test_password_hasher.PasswordPersistenceTests.test_existing_db_hash_login_and_change_no_migration) ... ok
+test_login_backend_failure_revokes_session_no_false_failure_count (test_password_hasher.PasswordPersistenceTests.test_login_backend_failure_revokes_session_no_false_failure_count) ... ok
+test_registration_rng_or_kdf_failure_never_saves_account_or_audit (test_password_hasher.PasswordPersistenceTests.test_registration_rng_or_kdf_failure_never_saves_account_or_audit) ... ok
+test_registration_stores_only_hash_and_public_metadata (test_password_hasher.PasswordPersistenceTests.test_registration_stores_only_hash_and_public_metadata) ... ok
+test_repository_plaintext_rejected_in_transaction (test_password_hasher.PasswordPersistenceTests.test_repository_plaintext_rejected_in_transaction) ... ok
+
+----------------------------------------------------------------------
+Ran 24 tests in 6.604s
+
+OK
