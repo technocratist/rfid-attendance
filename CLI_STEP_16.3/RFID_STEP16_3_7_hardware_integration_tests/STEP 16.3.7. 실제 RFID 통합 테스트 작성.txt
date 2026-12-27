@@ -1,0 +1,58 @@
+2. 프로젝트 구조 변경 사항
+
+RFID_Attendance_Agent/
+├── scripts/
+│   └── employee_gui_hardware_test.py    # 신규
+├── tests/
+│   └── test_employee_hardware_integration.py # 신규
+├── STEP16_3_7_README.md                 # 신규
+├── STEP16_3_7_CHECKLIST.md              # 신규
+└── STEP16_3_7_TEST_RESULTS.txt          # 신규
+
+파일				역할
+employee_gui_hardware_test.py	테스트 DB 생성, DB 및 로그 검증, DB 잠금 장애 재현
+test_employee_hardware_integration.py	자동 통합 테스트
+STEP16_3_7_README		실제 RFID 테스트 실행 가이드
+STEP16_3_7_CHECKLIST		실물 테스트 결과 기록표
+STEP16_3_7_TEST_RESULTS		전체 자동 테스트 실행 결과
+
+python -m unittest discover -s tests -p "test_employee_hardware_integration.py" -v
+python -m unittest discover -s tests -v
+
+4. 실제 RFID 통합 테스트 항목
+번호	테스트			기대 결과		자동 검증
+1	출근 버튼 → 태그		출근 완료		PASS
+2	출근 완료 후 재태그		버튼을 눌러주세요	PASS
+3	근무 중 출근 버튼 → 태그	중복 출근 차단	PASS
+4	퇴근 버튼 → 태그		퇴근 완료		PASS
+5	퇴근 완료 후 3초 뒤 재태그	버튼을 눌러주세요	PASS
+6	미근무 상태에서 퇴근 요청	퇴근 차단		PASS
+7	버튼 선택 후 10초 경과	선택 자동 해제	PASS
+8	미등록 카드 태그		근무 기록 생성 안 함	PASS
+9	자정 교차 근무		정상 퇴근 처리	PASS
+10	DB 연결 및 저장 장애		성공 표시 금지	PASS
+11	CLI와 GUI 동시 실행		중복 실행 차단	PASS
+
+// 테스트 DB 생성
+python -m scripts.employee_gui_hardware_test prepare --registered "0008709001" --unregistered "0009081924"
+
+// 변수 할당
+$run = "E:\dev_python_projects\A. RFID_Attendance_Agent\data\employee_gui_hardware_tests\1a83e4c71012"
+
+// 변수 값 확인
+echo $run
+
+// 설정 파일 경로 확인
+Test-Path "$run\normal\cli_config.json"
+
+// 직원용 GUI 실행
+python attendance_gui.py --config "$run\normal\cli_config.json" --no-auto-backup
+
+// 직원용 GUI 실행
+python attendance_gui.py --config "E:\dev_python_projects\A. RFID_Attendance_Agent\data\employee_gui_hardware_tests\1a83e4c71012\normal\cli_config.json" --no-auto-backup
+
+// DB 및 로그 검증
+python -m scripts.employee_gui_hardware_test verify --run-dir "$run" --scenario normal
+
+
+git commit -m "test: 직원용 GUI RFID 실기기 통합 테스트 및 검증 도구 추가 (STEP 16.3.7)"
