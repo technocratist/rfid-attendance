@@ -31,6 +31,11 @@ class Theme:
             style.theme_use("clam")
         self.style = style
 
+        # Narrow vertical track for the scrollable sidebar; no global ttk style mutation.
+        style.configure("Admin.Sidebar.Vertical.TScrollbar", background=NAV_HOVER,
+                        troughcolor=NAV, bordercolor=NAV, arrowcolor=NAV_MUTED,
+                        lightcolor=NAV, darkcolor=NAV, width=10, arrowsize=9)
+
         style.configure("Admin.Nav.TButton", background=NAV, foreground=NAV_TEXT,
                         font=self.fonts["nav"], anchor="w", padding=(14, 9),
                         borderwidth=0, relief="flat", focuscolor="#7EA9FF",

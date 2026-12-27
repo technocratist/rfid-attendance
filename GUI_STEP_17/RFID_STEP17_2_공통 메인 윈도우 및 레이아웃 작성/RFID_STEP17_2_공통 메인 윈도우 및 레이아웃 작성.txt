@@ -63,3 +63,5 @@ python -m unittest discover -s tests -p "test_admin_layout.py" -v
 python -m unittest discover -s tests -p "test_admin_gui.py" -v
 // 전체 테스트
 python -m unittest discover -s tests -v
+
+feat(admin-gui): implement responsive main window layout
