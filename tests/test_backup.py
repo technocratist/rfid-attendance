@@ -25,6 +25,63 @@ from scripts.db_backup import main as backup_main
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# Isolated integration helper for the idle-input worker test. No mocks of
+# create_snapshot: it must publish and validate a real snapshot.
+IDLE_BACKUP_CHILD = """
+from contextlib import closing
+import logging
+from pathlib import Path
+import sys
+import threading
+
+import attendance_cli
+from app.database.connection import get_connection
+from app.infrastructure.backup_worker import BackupWorker
+from app.services.backup_service import BACKUP_TIMEOUT
+
+db = Path(sys.argv[1])
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("backup-test-idle")
+finished = threading.Event()
+states = []
+reads = 0
+
+
+def on_status(state):
+    states.append(state)
+    if state != "RUNNING":
+        finished.set()
+
+
+worker = BackupWorker(db, None, 60, 5, logger, on_status=on_status)
+
+
+def reader(_):
+    global reads
+    reads += 1
+    if not finished.wait(BACKUP_TIMEOUT + 5):
+        raise TimeoutError("Backup did not finish while RFID input was idle")
+    if states[-1] not in ("OK", "RETENTION_WARNING"):
+        raise RuntimeError("Backup did not create a snapshot: " + states[-1])
+    raise EOFError
+
+
+try:
+    with closing(get_connection(db)) as conn:
+        code = attendance_cli.run(conn, "BR", "DEV", reader=reader, sound=False,
+                                  emit=lambda _: None, logger=logger,
+                                  backup_worker=worker)
+finally:
+    worker.close()
+
+alive = worker.thread is not None and worker.thread.is_alive()
+print("CLI exit:", code, "backup states:", states, "reader calls:", reads, "worker alive:", alive)
+if code != 0 or reads != 1 or alive or not states or states[-1] not in ("OK", "RETENTION_WARNING"):
+    raise SystemExit(1)
+print("IDLE_BACKUP_OK")
+"""
+
+
 class BackupTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="rfid-backup-")
@@ -356,21 +413,26 @@ class BackupTests(unittest.TestCase):
         self.assertFalse((self.root/"new.db").exists())
 
     def test_auto_worker_while_input_idle(self):
-        # A real CLI run blocks in reader; worker uses a different DB connection.
-        logger = logging.getLogger("backup-test")
-        worker = BackupWorker(self.db, None, 60, 5, logger)
-        self.addCleanup(worker.close)
-        def reader(_):
-            deadline=time.monotonic()+10
-            while time.monotonic()<deadline:
-                if b.list_snapshots(self.db)[0]:
-                    raise EOFError
-                time.sleep(.02)
-            self.fail("No backup while RFID input idle")
-        code = attendance_cli.run(self.conn, "BR", "DEV", reader=reader, sound=False,
-                                  emit=lambda _:None, logger=logger, backup_worker=worker)
-        self.assertEqual(code,0)
-        b.verify_snapshot(b.list_snapshots(self.db)[0][0].folder)
+        # Keep real SQLite/CLI/BackupWorker integration. Run in a child
+        # process so a stalled fsync or daemon worker cannot race the
+        # parent TemporaryDirectory cleanup (Windows refuses open files).
+        # Wait for the worker's terminal status, not a 10-second directory
+        # polling loop. The production cancellation budget is 120 seconds.
+        result = subprocess.run(
+            [sys.executable, "-c", IDLE_BACKUP_CHILD, str(self.db)],
+            cwd=ROOT, capture_output=True,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            timeout=b.BACKUP_TIMEOUT + 30,
+        )
+        diagnostic = (result.stdout + b"\n" + result.stderr).decode("utf-8", errors="replace")
+        self.assertEqual(result.returncode, 0, diagnostic)
+        self.assertIn(b"IDLE_BACKUP_OK", result.stdout, diagnostic)
+        snapshots, suspicious = b.list_snapshots(self.db)
+        self.assertEqual(suspicious, 0)
+        self.assertEqual(len(snapshots), 1, diagnostic)
+        b.verify_snapshot(snapshots[0].folder)
+        self.assertEqual(self.query(snapshots[0].db, "SELECT count(*) FROM attendance_events"), [(0,)])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM attendance_events").fetchone()[0], 0)
 
     def test_auto_failure_nonfatal_and_no_secrets(self):
         logger = logging.getLogger("backup-test")

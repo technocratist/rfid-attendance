@@ -1,0 +1,46 @@
+test_gui_help_headless (test_gui_navigation.NavigationTests.test_gui_help_headless) ... ERROR
+
+======================================================================
+ERROR: test_gui_help_headless (test_gui_navigation.NavigationTests.test_gui_help_headless)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/scratch/37d7f6b3e617/step17_1_work/tests/test_gui_navigation.py", line 50, in test_gui_help_headless
+    result = subprocess.run([sys.executable, "admin_gui.py", "--help"],
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/subprocess.py", line 550, in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/subprocess.py", line 1209, in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/subprocess.py", line 2153, in _communicate
+    stdout = self._translate_newlines(stdout,
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/subprocess.py", line 1086, in _translate_newlines
+    data = data.decode(encoding, errors)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb0 in position 228: invalid start byte
+
+----------------------------------------------------------------------
+Ran 1 test in 0.079s
+
+FAILED (errors=1)
+test_auto_worker_while_input_idle (test_backup.BackupTests.test_auto_worker_while_input_idle) ... FAILURE code=INPUT_ERROR phase=INPUT scan=1 commit=NO event_id=- sqlite_code=- at=fail:715 exception=AssertionError
+FAIL
+
+======================================================================
+FAIL: test_auto_worker_while_input_idle (test_backup.BackupTests.test_auto_worker_while_input_idle)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/scratch/37d7f6b3e617/step17_1_work/tests/test_backup.py", line 372, in test_auto_worker_while_input_idle
+    self.assertEqual(code,0)
+AssertionError: 1 != 0
+
+----------------------------------------------------------------------
+Ran 1 test in 11.016s
+
+FAILED (failures=1)
+Original help test with CP949 child output:
+
+Original backup test with 11-second delay while real manifest is open:
+Both original test assumptions reproduced; no production data used.

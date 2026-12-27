@@ -1,0 +1,109 @@
+2. 개발 범위
+개발 항목				상태
+PyInstaller GUI 빌드 설정		작성 완료
+attendance_gui.exe 생성 스크립트	작성 완료
+CMD 창 없는 GUI 실행 설정		작성 완료
+Python 및 가상환경 독립 실행 설정	작성 완료
+외부 DB·로그·백업 경로 유지		검증 완료
+Windows 바탕화면 바로가기 생성	작성 완료
+CLI → GUI 자동 실행 전환		작성 완료
+기존 장애 복구 로직 연동		자동 검증 완료
+실제 Windows EXE 빌드 및 부팅 테스트	실기기 검증 대기
+
+3. 프로젝트 구조
+RFID_Attendance_Agent/
+├── attendance_cli.py
+├── attendance_gui.py
+├── attendance_gui_entry.py       # 신규
+├── attendance_gui.spec           # 신규
+├── cli_config.json
+│
+├── windows/
+│   ├── build_cli.ps1
+│   ├── manage_autostart.ps1
+│   ├── manage_cli_exe.ps1
+│   ├── build_gui.ps1             # 신규
+│   └── manage_gui_exe.ps1        # 신규
+│
+├── tests/
+│   └── test_packaged_gui.py      # 신규
+│
+├── STEP16_3_8_README.md
+├── STEP16_3_8_CHECKLIST.md
+└── STEP16_3_8_TEST_RESULTS.txt
+
+4. Windows GUI EXE 빌드
+// PyInstaller 빌드 실행
+// 기존 CLI처럼 안정적인 PyInstaller One Directory 방식을 채택했습니다.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\build_gui.ps1 -InstallDependencies
+
+// 디렉터리 생성됨
+RFID_Attendance_Agent/
+├── gui_dist/
+│   ├── attendance_gui.exe
+│   └── _internal/
+│
+├── cli_dist/
+│   ├── cli.exe
+│   └── _internal/
+│
+├── cli_config.json
+├── data/
+├── logs/
+└── backups/
+
+// GUI EXE 미리보기 실행
+// 이 명령어는 DB에 연결하지 않고 GUI 화면만 실행합니다.
+Start-Process -FilePath ".\gui_dist\attendance_gui.exe" -ArgumentList '--preview'
+
+// 실제 
+.\gui_dist\attendance_gui.exe
+
+5. CLI 자동 실행에서 GUI 자동 실행으로 전환
+// 기존 자동 실행 상태 확인
+.\windows\manage_gui_exe.ps1 -Action Status
+// 기존 CLI 자동 실행 비활성화
+.\windows\manage_gui_exe.ps1 -Action DisableLegacy
+// GUI 자동 실행으로 전환
+.\windows\manage_gui_exe.ps1 -Action Switch -ConfirmReady
+// 기존 예약 작업이 아예 없는 경우
+.\windows\manage_gui_exe.ps1 -Action Register
+// GUI 자동 실행 비활성화
+.\windows\manage_gui_exe.ps1 -Action Disable
+
+STEP 4. Windows 바탕화면 바로가기 생성
+.\windows\manage_gui_exe.ps1 -Action Shortcut
+
+7. Windows 자동 실행 관리 명령어
+명령어 옵션			기능
+-Action Status			자동 실행 상태 확인
+-Action Register			GUI 자동 실행 등록
+-Action DisableLegacy		기존 CLI 자동 실행 비활성화
+-Action Switch -ConfirmReady		CLI에서 GUI 자동 실행으로 전환
+-Action Enable			GUI 자동 실행 활성화
+-Action Disable			GUI 자동 실행 비활성화
+-Action Start -ConfirmReady		GUI 즉시 시작
+-Action Shortcut			바탕화면 바로가기 생성
+-Action RemoveShortcut		바탕화면 바로가기 제거
+-Action Remove -ConfirmReady	비활성화 및 정상 종료 후 예약 작업 제거
+
+python -m unittest discover -s tests -p "test_packaged_gui.py" -v
+python -m unittest discover -s tests -v
+
+
+9. 실제 Windows 검증 체크리스트
+[ ] attendance_gui.exe 빌드 성공
+[ ] CMD 창 없이 GUI 실행
+[ ] EXE에서 실제 RFID 출퇴근 정상 처리
+[ ] 외부 DB 및 로그·백업 정상 연동
+[ ] Python 독립 실행 확인
+[ ] EXE 중복 실행 차단
+[ ] CLI와 GUI 동시 실행 차단
+[ ] 시험 Worker 비정상 종료 후 자동 재실행
+[ ] 정상 종료 시 자동 재실행하지 않음
+[ ] 바탕화면 바로가기 실행
+[ ] 기존 CLI 자동 실행에서 GUI로 전환
+[ ] Windows 재부팅 및 로그인 후 GUI 자동 실행
+
+
+git commit -m "feat: 직원용 GUI Windows EXE 패키징 및 자동 실행 전환 (STEP 16.3.8)"

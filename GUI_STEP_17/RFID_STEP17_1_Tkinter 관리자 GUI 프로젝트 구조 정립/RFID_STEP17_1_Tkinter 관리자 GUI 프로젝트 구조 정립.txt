@@ -1,0 +1,139 @@
+STEP 17.1. Tkinter 관리자 GUI 프로젝트 구조 정립
+
+기존 STEP 16.3.8 프로젝트를 기반으로 관리자 GUI 개발을 위한 실행 진입점, 화면별 모듈, 공통 컴포넌트 및 Service 연동 구조를 정립했습니다.
+
+2. 개발 범위
+개발 항목				처리 결과
+관리자 GUI 실행 엔트리 작성	완료
+관리자 GUI 전용 모듈 구조 정립	완료
+화면별 클래스 및 파일 분리	완료
+화면 등록 구조 작성	완료
+공통 컴포넌트 분리	완료
+공통 스타일 구조 분리	완료
+Service 연동 기반 구조 작성	완료
+기존 DB 설정 파일 연동	완료
+DB 미연결 구조 미리보기	완료
+단위 테스트 코드 작성	완료
+
+
+3. 프로젝트 구조
+기존 app/gui/ 디렉터리를 관리자 GUI 전용 영역으로 활용합니다. 직원용 GUI인 app/employee_gui/와는 분리되어 있습니다.
+
+RFID_Attendance_Agent/
+├── attendance_cli.py
+├── attendance_gui.py
+├── admin_gui.py                   # 관리자 GUI 실행 엔트리
+│
+├── app/
+│   ├── cli/
+│   ├── employee_gui/
+│   │
+│   ├── gui/                       # 관리자 GUI 전용
+│   │   ├── __init__.py
+│   │   ├── bootstrap.py
+│   │   ├── context.py
+│   │   ├── application.py
+│   │   ├── navigation.py
+│   │   ├── page_registry.py
+│   │   ├── preview.py
+│   │   ├── styles.py
+│   │   ├── theme.py
+│   │   │
+│   │   ├── components/
+│   │   │   ├── __init__.py
+│   │   │   └── widgets.py
+│   │   │
+│   │   ├── pages/
+│   │   │   ├── __init__.py
+│   │   │   ├── base.py
+│   │   │   ├── home.py
+│   │   │   ├── employees.py
+│   │   │   ├── cards.py
+│   │   │   ├── attendance.py
+│   │   │   ├── schedules.py
+│   │   │   ├── payroll.py
+│   │   │   ├── audit.py
+│   │   │   ├── system.py
+│   │   │   └── placeholder.py
+│   │   │
+│   │   ├── auth_controller.py
+│   │   └── auth_views.py
+│   │
+│   ├── database/
+│   ├── infrastructure/
+│   ├── models/
+│   ├── repositories/
+│   └── services/
+│
+├── tests/
+│   ├── test_admin_structure.py     # STEP 17.1 신규 테스트
+│   └── ...
+│
+├── STEP17_1_README.md
+├── STEP17_1_TEST_RESULTS.txt
+└── STEP17_1_FULL_TEST_RESULTS.txt
+
+주요 신규 파일 역할
+파일	역할
+admin_gui.py	관리자 GUI 실행 진입점
+bootstrap.py	실행 옵션 처리 및 GUI 초기화
+context.py	DB 설정 및 Service 의존성 구성
+page_registry.py	화면 경로와 화면 클래스 매핑
+preview.py	실제 DB에 연결하지 않는 구조 확인 화면
+styles.py	공통 색상 정의
+components/widgets.py	재사용 가능한 공통 GUI 컴포넌트
+pages/*.py	기능별 독립 화면 모듈
+
+
+4. 관리자 GUI의 내부 아키텍처
+관리자 GUI에서 직접 SQL을 작성하는 방식이 아닌 기존 Service 및 Repository를 재사용하는 구조입니다. 향후 STEP 19~26의 기능을 각 화면에 순차적으로 연결합니다.
+
+5. DB 및 기존 프로그램 변경사항
+항목	변경 여부
+SQLite 스키마	없음
+DB 마이그레이션	없음
+AttendanceService	없음
+기존 출퇴근 Repository	없음
+직원용 GUI	없음
+CLI	없음
+Windows 자동 실행	없음
+자동 백업 및 장애 복구	없음
+신규 외부 패키지	없음
+최신 프로젝트에 남아 있던 이전 관리자 GUI 및 단일 비밀번호 인증 프로토타입은 재사용했습니다. 인증 방식을 임의로 변경하지 않았으며, 새로운 회원가입 및 아이디·비밀번호 로그인 기능은 STEP 18에서 개발합니다.
+
+
+6. 적용 및 실행 방법
+// 가상환경 활성화
+.\.venv\Scripts\Activate.ps1
+// 화면 모듈 등록 상태 확인
+python admin_gui.py --list-pages
+
+home        홈
+employees   직원 관리
+cards       RFID 카드 관리
+attendance  출퇴근 기록
+schedules   근무 일정
+payroll     급여 정산
+audit       감사 로그
+system      시스템 관리
+
+// 관리자 GUI 구조 미리보기
+python admin_gui.py --preview
+
+
+python -m unittest discover -s tests -p "test_admin_structure.py" -v
+테스트 항목	검증 내용
+모듈 Import	불필요한 GUI 및 DB 초기화 방지
+실행 옵션 검증	잘못된 명령어 조합 차단
+화면 등록	8개 화면 클래스 및 경로 일치 확인
+DB 경로 처리	기존 DB 및 설정 파일 경로 참조
+DB 보호	존재하지 않는 DB 자동 생성 방지
+미리보기	실제 DB 및 인증 Service 미사용
+기존 인증 연동	운영 GUI의 인증 우회 방지
+공통 컴포넌트	기존 Import 경로 호환성 유지
+
+
+python -m unittest discover -s tests -v
+
+
+feat(admin-gui): establish administrator GUI project structure

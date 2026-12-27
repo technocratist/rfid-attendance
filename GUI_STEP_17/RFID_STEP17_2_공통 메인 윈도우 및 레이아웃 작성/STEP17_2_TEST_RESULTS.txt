@@ -1,0 +1,171 @@
+--- test_admin_layout.py ---
+test_default_normal_desktop (test_admin_layout.GeometryPolicyTests.test_default_normal_desktop) ... ok
+test_geometry_center_format (test_admin_layout.GeometryPolicyTests.test_geometry_center_format) ... ok
+test_laptop_height_reserves_chrome (test_admin_layout.GeometryPolicyTests.test_laptop_height_reserves_chrome) ... ok
+test_large_request_is_capped_on_small_screen (test_admin_layout.GeometryPolicyTests.test_large_request_is_capped_on_small_screen) ... ok
+test_requested_font_metrics_raise_minimum (test_admin_layout.GeometryPolicyTests.test_requested_font_metrics_raise_minimum) ... ok
+test_very_small_screen_policy_stays_valid (test_admin_layout.GeometryPolicyTests.test_very_small_screen_policy_stays_valid) ... ok
+test_preview_layout_never_constructs_context_or_authentication (test_admin_layout.LayoutEntryTests.test_preview_layout_never_constructs_context_or_authentication) ... ok
+test_preview_layout_rejects_db_options (test_admin_layout.LayoutEntryTests.test_preview_layout_rejects_db_options) ... ok
+test_safe_preview_shares_shell_but_no_business_views (test_admin_layout.RealLayoutPreviewTests.test_safe_preview_shares_shell_but_no_business_views) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_content_expands_without_recreating_regions (test_admin_layout.RealLayoutTests.test_content_expands_without_recreating_regions) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_footer_reports_auth_but_no_fake_work_db_status (test_admin_layout.RealLayoutTests.test_footer_reports_auth_but_no_fake_work_db_status) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_header_actions_call_existing_handlers (test_admin_layout.RealLayoutTests.test_header_actions_call_existing_handlers) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_page_switch_retains_shared_layout_and_buttons (test_admin_layout.RealLayoutTests.test_page_switch_retains_shared_layout_and_buttons) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_regions_have_expected_geometry (test_admin_layout.RealLayoutTests.test_regions_have_expected_geometry) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_shell_remains_mapped_at_minimum_size (test_admin_layout.RealLayoutTests.test_shell_remains_mapped_at_minimum_size) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_sidebar_scrolls_when_height_is_reduced (test_admin_layout.RealLayoutTests.test_sidebar_scrolls_when_height_is_reduced) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_hidden_button_is_brought_into_view (test_admin_layout.SidebarLogicTests.test_hidden_button_is_brought_into_view) ... ok
+test_mouse_wheel_moves_only_the_local_canvas (test_admin_layout.SidebarLogicTests.test_mouse_wheel_moves_only_the_local_canvas) ... ok
+test_sidebar_width_uses_measured_font (test_admin_layout.SidebarLogicTests.test_sidebar_width_uses_measured_font) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 0.086s
+
+OK (skipped=8)
+--- test_admin_structure.py ---
+test_context_keeps_authentication_required_and_existing_schema (test_admin_structure.ContextTests.test_context_keeps_authentication_required_and_existing_schema) ... ok
+test_context_uses_existing_config_relative_to_config_file (test_admin_structure.ContextTests.test_context_uses_existing_config_relative_to_config_file) ... ok
+test_direct_settings_conflict_rejected (test_admin_structure.ContextTests.test_direct_settings_conflict_rejected) ... ok
+test_missing_database_is_never_created (test_admin_structure.ContextTests.test_missing_database_is_never_created) ... ok
+test_settings_resolves_paths_without_opening_database (test_admin_structure.ContextTests.test_settings_resolves_paths_without_opening_database) ... ok
+test_config_startup_failure_closes_root (test_admin_structure.EntryTests.test_config_startup_failure_closes_root) ... ok
+test_headless_launch_does_not_touch_db (test_admin_structure.EntryTests.test_headless_launch_does_not_touch_db) ... ok
+test_import_has_no_tk_root_or_database_side_effect (test_admin_structure.EntryTests.test_import_has_no_tk_root_or_database_side_effect) ... ok
+test_list_pages_never_creates_context_or_display (test_admin_structure.EntryTests.test_list_pages_never_creates_context_or_display) ... ok
+test_missing_tk_has_clear_error_without_io (test_admin_structure.EntryTests.test_missing_tk_has_clear_error_without_io) ... ok
+test_operational_launch_delegates_to_existing_auth_gate (test_admin_structure.EntryTests.test_operational_launch_delegates_to_existing_auth_gate) ... ok
+test_preview_never_constructs_auth_or_protected_application (test_admin_structure.EntryTests.test_preview_never_constructs_auth_or_protected_application) ... ok
+test_reject_ambiguous_options_before_io (test_admin_structure.EntryTests.test_reject_ambiguous_options_before_io) ... ok
+test_preview_is_static_and_does_not_open_db (test_admin_structure.RealPreviewTests.test_preview_is_static_and_does_not_open_db) ... skipped 'no display name and no $DISPLAY environment variable'
+test_exact_route_factory_coverage_and_distinct_classes (test_admin_structure.RegistryTests.test_exact_route_factory_coverage_and_distinct_classes) ... ok
+test_palette_and_widget_imports_remain_compatible (test_admin_structure.RegistryTests.test_palette_and_widget_imports_remain_compatible) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 0.934s
+
+OK (skipped=1)
+--- test_gui_navigation.py ---
+test_all_unique_routes (test_gui_navigation.NavigationTests.test_all_unique_routes) ... ok
+test_default_home (test_gui_navigation.NavigationTests.test_default_home) ... ok
+test_duplicate_registry_rejected (test_gui_navigation.NavigationTests.test_duplicate_registry_rejected) ... ok
+test_gui_help_headless (test_gui_navigation.NavigationTests.test_gui_help_headless) ... ok
+test_invalid_cli_page_rejected_before_gui (test_gui_navigation.NavigationTests.test_invalid_cli_page_rejected_before_gui) ... usage: python -m unittest [-h] [--preview | --preview-layout | --list-pages]
+                          [--db DB | --config CONFIG]
+                          [--branch-code BRANCH_CODE]
+                          [--page {home,employees,cards,attendance,schedules,payroll,audit,system}]
+python -m unittest: error: argument --page: invalid choice: 'missing' (choose from home, employees, cards, attendance, schedules, payroll, audit, system)
+ok
+test_invalid_initial (test_gui_navigation.NavigationTests.test_invalid_initial) ... ok
+test_resolve_does_not_change_current (test_gui_navigation.NavigationTests.test_resolve_does_not_change_current) ... ok
+test_same_route_is_noop (test_gui_navigation.NavigationTests.test_same_route_is_noop) ... ok
+test_switch_every_route (test_gui_navigation.NavigationTests.test_switch_every_route) ... ok
+test_unknown_does_not_change_current (test_gui_navigation.NavigationTests.test_unknown_does_not_change_current) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.157s
+
+OK
+--- test_admin_gui.py ---
+test_alternate_initial_page (test_admin_gui.AdminGuiTests.test_alternate_initial_page) ... skipped 'No graphical DISPLAY available'
+test_custom_page_factory (test_admin_gui.AdminGuiTests.test_custom_page_factory) ... skipped 'No graphical DISPLAY available'
+test_every_sidebar_button (test_admin_gui.AdminGuiTests.test_every_sidebar_button) ... skipped 'No graphical DISPLAY available'
+test_home_shortcuts (test_admin_gui.AdminGuiTests.test_home_shortcuts) ... skipped 'No graphical DISPLAY available'
+test_lazy_and_cached_pages (test_admin_gui.AdminGuiTests.test_lazy_and_cached_pages) ... skipped 'No graphical DISPLAY available'
+test_minimum_size_content_inside_window (test_admin_gui.AdminGuiTests.test_minimum_size_content_inside_window) ... skipped 'No graphical DISPLAY available'
+test_navigating_never_connects_database (test_admin_gui.AdminGuiTests.test_navigating_never_connects_database) ... skipped 'No graphical DISPLAY available'
+test_placeholder_home_button (test_admin_gui.AdminGuiTests.test_placeholder_home_button) ... skipped 'No graphical DISPLAY available'
+test_same_page_noop (test_admin_gui.AdminGuiTests.test_same_page_noop) ... skipped 'No graphical DISPLAY available'
+test_show_hide_hooks (test_admin_gui.AdminGuiTests.test_show_hide_hooks) ... skipped 'No graphical DISPLAY available'
+test_starts_home (test_admin_gui.AdminGuiTests.test_starts_home) ... skipped 'No graphical DISPLAY available'
+test_unknown_page_keeps_visible_frame (test_admin_gui.AdminGuiTests.test_unknown_page_keeps_visible_frame) ... skipped 'No graphical DISPLAY available'
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.000s
+
+OK (skipped=12)
+--- test_auth_gui.py ---
+test_change_mismatch_stays_in_dialog (test_auth_gui.AuthGuiTests.test_change_mismatch_stays_in_dialog) ... skipped 'No graphical DISPLAY available'
+test_navigation_revokes_disabled_admin (test_auth_gui.AuthGuiTests.test_navigation_revokes_disabled_admin) ... skipped 'No graphical DISPLAY available'
+test_password_change_relogin (test_auth_gui.AuthGuiTests.test_password_change_relogin) ... skipped 'No graphical DISPLAY available'
+test_password_entry_masked (test_auth_gui.AuthGuiTests.test_password_entry_masked) ... skipped 'No graphical DISPLAY available'
+test_protected_constructor_rejects_no_session (test_auth_gui.AuthGuiTests.test_protected_constructor_rejects_no_session) ... skipped 'No graphical DISPLAY available'
+test_requested_initial_page_still_requires_login (test_auth_gui.AuthGuiTests.test_requested_initial_page_still_requires_login) ... skipped 'No graphical DISPLAY available'
+test_uninitialized_gui_has_no_bootstrap_or_menu (test_auth_gui.AuthGuiTests.test_uninitialized_gui_has_no_bootstrap_or_menu) ... skipped 'No graphical DISPLAY available'
+test_valid_login_and_logout_destroys_menu (test_auth_gui.AuthGuiTests.test_valid_login_and_logout_destroys_menu) ... skipped 'No graphical DISPLAY available'
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.000s
+
+OK (skipped=8)
+--- test_auth_service.py ---
+test_bootstrap_cannot_overwrite (test_auth_service.AuthServiceTests.test_bootstrap_cannot_overwrite) ... ok
+test_bootstrap_preserves_inactive_legacy_record_audits (test_auth_service.AuthServiceTests.test_bootstrap_preserves_inactive_legacy_record_audits) ... ok
+test_bootstrap_rollback_when_audit_insert_fails (test_auth_service.AuthServiceTests.test_bootstrap_rollback_when_audit_insert_fails) ... ok
+test_change_policy_and_same_password (test_auth_service.AuthServiceTests.test_change_policy_and_same_password) ... ok
+test_change_preserves_id_audits_and_revokes_both_sessions (test_auth_service.AuthServiceTests.test_change_preserves_id_audits_and_revokes_both_sessions) ... ok
+test_change_requires_session_and_current_password (test_auth_service.AuthServiceTests.test_change_requires_session_and_current_password) ... ok
+test_change_rollback_when_audit_insert_fails (test_auth_service.AuthServiceTests.test_change_rollback_when_audit_insert_fails) ... ok
+test_existing_malformed_hash_not_overwritten (test_auth_service.AuthServiceTests.test_existing_malformed_hash_not_overwritten) ... ok
+test_failed_login_clears_prior_session (test_auth_service.AuthServiceTests.test_failed_login_clears_prior_session) ... ok
+test_inactive_revokes_session_and_denies_login (test_auth_service.AuthServiceTests.test_inactive_revokes_session_and_denies_login) ... ok
+test_init_cli_mismatch_then_success_without_password_output (test_auth_service.AuthServiceTests.test_init_cli_mismatch_then_success_without_password_output) ... ok
+test_init_cli_refuses_noninteractive (test_auth_service.AuthServiceTests.test_init_cli_refuses_noninteractive) ... ok
+test_lockout_persists_across_service_restarts (test_auth_service.AuthServiceTests.test_lockout_persists_across_service_restarts) ... ok
+test_login_identity_and_logout (test_auth_service.AuthServiceTests.test_login_identity_and_logout) ... ok
+test_malformed_throttle_fails_closed (test_auth_service.AuthServiceTests.test_malformed_throttle_fails_closed) ... ok
+test_missing_db_not_created (test_auth_service.AuthServiceTests.test_missing_db_not_created) ... ok
+test_multiple_branches_require_context (test_auth_service.AuthServiceTests.test_multiple_branches_require_context) ... ok
+test_no_admin_never_authenticates (test_auth_service.AuthServiceTests.test_no_admin_never_authenticates) ... ok
+test_other_active_account_blocks_bootstrap (test_auth_service.AuthServiceTests.test_other_active_account_blocks_bootstrap) ... ok
+test_parallel_at_fifth_failure_not_bypassed (test_auth_service.AuthServiceTests.test_parallel_at_fifth_failure_not_bypassed) ... ok
+test_success_resets_failures (test_auth_service.AuthServiceTests.test_success_resets_failures) ... ok
+test_hash_uses_random_salt_and_verifies (test_auth_service.PasswordTests.test_hash_uses_random_salt_and_verifies) ... ok
+test_oversized_input_rejected (test_auth_service.PasswordTests.test_oversized_input_rejected) ... ok
+test_password_limits (test_auth_service.PasswordTests.test_password_limits) ... ok
+test_reject_unknown_hash_and_unbounded_cost (test_auth_service.PasswordTests.test_reject_unknown_hash_and_unbounded_cost) ... ok
+test_unicode_nfc_and_no_strip (test_auth_service.PasswordTests.test_unicode_nfc_and_no_strip) ... ok
+
+----------------------------------------------------------------------
+Ran 26 tests in 17.894s
+
+OK
+--- test_backup.py ---
+test_auto_failure_nonfatal_and_no_secrets (test_backup.BackupTests.test_auto_failure_nonfatal_and_no_secrets) ... ok
+test_auto_worker_while_input_idle (test_backup.BackupTests.test_auto_worker_while_input_idle) ... ok
+test_cancelled_preserves_previous (test_backup.BackupTests.test_cancelled_preserves_previous) ... ok
+test_cli_manual_commands (test_backup.BackupTests.test_cli_manual_commands) ... ok
+test_cli_opt_out (test_backup.BackupTests.test_cli_opt_out) ... ok
+test_cli_requires_restore_confirmation (test_backup.BackupTests.test_cli_requires_restore_confirmation) ... ok
+test_corrupted_checksum_refused (test_backup.BackupTests.test_corrupted_checksum_refused) ... ok
+test_fk_violation_refused (test_backup.BackupTests.test_fk_violation_refused) ... ok
+test_insufficient_disk_space_preserves_old_backup (test_backup.BackupTests.test_insufficient_disk_space_preserves_old_backup) ... ok
+test_integrity_check_even_if_digest_recomputed (test_backup.BackupTests.test_integrity_check_even_if_digest_recomputed) ... ok
+test_missing_db_does_not_create (test_backup.BackupTests.test_missing_db_does_not_create) ... ok
+test_missing_schema_object_refused (test_backup.BackupTests.test_missing_schema_object_refused) ... ok
+test_no_overwrite_existing (test_backup.BackupTests.test_no_overwrite_existing) ... ok
+test_no_overwrite_race (test_backup.BackupTests.test_no_overwrite_race) ... ok
+test_partial_publish_never_visible (test_backup.BackupTests.test_partial_publish_never_visible) ... ok
+test_paths_isolated_even_same_filename (test_backup.BackupTests.test_paths_isolated_even_same_filename) ... ok
+test_process_killed_mid_backup_previous_survives (test_backup.BackupTests.test_process_killed_mid_backup_previous_survives) ... ok
+test_process_lock (test_backup.BackupTests.test_process_lock) ... ok
+test_recent_invalid_snapshot_does_not_skip (test_backup.BackupTests.test_recent_invalid_snapshot_does_not_skip) ... ok
+test_recent_verified_snapshot_skips (test_backup.BackupTests.test_recent_verified_snapshot_skips) ... ok
+test_restore_existing_sidecar_refused (test_backup.BackupTests.test_restore_existing_sidecar_refused) ... ok
+test_restore_inside_bundle_refused (test_backup.BackupTests.test_restore_inside_bundle_refused) ... ok
+test_restore_produces_wal_and_preserves_source (test_backup.BackupTests.test_restore_produces_wal_and_preserves_source) ... ok
+test_restore_real_attendance_and_session (test_backup.BackupTests.test_restore_real_attendance_and_session) ... ok
+test_retention_and_unknown_files (test_backup.BackupTests.test_retention_and_unknown_files) ... ok
+test_retention_preserves_corrupt_old_copy (test_backup.BackupTests.test_retention_preserves_corrupt_old_copy) ... ok
+test_schema_version_refused (test_backup.BackupTests.test_schema_version_refused) ... ok
+test_sidecar_refused (test_backup.BackupTests.test_sidecar_refused) ... ok
+test_snapshot_consistency_under_concurrent_writer (test_backup.BackupTests.test_snapshot_consistency_under_concurrent_writer) ... ok
+test_uncommitted_rows_excluded (test_backup.BackupTests.test_uncommitted_rows_excluded) ... ok
+test_wal_uncheckpointed_committed_data (test_backup.BackupTests.test_wal_uncheckpointed_committed_data) ... ok
+test_worker_periodic_attempt_with_fake_wait (test_backup.BackupTests.test_worker_periodic_attempt_with_fake_wait) ... ok
+test_wrong_manifest_refused (test_backup.BackupTests.test_wrong_manifest_refused) ... ok
+
+----------------------------------------------------------------------
+Ran 33 tests in 1.053s
+
+OK

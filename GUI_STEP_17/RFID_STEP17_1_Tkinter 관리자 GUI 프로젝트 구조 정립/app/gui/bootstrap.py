@@ -1,0 +1,85 @@
+"""Administrator entry-point orchestration; safe to import without a display."""
+import argparse
+import sys
+
+from app.gui.context import AdminContext, AdminSettings
+from app.gui.navigation import PAGE_KEYS, PAGES
+from app.models.auth import AuthError
+from app.infrastructure.cli_deployment import DeploymentError
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 17.1")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true",
+                      help="구조 확인용 독립 화면 (DB 및 로그인 사용 안 함)")
+    mode.add_argument("--list-pages", action="store_true",
+                      help="화면 경로 목록 출력 (Tk/DB 사용 안 함)")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--db", help="기존 SQLite DB 경로 (기본: data/attendance.db)")
+    group.add_argument("--config", help="직원용 GUI의 기존 cli_config.json 사용")
+    parser.add_argument("--branch-code", help="지점 코드 (--db 사용 시 선택)")
+    parser.add_argument("--page", choices=PAGE_KEYS,
+                        help="로그인 성공 후 최초 화면 (기본: home)")
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if (args.preview or args.list_pages) and any(
+        value is not None for value in (args.db, args.config, args.branch_code, args.page)
+    ):
+        parser.error("--preview/--list-pages cannot be combined with DB or page options")
+    if args.config is not None and args.branch_code is not None:
+        parser.error("--config already defines the branch; omit --branch-code")
+    if args.list_pages:
+        for spec in PAGES:
+            print(f"{spec.key}\t{spec.title}")
+        return 0
+
+    try:
+        import tkinter as tk
+    except ImportError:
+        print("Tkinter is unavailable. Check Python's Tcl/Tk installation.", file=sys.stderr)
+        return 1
+
+    context = None
+    # Open the display first: a headless invocation must not authenticate or
+    # touch the database. The preview never constructs an AdminContext.
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        print("Cannot open a graphical display. Run in a desktop session.", file=sys.stderr)
+        return 1
+
+    try:
+        if args.preview:
+            from app.gui.preview import StructurePreview
+            StructurePreview(root)
+        else:
+            settings = AdminSettings.from_options(db=args.db, branch_code=args.branch_code,
+                                                  config=args.config)
+            context = AdminContext.create(settings)
+            from app.gui.auth_controller import AuthController
+            AuthController(root, context.auth, initial=args.page or "home", context=context)
+        root.mainloop()
+    except (AuthError, DeploymentError, OSError, ValueError) as exc:
+        # Do not reveal deployment config contents or authentication secrets.
+        if isinstance(exc, AuthError):
+            message = str(exc)
+        else:
+            message = "관리자 GUI 설정 오류: DB 경로, 설정 파일 및 지점 코드를 확인하세요."
+        print(message, file=sys.stderr)
+        return 1
+    finally:
+        try:
+            if context is not None:
+                context.auth.logout()
+        finally:
+            try:
+                if root.winfo_exists():
+                    root.destroy()
+            except tk.TclError:
+                pass
+    return 0

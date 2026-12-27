@@ -1,0 +1,58 @@
+test_all_unique_routes (test_gui_navigation.NavigationTests.test_all_unique_routes) ... ok
+test_default_home (test_gui_navigation.NavigationTests.test_default_home) ... ok
+test_duplicate_registry_rejected (test_gui_navigation.NavigationTests.test_duplicate_registry_rejected) ... ok
+test_gui_help_headless (test_gui_navigation.NavigationTests.test_gui_help_headless) ... ok
+test_invalid_cli_page_rejected_before_gui (test_gui_navigation.NavigationTests.test_invalid_cli_page_rejected_before_gui) ... usage: python -m unittest [-h] [--preview | --list-pages]
+                          [--db DB | --config CONFIG]
+                          [--branch-code BRANCH_CODE]
+                          [--page {home,employees,cards,attendance,schedules,payroll,audit,system}]
+python -m unittest: error: argument --page: invalid choice: 'missing' (choose from home, employees, cards, attendance, schedules, payroll, audit, system)
+ok
+test_invalid_initial (test_gui_navigation.NavigationTests.test_invalid_initial) ... ok
+test_resolve_does_not_change_current (test_gui_navigation.NavigationTests.test_resolve_does_not_change_current) ... ok
+test_same_route_is_noop (test_gui_navigation.NavigationTests.test_same_route_is_noop) ... ok
+test_switch_every_route (test_gui_navigation.NavigationTests.test_switch_every_route) ... ok
+test_unknown_does_not_change_current (test_gui_navigation.NavigationTests.test_unknown_does_not_change_current) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.225s
+
+OK
+test_auto_failure_nonfatal_and_no_secrets (test_backup.BackupTests.test_auto_failure_nonfatal_and_no_secrets) ... ok
+test_auto_worker_while_input_idle (test_backup.BackupTests.test_auto_worker_while_input_idle) ... ok
+test_cancelled_preserves_previous (test_backup.BackupTests.test_cancelled_preserves_previous) ... ok
+test_cli_manual_commands (test_backup.BackupTests.test_cli_manual_commands) ... ok
+test_cli_opt_out (test_backup.BackupTests.test_cli_opt_out) ... ok
+test_cli_requires_restore_confirmation (test_backup.BackupTests.test_cli_requires_restore_confirmation) ... ok
+test_corrupted_checksum_refused (test_backup.BackupTests.test_corrupted_checksum_refused) ... ok
+test_fk_violation_refused (test_backup.BackupTests.test_fk_violation_refused) ... ok
+test_insufficient_disk_space_preserves_old_backup (test_backup.BackupTests.test_insufficient_disk_space_preserves_old_backup) ... ok
+test_integrity_check_even_if_digest_recomputed (test_backup.BackupTests.test_integrity_check_even_if_digest_recomputed) ... ok
+test_missing_db_does_not_create (test_backup.BackupTests.test_missing_db_does_not_create) ... ok
+test_missing_schema_object_refused (test_backup.BackupTests.test_missing_schema_object_refused) ... ok
+test_no_overwrite_existing (test_backup.BackupTests.test_no_overwrite_existing) ... ok
+test_no_overwrite_race (test_backup.BackupTests.test_no_overwrite_race) ... ok
+test_partial_publish_never_visible (test_backup.BackupTests.test_partial_publish_never_visible) ... ok
+test_paths_isolated_even_same_filename (test_backup.BackupTests.test_paths_isolated_even_same_filename) ... ok
+test_process_killed_mid_backup_previous_survives (test_backup.BackupTests.test_process_killed_mid_backup_previous_survives) ... ok
+test_process_lock (test_backup.BackupTests.test_process_lock) ... ok
+test_recent_invalid_snapshot_does_not_skip (test_backup.BackupTests.test_recent_invalid_snapshot_does_not_skip) ... ok
+test_recent_verified_snapshot_skips (test_backup.BackupTests.test_recent_verified_snapshot_skips) ... ok
+test_restore_existing_sidecar_refused (test_backup.BackupTests.test_restore_existing_sidecar_refused) ... ok
+test_restore_inside_bundle_refused (test_backup.BackupTests.test_restore_inside_bundle_refused) ... ok
+test_restore_produces_wal_and_preserves_source (test_backup.BackupTests.test_restore_produces_wal_and_preserves_source) ... ok
+test_restore_real_attendance_and_session (test_backup.BackupTests.test_restore_real_attendance_and_session) ... ok
+test_retention_and_unknown_files (test_backup.BackupTests.test_retention_and_unknown_files) ... ok
+test_retention_preserves_corrupt_old_copy (test_backup.BackupTests.test_retention_preserves_corrupt_old_copy) ... ok
+test_schema_version_refused (test_backup.BackupTests.test_schema_version_refused) ... ok
+test_sidecar_refused (test_backup.BackupTests.test_sidecar_refused) ... ok
+test_snapshot_consistency_under_concurrent_writer (test_backup.BackupTests.test_snapshot_consistency_under_concurrent_writer) ... ok
+test_uncommitted_rows_excluded (test_backup.BackupTests.test_uncommitted_rows_excluded) ... ok
+test_wal_uncheckpointed_committed_data (test_backup.BackupTests.test_wal_uncheckpointed_committed_data) ... ok
+test_worker_periodic_attempt_with_fake_wait (test_backup.BackupTests.test_worker_periodic_attempt_with_fake_wait) ... ok
+test_wrong_manifest_refused (test_backup.BackupTests.test_wrong_manifest_refused) ... ok
+
+----------------------------------------------------------------------
+Ran 33 tests in 1.218s
+
+OK

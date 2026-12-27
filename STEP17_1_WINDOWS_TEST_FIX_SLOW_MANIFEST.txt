@@ -1,0 +1,7 @@
+test_auto_worker_while_input_idle (test_backup.BackupTests.test_auto_worker_while_input_idle) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 11.178s
+
+OK
+Elapsed: 11.178 seconds
