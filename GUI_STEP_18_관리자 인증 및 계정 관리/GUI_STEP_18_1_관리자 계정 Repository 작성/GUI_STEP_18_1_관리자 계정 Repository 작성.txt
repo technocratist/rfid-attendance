@@ -2,33 +2,33 @@ STEP 18.1. 관리자 계정 Repository 작성 완료
 기존 단일 관리자 인증 구조를 다중 관리자 계정 관리 구조로 확장하기 위한 Repository를 작성했습니다.
 
 2. 개발 완료 항목
-개발 항목	주요 개발 내용	상태
-관리자 계정 등록	admin_users 기반 신규 계정 저장	완료
-관리자 계정 조회	고유 ID 및 로그인 아이디 기반 조회	완료
-전체 관리자 목록	전체 계정 및 활성 계정 조회	완료
-아이디 중복 검사	영문 대소문자를 구분하지 않는 중복 검사	완료
-관리자 정보 수정	관리자 이름 및 수정 시각 변경	완료
-비밀번호 해시 수정	기존 해시 일치 여부 확인 후 변경	완료
-계정 상태 관리	활성화 및 비활성화	완료
-마지막 관리자 보호	마지막 활성 관리자 비활성화 방지	완료
-트랜잭션 관리	상위 Service의 Commit 및 Rollback 지원	완료
-기존 인증 호환성	기존 단일 관리자 인증 API 유지	완료
+개발 항목			주요 개발 내용							상태
+관리자 계정 등록		admin_users 기반 신규 계정 저장			완료
+관리자 계정 조회		고유 ID 및 로그인 아이디 기반 조회			완료
+전체 관리자 목록		전체 계정 및 활성 계정 조회				완료
+아이디 중복 검사		영문 대소문자를 구분하지 않는 중복 검사	완료
+관리자 정보 수정		관리자 이름 및 수정 시각 변경				완료
+비밀번호 해시 수정	기존 해시 일치 여부 확인 후 변경			완료
+계정 상태 관리		활성화 및 비활성화						완료
+마지막 관리자 보호	마지막 활성 관리자 비활성화 방지			완료
+트랜잭션 관리		상위 Service의 Commit 및 Rollback 지원	완료
+기존 인증 호환성		기존 단일 관리자 인증 API 유지			완료
 
 3. DB 테이블 구조
 기존 admin_users 테이블에 필요한 필드가 이미 존재하므로 테이블 확장은 하지 않았습니다.
-컬럼	타입	설명
-admin_id	TEXT / PK	관리자 고유 식별자
-username	TEXT / UNIQUE	로그인 아이디
-password_hash	TEXT	비밀번호 해시
-display_name	TEXT	관리자 이름
-is_active	INTEGER	계정 활성화 여부
-created_at	INTEGER	계정 생성 시각
-updated_at	INTEGER	계정 수정 시각
+컬럼				타입				설명
+admin_id		TEXT / PK		관리자 고유 식별자
+username		TEXT / UNIQUE	로그인 아이디
+password_hash	TEXT			비밀번호 해시
+display_name	TEXT			관리자 이름
+is_active		INTEGER			계정 활성화 여부
+created_at		INTEGER			계정 생성 시각
+updated_at		INTEGER			계정 수정 시각
 
 향후 여러 관리자를 다음과 같은 구조로 관리할 수 있습니다.
 
 admin_id	username	display_name	is_active
-UUID-001	admin	총관리자	1
+UUID-001	admin		총관리자	1
 UUID-002	manager01	김관리자	1
 UUID-003	manager02	이관리자	0
 
@@ -38,18 +38,18 @@ UUID-003	manager02	이관리자	0
 
 4. AdminRepository 주요 메서드
 
-메서드	역할
-create_account()	관리자 계정 신규 등록
-get_account_by_id()	고유 관리자 ID 기반 조회
-get_account_by_username()	로그인 아이디 기반 조회
-get_credential_by_id()	인증용 계정 정보 및 해시 조회
+메서드							역할
+create_account()				관리자 계정 신규 등록
+get_account_by_id()				고유 관리자 ID 기반 조회
+get_account_by_username()		로그인 아이디 기반 조회
+get_credential_by_id()			인증용 계정 정보 및 해시 조회
 get_credential_by_username()	로그인 검증용 계정 정보 및 해시 조회
-list_accounts()	전체 관리자 계정 조회
-username_exists()	아이디 중복 여부 확인
-count_accounts()	전체 또는 활성 관리자 수 조회
-update_display_name()	관리자 이름 수정
-set_account_active()	계정 활성화·비활성화
-replace_password_hash()	비밀번호 해시 변경
+list_accounts()					전체 관리자 계정 조회
+username_exists()				아이디 중복 여부 확인
+count_accounts()				전체 또는 활성 관리자 수 조회
+update_display_name()			관리자 이름 수정
+set_account_active()			계정 활성화·비활성화
+replace_password_hash()			비밀번호 해시 변경
 
 로그인 아이디 자체를 변경하는 기능은 이번 단계에 포함하지 않았습니다. 신규 아이디의 허용 문자, 길이 및 상세 입력 정책은 STEP 18.2에서 정의합니다.
 
@@ -61,22 +61,22 @@ replace_password_hash()	비밀번호 해시 변경
 5.2 아이디 중복 방지
 
 기존 SQLite UNIQUE COLLATE NOCASE 제약 조건을 활용합니다.
-등록된 아이디	신규 입력 아이디	처리 결과
-admin	admin	등록 차단
-admin	Admin	등록 차단
-admin	ADMIN	등록 차단
-admin	manager01	등록 가능
-manager02 (비활성)	manager02	등록 차단
+등록된 아이디		신규 입력 아이디	처리 결과
+admin				admin			등록 차단
+admin				Admin			등록 차단
+admin				ADMIN			등록 차단
+admin				manager01		등록 가능
+manager02 (비활성)	manager02		등록 차단
 
 영문 대소문자 중복뿐 아니라 비활성 계정의 아이디 재사용도 차단합니다.
 
 
 5.3 마지막 활성 관리자 보호
 
-활성 관리자 수	비활성화 요청	처리 결과
-3명	1명 비활성화	허용
-2명	1명 비활성화	허용
-1명	마지막 관리자 비활성화	차단
+활성 관리자 수		비활성화 요청	처리 결과
+3명	1명 			비활성화			허용
+2명	1명 			비활성화			허용
+1명	마지막 관리자 	비활성화			차단
 
 단순히 관리자 수를 먼저 조회하는 방식이 아닌, 실제 SQL UPDATE 조건에도 보호 로직을 포함했습니다.
 

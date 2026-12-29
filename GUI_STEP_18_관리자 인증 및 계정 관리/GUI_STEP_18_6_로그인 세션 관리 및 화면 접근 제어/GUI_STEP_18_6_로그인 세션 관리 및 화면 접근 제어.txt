@@ -39,5 +39,19 @@ RFID_Attendance_Agent/
 python -m unittest discover -s tests -p "test_admin_session.py" -v
 // 관리자 GUI 통합
 python -m scripts.run_admin_gui_tests --require-gui
+
 // 실행 테스트 ㄱ
 python admin_gui.py --db "$testDb" --branch-code BR
+
+테스트 항목	기대 결과
+프로그램 실행	로그인 화면 표시
+관리자 로그인 성공	대시보드 이동
+하단 상태 표시줄 확인	관리자 이름 및 아이디 표시
+사이드바 메뉴 이동	정상 화면 전환
+로그아웃	로그인 화면 복귀
+다시 로그인	새로운 세션 생성
+다른 관리자 GUI에서 동일 계정의 비밀번호 변경	기존 세션 무효화 및 로그인 화면 복귀
+프로그램 종료 후 재실행	재로그인 필요
+
+
+git commit -m "feat(auth): bind admin sessions and enforce protected screen access"

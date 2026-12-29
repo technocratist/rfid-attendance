@@ -282,7 +282,7 @@ class ControllerSessionTests(DbCase):
         old_shell["on_logout"]("stale")
         old_shell["on_change_password"]()
         with patch.object(self.auth, "change_password") as change:
-            self.assertIsNotNone(old_submit(PASSWORD, NEW_PASSWORD))
+            self.assertIsNotNone(old_submit(PASSWORD, NEW_PASSWORD, NEW_PASSWORD))
             change.assert_not_called()
         self.root.after.assert_not_called()
         self.assertIs(self.controller._session_access, new)

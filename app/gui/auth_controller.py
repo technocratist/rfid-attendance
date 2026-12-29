@@ -215,22 +215,25 @@ class AuthController:
         self._dialog_token = token
         self.dialog = PasswordChangeDialog(
             self.root, self.app.theme,
-            lambda current, new: self.submit_change(
-                current, new, expected_access=access, dialog_token=token))
+            lambda current, new, confirmation: self.submit_change(
+                current, new, confirmation, expected_access=access, dialog_token=token))
 
-    def submit_change(self, current, new, *, expected_access=None, dialog_token=None):
+    def submit_change(self, current, new, confirmation=None, *, expected_access=None, dialog_token=None):
         access = self._session_access
         if (access is None or expected_access is not access or
                 dialog_token is None or self._dialog_token is not dialog_token or
                 self.dialog is None or not self.dialog.winfo_exists()):
-            return "관리자 세션이 변경되었습니다. 다시 로그인하세요."
+            return SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
         try:
-            access.change_password(current, new)
+            access.change_password(current, new, confirmation)
         except (SessionRequired, AuthUnavailable) as exc:
             self._logout_bound(access, str(exc))
             return None
         except AuthError as exc:
-            return str(exc)
+            return exc  # Typed, safe form-feedback error.
+        except Exception:
+            self._logout_bound(access, "비밀번호 변경 결과를 확인할 수 없습니다. 다시 로그인하세요.")
+            return None
         self._logout_bound(access, "비밀번호 변경이 완료되었습니다. 새 비밀번호로 다시 로그인하세요.")
         return None
 

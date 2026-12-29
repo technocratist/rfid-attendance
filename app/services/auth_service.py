@@ -345,36 +345,63 @@ class AuthService:
             self.logout(expected_session=session)
             raise AuthUnavailable("관리자 세션을 확인할 수 없습니다. 다시 로그인하세요.") from None
 
-    def change_password(self, current, new, *, expected_session=None):
+    def change_password(self, current, new, confirmation=_MISSING, *, expected_session=None):
+        """Change only the current admin's credential, with atomic audit.
+
+        The old two-argument service API remains usable by existing trusted
+        callers; interactive callers must pass the independently entered confirmation.
+        The expensive KDFs run without an open write transaction. Before using
+        either result, revalidate the same login, stored credential and limiter
+        under BEGIN IMMEDIATE.
+        """
         original_session = self.require_session(expected_session=expected_session)
-        normalized_new = validate_new_password(new)
-        # Expensive derivation of the new password happens before the write lock.
-        encoded = hash_password(normalized_new)
+        normalized_new = validate_registration_password(
+            new, new if confirmation is _MISSING else confirmation)
         error = None
         try:
-            with self._connection(write=True) as repo:
-                if self._session is not original_session:
-                    raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
+            with self._connection() as repo:
                 admin = self._assert_current(repo, expected_session=original_session)
+                self._attempt_state(repo)  # Already locked? Do not perform KDFs.
+                verified_hash = admin.password_hash
+
+            # This may be expensive. No connection or DB write lock is held.
+            verified = verify_password(current, verified_hash)
+            same_password = verified and validate_new_password(current) == normalized_new
+            encoded = hash_password(normalized_new) if verified and not same_password else None
+
+            with self._connection(write=True) as repo:
+                admin = self._assert_current(repo, expected_session=original_session)
+                if admin.password_hash != verified_hash:
+                    raise SessionRequired("계정 정보가 변경되었습니다. 다시 로그인하세요.")
+                # Concurrent login/password attempts may have locked the
+                # shared limiter while the verification/derivation ran.
                 state = self._attempt_state(repo)
-                if not verify_password(current, admin.password_hash):
-                    error = self._record_failure(repo, state)
-                elif validate_new_password(current) == normalized_new:
+                if not verified:
+                    error = self._record_failure(repo, state, message="현재 비밀번호가 올바르지 않습니다.")
+                elif same_password:
                     repo.set_throttle(AuthThrottle())
                     error = PasswordPolicyError("현재 비밀번호와 다른 비밀번호를 사용하세요.")
                 else:
-                    admin_id = admin.account.admin_id
-                    audit = AuditService(repo.conn, self.branch_id, AuditActor.admin(admin_id))
+                    admin_id = original_session.admin_id
+                    audit = AuditService(repo.conn, original_session.branch_id, AuditActor.admin(admin_id))
                     with audit.track("admin_users", admin_id, "UPDATE", "관리자 비밀번호 변경"):
-                        repo.replace_password_hash(admin_id, admin.password_hash, encoded)
+                        repo.replace_password_hash(admin_id, verified_hash, encoded)
                     repo.set_throttle(AuthThrottle())
         except AdminAccountConflict:
             self.logout(expected_session=original_session)
             raise AuthUnavailable("계정 상태가 변경되었습니다. 다시 로그인하세요.") from None
-        except AuthUnavailable:
-            # When commit status is uncertain, do not keep a potentially stale session.
+        except (SessionRequired, AuthUnavailable):
+            # Credential/DB errors, including uncertain commit, invalidate
+            # only the affected login (never a subsequent login).
             self.logout(expected_session=original_session)
             raise
+        except AuthError:
+            raise  # Expected policy/limiter rejection.
+        except Exception:
+            self.logout(expected_session=original_session)
+            raise AuthUnavailable("비밀번호 변경 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
+        # Wrong-password attempts must commit the updated limiter, not roll it
+        # back when raising the user-facing validation error.
         if error is not None:
             raise error
         self.logout(expected_session=original_session)

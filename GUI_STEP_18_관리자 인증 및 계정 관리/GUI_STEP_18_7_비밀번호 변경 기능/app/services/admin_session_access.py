@@ -1,0 +1,30 @@
+"""An admin screen/service access context bound to one issued login.
+
+It is not a transferable token. The AuthService checks object identity and the
+current DB on every use, including before write transactions in managed APIs.
+"""
+from dataclasses import dataclass
+from app.models.auth import AdminSession, SessionRequired
+
+
+@dataclass(frozen=True)
+class AdminSessionAccess:
+    auth: object
+    session: AdminSession
+
+    def __post_init__(self):
+        if not isinstance(self.session, AdminSession):
+            raise SessionRequired("관리자 로그인이 필요합니다.")
+
+    def require_session(self):
+        return self.auth.require_session(expected_session=self.session)
+
+    def register_additional_admin(self, username, display_name, password, confirmation):
+        return self.auth.register_additional_admin(
+            username, display_name, password, confirmation, expected_session=self.session)
+
+    def change_password(self, current, new, *confirmation):
+        # Preserve the existing trusted two-argument Python API. The
+        # interactive controller always passes a third confirmation value.
+        return self.auth.change_password(
+            current, new, *confirmation, expected_session=self.session)

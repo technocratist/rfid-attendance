@@ -7,11 +7,16 @@ from app.gui.theme import (BG, WHITE, NAV, NAV_MUTED, INK, MUTED, BORDER,
 from app.gui.components import button, entry, checkbutton, set_invalid
 from app.gui.styles import DANGER as ERROR
 from app.models.auth import (AuthError, RegistrationInputError, DuplicateAdminUsername,
-                             PasswordConfirmationError, PasswordPolicyError)
+                             PasswordConfirmationError, PasswordPolicyError, InvalidPassword)
 
 
 def _password_entry(parent, theme):
-    return entry(parent, theme, password=True)
+    widget = entry(parent, theme, password=True, exportselection=False)
+    # Keep paste/password managers usable; prevent ordinary copy/cut of a
+    # temporarily revealed password. This is not an OS security boundary.
+    for sequence in ("<<Copy>>", "<<Cut>>"):
+        widget.bind(sequence, lambda event: "break")
+    return widget
 
 
 class RegistrationFrame(tk.Frame):
@@ -275,6 +280,8 @@ class LoginFrame(tk.Frame):
 
 
 class PasswordChangeDialog(tk.Toplevel):
+    """Authenticated self-service change; the service owns all validation."""
+
     def __init__(self, root, theme, on_submit):
         super().__init__(root)
         self.title("관리자 비밀번호 변경")
@@ -289,22 +296,31 @@ class PasswordChangeDialog(tk.Toplevel):
         body.columnconfigure(0, weight=1)
         label(body, self.theme, "비밀번호 변경", font="title", bg=WHITE).grid(
             row=0, column=0, sticky="w", padx=23, pady=(22, 6))
-        note = label(body, self.theme, "새 비밀번호는 15~128자로 설정하세요. 변경 후 다시 로그인합니다.",
+        note = label(body, self.theme,
+                     "새 비밀번호는 15~128자이며 현재 비밀번호와 달라야 합니다. 변경 후 다시 로그인합니다.",
                      fg=MUTED, bg=WHITE, wraplength=360)
         note.grid(row=1, column=0, sticky="ew", padx=23, pady=(0, 20))
         self.entries = []
+        self._masks = []
         for index, text in enumerate(("현재 비밀번호", "새 비밀번호", "새 비밀번호 확인")):
             label(body, self.theme, text, font="section", bg=WHITE).grid(
                 row=2+2*index, column=0, sticky="w", padx=23, pady=(0, 5))
-            entry = _password_entry(body, self.theme)
-            entry.grid(row=3+2*index, column=0, sticky="ew", padx=23, pady=(0, 15))
-            self.entries.append(entry)
+            field = _password_entry(body, self.theme)
+            field.grid(row=3+2*index, column=0, sticky="ew", padx=23, pady=(0, 15))
+            field.bind("<Return>", self._enter)
+            field.bind("<KP_Enter>", self._enter)
+            self.entries.append(field)
+            self._masks.append(field.cget("show"))
+        self.show_password = tk.BooleanVar(master=self, value=False)
+        self.reveal_button = checkbutton(body, "비밀번호 표시", variable=self.show_password,
+                                         command=self._toggle_password)
+        self.reveal_button.grid(row=8, column=0, sticky="w", padx=23, pady=(0, 8))
         self.status = label(body, self.theme, "", fg=ERROR, bg=WHITE, wraplength=360)
-        self.status.grid(row=8, column=0, sticky="ew", padx=23, pady=(0, 8))
+        self.status.grid(row=9, column=0, sticky="ew", padx=23, pady=(0, 8))
         actions = tk.Frame(body, bg=WHITE)
-        actions.grid(row=9, column=0, sticky="e", padx=23, pady=(0, 22))
-        button(actions, "취소", self.destroy, variant="secondary").pack(
-            side="left", padx=(0, 8))
+        actions.grid(row=10, column=0, sticky="e", padx=23, pady=(0, 22))
+        self.cancel_button = button(actions, "취소", self.destroy, variant="secondary")
+        self.cancel_button.pack(side="left", padx=(0, 8))
         self.save_button = button(actions, "변경", self.submit)
         self.save_button.pack(side="left")
         self.bind("<Escape>", lambda event: self.destroy())
@@ -314,22 +330,84 @@ class PasswordChangeDialog(tk.Toplevel):
         self.grab_set()
         self.entries[0].focus_set()
 
+    def _is_alive(self):
+        try:
+            return bool(self.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _enter(self, event):
+        self.submit()
+        return "break"
+
+    def _toggle_password(self):
+        visible = not self.save_button.instate(["disabled"]) and self.show_password.get()
+        for field, mask in zip(self.entries, self._masks):
+            field.configure(show="" if visible else mask)
+        if not visible:
+            self.show_password.set(False)
+
+    def _clear_secrets(self):
+        # May also run during partial construction / Tk teardown.
+        for field, mask in zip(getattr(self, "entries", ()), getattr(self, "_masks", ())):
+            if field.winfo_exists():
+                field.configure(show=mask)
+                field.delete(0, "end")
+        if hasattr(self, "show_password"):
+            self.show_password.set(False)
+
+    def destroy(self):
+        # Clear widget values on submit, cancel, close or session revocation.
+        # Python/Tk memory zeroization is not guaranteed.
+        try:
+            self._clear_secrets()
+        except tk.TclError:
+            pass
+        super().destroy()
+
+    def _show_error(self, error):
+        self.status.configure(text=str(error))
+        if isinstance(error, PasswordConfirmationError):
+            indices = (2,)
+        elif isinstance(error, PasswordPolicyError):
+            indices = (1,)
+        elif isinstance(error, InvalidPassword):
+            indices = (0,)
+        else:
+            indices = ()
+        for index in indices:
+            set_invalid(self.entries[index])
+        self.entries[indices[0] if indices else 0].focus_set()
+        self.update_idletasks()
+        width, height = self.minsize()
+        self.minsize(max(width, self.winfo_reqwidth()), max(height, self.winfo_reqheight()))
+
     def submit(self):
         if self.save_button.instate(["disabled"]):
             return
-        current, new, confirm = [entry.get() for entry in self.entries]
-        for entry in self.entries:
-            entry.delete(0, "end")
-        if new != confirm:
-            self.status.configure(text="새 비밀번호 확인이 일치하지 않습니다.")
-            self.entries[0].focus_set()
-            return
+        for field in self.entries:
+            set_invalid(field, False)
+        current, new, confirmation = [field.get() for field in self.entries]
         self.save_button.state(["disabled"])
+        self.reveal_button.state(["disabled"])
+        self._clear_secrets()
         try:
-            error = self.on_submit(current, new)
+            if not current:
+                error = InvalidPassword("현재 비밀번호를 입력하세요.")
+            else:
+                # Pass confirmation separately; validation belongs to Service.
+                error = self.on_submit(current, new, confirmation)
+        except Exception:
+            # A callback should hand control back to LoginFrame on a DB
+            # failure. If its outcome is unclear, never display success/retry.
+            error = None
         finally:
-            current = new = confirm = None
-        if error is not None and self.winfo_exists():
-            self.status.configure(text=error)
-            self.save_button.state(["!disabled"])
-            self.entries[0].focus_set()
+            current = new = confirmation = None
+        if not self._is_alive():
+            return  # Successful change or revoked session closed the dialog.
+        if not isinstance(error, AuthError):
+            self.status.configure(text="변경 결과를 확인할 수 없습니다. 창을 닫고 다시 로그인하세요.")
+            return
+        self._show_error(error)
+        self.save_button.state(["!disabled"])
+        self.reveal_button.state(["!disabled"])
