@@ -104,7 +104,7 @@ class GuiOperations:
     def start(self, session):
         self.db_ready = True
         self.clock_hold = session.initial_clock_hold
-        self.info("DB_READY schema=1 mode=%s sound=%s", session.input_source,
+        self.info("DB_READY schema=%s mode=%s sound=%s", getattr(session,"schema_version",1), session.input_source,
                   "ON" if self.audio.enabled else "OFF")
         if self.clock_hold:
             self.warning("CLOCK_HOLD_ACTIVE")

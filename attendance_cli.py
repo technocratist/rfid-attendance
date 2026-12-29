@@ -4,6 +4,7 @@ from contextlib import closing
 import sys
 
 from app.database.connection import get_connection
+from app.database.schema_versions import supports_attendance_schema, schema_version
 from app.cli.input_handler import iter_rfid_inputs
 from app.cli.output_handler import format_result, show_banner
 from app.cli.rich_output import create_presentation
@@ -31,7 +32,7 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
         reader=input, emit=print, player=play_sound, clock_monitor=None, logger=None,
         backup_worker=None, presentation=None, lifecycle=None):
     logger = logger if logger is not None else get_logger()
-    if conn.execute('PRAGMA user_version').fetchone()[0] != 1:
+    if not supports_attendance_schema(conn):
         raise SchemaVersionError('지원하지 않는 DB 스키마 버전')
     device = conn.execute('''SELECT b.branch_id,b.branch_code,b.timezone,d.device_id,d.device_code,d.is_active
         FROM branches b JOIN devices d ON d.branch_id=b.branch_id
@@ -47,7 +48,7 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
         except (ValueError, RuntimeError) as exc:
             raise ConfigurationError('잘못된 출퇴근 설정') from exc
     service = AttendanceService(conn,device['branch_id'],device['device_id'],clock_monitor=clock_monitor)
-    logger.info("DB_READY schema=1 mode=%s sound=%s", source, "ON" if sound else "OFF")
+    logger.info("DB_READY schema=%s mode=%s sound=%s", schema_version(conn), source, "ON" if sound else "OFF")
     clock_hold = bool(service.clock_state.get_hold())
     if clock_hold:
         logger.warning("CLOCK_HOLD_ACTIVE")
@@ -64,7 +65,7 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
                     backup_state=backup_state)
     else:
         presentation.show_banner(device, source, sound=sound, clock_hold=clock_hold,
-                                 backup_state=backup_state)
+                                 backup_state=backup_state, schema_version=schema_version(conn))
 
     def notice(message, *, level="info"):
         if presentation is None:

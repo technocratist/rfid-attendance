@@ -1,0 +1,2362 @@
+--- a/app/cli/rich_output.py
++++ b/app/cli/rich_output.py
+@@ -69,7 +69,7 @@
+     def show_result(self, result):
+         self.console.print(self.result_text(result))
+ 
+-    def show_banner(self, device, source, *, sound, clock_hold, backup_state):
++    def show_banner(self, device, source, *, sound, clock_hold, backup_state, schema_version=1):
+         from rich import box
+         from rich.panel import Panel
+         from rich.table import Table
+@@ -86,7 +86,7 @@
+             Text("지점 / 단말기", style="dim"),
+             Text(f"{safe_text(device['branch_code'])} / {safe_text(device['device_code'])}", style="bold"),
+         )
+-        row("DB 연결", "CONNECTED  ·  SQLite schema v1", "bold bright_green")
++        row("DB 연결", f"CONNECTED  ·  SQLite schema v{schema_version}", "bold bright_green")
+         row("단말 상태", "활성", "bright_green")
+ 
+         if source == "MANUAL_TEST":
+--- /dev/null
++++ b/app/database/admin_roles_migration.py
+@@ -0,0 +1,172 @@
++"""Explicit, offline administrator-role migration. No production database is auto-opened."""
++from contextlib import closing
++from dataclasses import dataclass
++from pathlib import Path
++from uuid import uuid4
++from datetime import datetime, timezone
++import os
++import re
++import sqlite3
++import tempfile
++
++from app.database.connection import get_connection
++from app.database.schema_versions import schema_version, role_schema_complete
++from app.database.admin_roles_schema import ROLE_COLUMNS_SQL, ROLE_GUARDS_SQL
++from app.infrastructure.password_hasher import check_hash_format
++from app.models.audit import AuditActor
++from app.repositories.audit_repository import AuditRepository
++from app.services.admin_registration_policy import normalize_username
++from scripts.windows_autostart import instance_lock
++
++
++class MigrationError(RuntimeError):
++    pass
++
++
++@dataclass(frozen=True)
++class MigrationResult:
++    migrated: bool
++    backup: Path | None
++    account_count: int
++
++
++def integrity(conn, *, version):
++    if schema_version(conn) != version:
++        raise MigrationError("지원하지 않는 DB 스키마입니다.")
++    source = Path(__file__).with_name("schema_v1.sql").read_text(encoding="utf-8")
++    required = {(kind.lower(), name) for kind, name in re.findall(
++        r"^CREATE\s+(?:UNIQUE\s+)?(TABLE|VIEW|INDEX|TRIGGER)\s+([a-zA-Z_][a-zA-Z_0-9]*)",
++        source, re.MULTILINE)}
++    actual = {tuple(row) for row in conn.execute("SELECT type,name FROM sqlite_schema")}
++    if not required <= actual or (version == 2 and not role_schema_complete(conn)):
++        raise MigrationError("필수 DB 스키마가 누락되었습니다.")
++    if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"]:
++        raise MigrationError("DB 무결성 검사 실패.")
++    if conn.execute("PRAGMA foreign_key_check").fetchone():
++        raise MigrationError("DB 외래키 검사 실패.")
++    if version == 2:
++        count, supers, invalid = conn.execute("""SELECT count(*),
++           coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0),
++           coalesce(sum((deleted_at IS NULL)<>(deleted_by IS NULL) OR
++                        (deleted_at IS NOT NULL AND is_active<>0)),0) FROM admin_users""").fetchone()
++        if (count and supers != 1) or invalid:
++            raise MigrationError("관리자 권한 무결성 검사 실패.")
++
++
++def _choose(conn, username, branch_code):
++    count = conn.execute("SELECT count(*) FROM admin_users").fetchone()[0]
++    if not count:
++        if username is not None:
++            raise MigrationError("빈 관리자 테이블에는 최고 관리자 지정 옵션을 사용하지 않습니다.")
++        return count, None, None
++    if username is None:
++        raise MigrationError("기존 관리자 계정이 있습니다. --super-admin으로 활성 계정을 명시하세요.")
++    try:
++        name = normalize_username(username)
++        row = conn.execute("""SELECT admin_id,username,is_active,password_hash
++            FROM admin_users WHERE username=? COLLATE NOCASE""", (name,)).fetchone()
++        if row is None or not row["is_active"] or normalize_username(row["username"]) != name:
++            raise ValueError
++        check_hash_format(row["password_hash"])
++    except Exception:
++        raise MigrationError("활성 관리자 계정과 지원되는 비밀번호 해시를 확인하세요.") from None
++    branches = conn.execute("SELECT branch_id FROM branches WHERE (? IS NULL OR branch_code=?)",
++                            (branch_code,branch_code)).fetchall()
++    if len(branches) != 1:
++        raise MigrationError("감사 로그의 작업 지점을 --branch-code로 지정하세요.")
++    return count, row["admin_id"], branches[0][0]
++
++
++def _backup(db, target):
++    """Caller holds the source write reservation and attendance launcher lock."""
++    if target.suffix.lower() != ".db" or target.resolve() == db or target.exists() or target.is_symlink():
++        raise MigrationError("백업 경로가 이미 존재하거나 원본 DB와 같습니다.")
++    target.parent.mkdir(parents=True, exist_ok=True)
++    fd, raw = tempfile.mkstemp(prefix=".pre-v2-", suffix=".db", dir=target.parent)
++    os.close(fd)
++    temp = Path(raw)
++    try:
++        with closing(get_connection(db, read_only=True)) as src, closing(sqlite3.connect(temp)) as dst:
++            src.backup(dst, pages=128)
++            if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
++                raise MigrationError("독립 백업 생성 실패.")
++            integrity(dst, version=1)
++        with temp.open("r+b") as f:
++            f.flush()
++            os.fsync(f.fileno())
++        # No clobber even if a concurrent process creates the target.
++        os.link(temp, target)
++        if os.name != "nt":
++            folder_fd = os.open(target.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
++            try:
++                os.fsync(folder_fd)
++            finally:
++                os.close(folder_fd)
++        return target
++    finally:
++        for suffix in ("", "-wal", "-shm", "-journal"):
++            Path(str(temp)+suffix).unlink(missing_ok=True)
++
++
++def check_migration(db, *, super_admin=None, branch_code=None):
++    """Read-only preflight. Apply repeats every check under a write lock."""
++    db = Path(db).expanduser().resolve()
++    if not db.is_file():
++        raise MigrationError("기존 DB 파일을 지정하세요.")
++    with closing(get_connection(db, read_only=True)) as conn:
++        version = schema_version(conn)
++        if version not in (1, 2):
++            raise MigrationError("지원하지 않는 DB 스키마입니다.")
++        integrity(conn, version=version)
++        if version == 1:
++            count, _, _ = _choose(conn, super_admin, branch_code)
++        else:
++            count = conn.execute("SELECT count(*) FROM admin_users").fetchone()[0]
++            if super_admin is not None:
++                current = conn.execute("SELECT username FROM admin_users WHERE role='SUPER_ADMIN'").fetchone()
++                if current is None or current[0].lower() != normalize_username(super_admin):
++                    raise MigrationError("이미 적용된 최고 관리자를 변경할 수 없습니다.")
++        return version, count
++
++
++def migrate(db, *, super_admin=None, branch_code=None, backup=None):
++    db = Path(db).expanduser().resolve()
++    if not db.is_file():
++        raise MigrationError("기존 DB 파일을 지정하세요.")
++    with instance_lock(db.with_name(db.name+".rfid-launcher.lock")), closing(get_connection(db)) as conn:
++        conn.execute("BEGIN IMMEDIATE")
++        try:
++            version = schema_version(conn)
++            if version == 2:
++                integrity(conn, version=2)
++                if super_admin is not None:
++                    current = conn.execute("SELECT username FROM admin_users WHERE role='SUPER_ADMIN'").fetchone()
++                    if current is None or current[0].lower() != normalize_username(super_admin):
++                        raise MigrationError("이미 적용된 최고 관리자를 변경할 수 없습니다.")
++                count = conn.execute("SELECT count(*) FROM admin_users").fetchone()[0]
++                conn.rollback()
++                return MigrationResult(False, None, count)
++            integrity(conn, version=1)
++            count, admin_id, branch = _choose(conn, super_admin, branch_code)
++            target = (Path(backup).expanduser().absolute() if backup else
++                      db.with_name(db.stem+".pre_v2_"+datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")+"_"+uuid4().hex[:8]+".db"))
++            _backup(db, target)
++            for sql in ROLE_COLUMNS_SQL:
++                conn.execute(sql)
++            if admin_id is not None:
++                conn.execute("UPDATE admin_users SET role='SUPER_ADMIN',updated_at=unixepoch() WHERE admin_id=?", (admin_id,))
++                AuditRepository(conn).append(
++                    branch_id=branch, actor=AuditActor.system(), action="UPDATE", table="admin_users",
++                    target_id=admin_id, before={"role":"ADMIN","_changed_fields":["role"]},
++                    after={"role":"SUPER_ADMIN","_changed_fields":["role"]},
++                    reason="STEP 18.8.1 최고 관리자 지정 (스키마 마이그레이션)")
++            for sql in ROLE_GUARDS_SQL:
++                conn.execute(sql)
++            conn.execute("PRAGMA user_version=2")
++            integrity(conn, version=2)
++            conn.commit()
++            return MigrationResult(True, target, count)
++        except BaseException:
++            if conn.in_transaction:
++                conn.rollback()
++            raise
+--- /dev/null
++++ b/app/database/admin_roles_schema.py
+@@ -0,0 +1,49 @@
++"""Additive v1 -> v2 DDL; execute statements individually in one transaction."""
++ROLE_COLUMNS_SQL = (
++    "ALTER TABLE admin_users ADD COLUMN role TEXT NOT NULL DEFAULT 'ADMIN' CHECK(role IN ('SUPER_ADMIN','ADMIN'))",
++    "ALTER TABLE admin_users ADD COLUMN deleted_at INTEGER CHECK(deleted_at IS NULL OR deleted_at>=0)",
++    "ALTER TABLE admin_users ADD COLUMN deleted_by TEXT REFERENCES admin_users(admin_id)",
++)
++
++ROLE_GUARDS_SQL = (
++    """CREATE UNIQUE INDEX ux_single_super_admin ON admin_users(role)
++       WHERE role='SUPER_ADMIN'""",
++    """CREATE TRIGGER tr_admin_role_insert BEFORE INSERT ON admin_users
++       BEGIN
++         SELECT CASE WHEN EXISTS(SELECT 1 FROM admin_users
++           WHERE admin_id=NEW.admin_id OR username=NEW.username COLLATE NOCASE)
++           THEN RAISE(ABORT,'Administrator identity is reserved') END;
++         SELECT CASE WHEN NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL
++           THEN RAISE(ABORT,'New administrator cannot be deleted') END;
++         SELECT CASE WHEN NEW.role='SUPER_ADMIN' AND (NEW.is_active<>1 OR
++           EXISTS(SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN'))
++           THEN RAISE(ABORT,'Single active super administrator required') END;
++         SELECT CASE WHEN NEW.role='ADMIN' AND NOT EXISTS(
++           SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN' AND is_active=1)
++           THEN RAISE(ABORT,'Register super administrator first') END;
++       END""",
++    """CREATE TRIGGER tr_admin_role_update BEFORE UPDATE ON admin_users
++       BEGIN
++         SELECT CASE WHEN NEW.role<>OLD.role
++           THEN RAISE(ABORT,'Administrator role is immutable') END;
++         SELECT CASE WHEN NEW.admin_id<>OLD.admin_id
++           THEN RAISE(ABORT,'Administrator identity is immutable') END;
++         SELECT CASE WHEN OLD.role='SUPER_ADMIN' AND
++           (NEW.is_active<>1 OR NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL)
++           THEN RAISE(ABORT,'Super administrator is protected') END;
++         SELECT CASE WHEN OLD.deleted_at IS NOT NULL AND (
++           NEW.deleted_at IS NOT OLD.deleted_at OR NEW.deleted_by IS NOT OLD.deleted_by
++           OR NEW.is_active<>0 OR NEW.username IS NOT OLD.username
++           OR NEW.password_hash IS NOT OLD.password_hash OR NEW.display_name IS NOT OLD.display_name)
++           THEN RAISE(ABORT,'Deleted administrator is immutable') END;
++         SELECT CASE WHEN (NEW.deleted_at IS NULL)<>(NEW.deleted_by IS NULL)
++           OR (NEW.deleted_at IS NOT NULL AND (NEW.is_active<>0 OR NOT EXISTS(
++               SELECT 1 FROM admin_users WHERE admin_id=NEW.deleted_by
++                AND role='SUPER_ADMIN' AND is_active=1)))
++           THEN RAISE(ABORT,'Invalid administrator deletion state') END;
++       END""",
++    """CREATE TRIGGER tr_admin_no_delete BEFORE DELETE ON admin_users
++       BEGIN
++         SELECT RAISE(ABORT,'Physical administrator deletion is prohibited');
++       END""",
++)
+--- /dev/null
++++ b/app/database/schema_v2.sql
+@@ -0,0 +1,654 @@
++-- RFID Attendance / SQLite schema v2 (STEP 18.8.1)
++-- New EMPTY database only. SQLite >= 3.38.0. Runtime sets these per connection.
++PRAGMA foreign_keys = ON;
++PRAGMA journal_mode = WAL;
++PRAGMA synchronous = FULL;
++PRAGMA busy_timeout = 5000;
++BEGIN IMMEDIATE;
++
++CREATE TABLE branches (
++    branch_id TEXT PRIMARY KEY,
++    branch_code TEXT NOT NULL UNIQUE,
++    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
++    timezone TEXT NOT NULL DEFAULT 'Asia/Seoul',
++    currency TEXT NOT NULL DEFAULT 'KRW' CHECK(currency = 'KRW'),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++CREATE TABLE devices (
++    device_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    device_code TEXT NOT NULL,
++    name TEXT NOT NULL,
++    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, device_code), UNIQUE(device_id, branch_id)
++) STRICT;
++
++CREATE TABLE admin_users (
++    admin_id TEXT PRIMARY KEY,
++    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
++    password_hash TEXT NOT NULL,
++    display_name TEXT NOT NULL,
++    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++CREATE TABLE employees (
++    employee_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    employee_code TEXT NOT NULL,
++    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
++    phone TEXT,
++    hired_on TEXT NOT NULL,
++    resigned_on TEXT,
++    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','INACTIVE','RESIGNED')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, employee_code), UNIQUE(employee_id, branch_id),
++    CHECK(resigned_on IS NULL OR resigned_on >= hired_on),
++    CHECK(status <> 'RESIGNED' OR resigned_on IS NOT NULL)
++) STRICT;
++
++CREATE TABLE rfid_cards (
++    card_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    uid TEXT NOT NULL CHECK(length(uid) BETWEEN 1 AND 128),
++    card_number TEXT NOT NULL CHECK(length(trim(card_number)) > 0),
++    status TEXT NOT NULL DEFAULT 'ENABLED' CHECK(status IN ('ENABLED','DISABLED','LOST','RETIRED')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, uid), UNIQUE(card_id, branch_id)
++) STRICT;
++-- Retired/lost physical cards remain in history; a replacement can reuse sticker number.
++CREATE UNIQUE INDEX uq_card_live_number ON rfid_cards(branch_id, card_number)
++    WHERE status IN ('ENABLED','DISABLED');
++
++CREATE TABLE card_assignments (
++    assignment_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    card_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    assigned_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    returned_at INTEGER,
++    assigned_by TEXT NOT NULL REFERENCES admin_users(admin_id),
++    returned_by TEXT REFERENCES admin_users(admin_id),
++    return_reason TEXT,
++    UNIQUE(assignment_id, branch_id),
++    FOREIGN KEY(card_id, branch_id) REFERENCES rfid_cards(card_id, branch_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    CHECK(returned_at IS NULL OR returned_at >= assigned_at),
++    CHECK((returned_at IS NULL AND returned_by IS NULL AND return_reason IS NULL)
++       OR (returned_at IS NOT NULL AND returned_by IS NOT NULL AND length(trim(coalesce(return_reason,''))) > 0))
++) STRICT;
++CREATE UNIQUE INDEX uq_assignment_active_card ON card_assignments(card_id) WHERE returned_at IS NULL;
++CREATE UNIQUE INDEX uq_assignment_active_employee ON card_assignments(employee_id) WHERE returned_at IS NULL;
++CREATE INDEX ix_assignment_employee_history ON card_assignments(employee_id, assigned_at);
++
++CREATE TABLE attendance_events (
++    event_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    device_id TEXT NOT NULL,
++    assignment_id TEXT,
++    raw_uid TEXT NOT NULL,
++    normalized_uid TEXT,
++    tagged_at INTEGER NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    clock_quality TEXT NOT NULL DEFAULT 'LOCAL' CHECK(clock_quality IN ('LOCAL','SUSPECT','VERIFIED')),
++    input_source TEXT NOT NULL DEFAULT 'HID' CHECK(input_source IN ('HID','MANUAL_TEST')),
++    outcome TEXT NOT NULL CHECK(outcome IN ('CHECK_IN','CHECK_OUT','DUPLICATE','UNREGISTERED','INACTIVE','REVIEW','INVALID')),
++    reason TEXT,
++    UNIQUE(event_id, branch_id),
++    FOREIGN KEY(device_id, branch_id) REFERENCES devices(device_id, branch_id),
++    FOREIGN KEY(assignment_id, branch_id) REFERENCES card_assignments(assignment_id, branch_id),
++    CHECK(outcome NOT IN ('CHECK_IN','CHECK_OUT') OR assignment_id IS NOT NULL),
++    CHECK(input_source <> 'MANUAL_TEST' OR outcome IN ('REVIEW','INVALID'))
++) STRICT;
++CREATE INDEX ix_event_device_uid_time ON attendance_events(device_id, normalized_uid, tagged_at);
++CREATE INDEX ix_event_branch_time ON attendance_events(branch_id, tagged_at);
++CREATE INDEX ix_event_assignment ON attendance_events(assignment_id, tagged_at);
++
++CREATE TABLE attendance_records (
++    record_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    work_date TEXT NOT NULL,
++    check_in_at INTEGER NOT NULL,
++    check_out_at INTEGER,
++    check_in_event_id TEXT UNIQUE,
++    check_out_event_id TEXT UNIQUE,
++    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','COMPLETED','REVIEW','VOID')),
++    review_reason TEXT,
++    confirmed_at INTEGER,
++    confirmed_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    UNIQUE(record_id, branch_id, employee_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    FOREIGN KEY(check_in_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
++    FOREIGN KEY(check_out_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
++    CHECK(check_out_at IS NULL OR check_out_at > check_in_at),
++    CHECK(check_out_event_id IS NULL OR check_out_at IS NOT NULL),
++    CHECK(status <> 'OPEN' OR check_out_at IS NULL),
++    CHECK(status <> 'COMPLETED' OR check_out_at IS NOT NULL),
++    CHECK(status NOT IN ('REVIEW','VOID') OR length(trim(coalesce(review_reason,''))) > 0),
++    CHECK(check_in_event_id IS NULL OR check_out_event_id IS NULL OR check_in_event_id <> check_out_event_id),
++    CHECK((confirmed_at IS NULL AND confirmed_by IS NULL) OR
++      (confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL AND status = 'COMPLETED'))
++) STRICT;
++CREATE UNIQUE INDEX uq_employee_open_session ON attendance_records(employee_id)
++    WHERE check_out_at IS NULL AND status <> 'VOID';
++CREATE INDEX ix_records_employee_date ON attendance_records(employee_id, work_date, check_in_at);
++CREATE INDEX ix_records_branch_date ON attendance_records(branch_id, work_date);
++CREATE INDEX ix_records_review ON attendance_records(branch_id, status) WHERE status IN ('OPEN','REVIEW');
++
++CREATE TABLE attendance_event_reviews (
++    review_id TEXT PRIMARY KEY,
++    event_id TEXT NOT NULL REFERENCES attendance_events(event_id),
++    record_id TEXT REFERENCES attendance_records(record_id),
++    admin_id TEXT NOT NULL REFERENCES admin_users(admin_id),
++    resolution TEXT NOT NULL CHECK(resolution IN ('LINKED','IGNORED','REOPENED','NOTE')),
++    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++CREATE INDEX ix_event_reviews ON attendance_event_reviews(event_id, created_at);
++
++CREATE TABLE break_records (
++    break_id TEXT PRIMARY KEY,
++    record_id TEXT NOT NULL REFERENCES attendance_records(record_id),
++    start_at INTEGER,
++    end_at INTEGER,
++    duration_seconds INTEGER NOT NULL CHECK(duration_seconds > 0),
++    source TEXT NOT NULL CHECK(source IN ('MANUAL','TAG','CONFIRMED_SCHEDULE')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK((start_at IS NULL AND end_at IS NULL) OR
++      (start_at IS NOT NULL AND end_at IS NOT NULL AND end_at > start_at
++       AND duration_seconds = end_at - start_at))
++) STRICT;
++CREATE INDEX ix_break_record ON break_records(record_id, start_at);
++
++CREATE TABLE employment_terms (
++    term_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    effective_from TEXT NOT NULL,
++    effective_to TEXT,
++    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
++    schedule_type TEXT NOT NULL CHECK(schedule_type IN ('FIXED','VARIABLE')),
++    weekly_contract_seconds INTEGER CHECK(weekly_contract_seconds IS NULL OR weekly_contract_seconds BETWEEN 0 AND 144000),
++    weekly_contract_days INTEGER CHECK(weekly_contract_days IS NULL OR weekly_contract_days BETWEEN 1 AND 7),
++    normal_worker_days_per_week INTEGER CHECK(normal_worker_days_per_week IS NULL OR normal_worker_days_per_week BETWEEN 1 AND 7),
++    week_start_weekday INTEGER NOT NULL DEFAULT 0 CHECK(week_start_weekday BETWEEN 0 AND 6),
++    weekly_rest_weekday INTEGER CHECK(weekly_rest_weekday IS NULL OR weekly_rest_weekday BETWEEN 0 AND 6),
++    note TEXT,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, effective_from),
++    CHECK(effective_to IS NULL OR effective_to > effective_from),
++    CHECK(schedule_type <> 'FIXED' OR (weekly_contract_seconds IS NOT NULL AND weekly_contract_days IS NOT NULL))
++) STRICT;
++
++CREATE TABLE work_schedules (
++    schedule_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    work_date TEXT NOT NULL,
++    start_at INTEGER NOT NULL,
++    end_at INTEGER NOT NULL,
++    planned_break_seconds INTEGER NOT NULL DEFAULT 0 CHECK(planned_break_seconds >= 0),
++    contracted_seconds INTEGER NOT NULL CHECK(contracted_seconds >= 0),
++    schedule_kind TEXT NOT NULL DEFAULT 'CONTRACTED' CHECK(schedule_kind IN ('CONTRACTED','EXTRA')),
++    status TEXT NOT NULL DEFAULT 'PLANNED' CHECK(status IN ('PLANNED','CANCELLED')),
++    note TEXT,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK(end_at > start_at),
++    CHECK(planned_break_seconds <= end_at - start_at),
++    CHECK(contracted_seconds <= end_at - start_at - planned_break_seconds),
++    CHECK(schedule_kind <> 'EXTRA' OR contracted_seconds = 0)
++) STRICT;
++CREATE INDEX ix_schedule_employee_date ON work_schedules(employee_id, work_date);
++
++-- Explicit daily assessment for absence/leave; no tag alone is not a confirmed absence.
++CREATE TABLE work_day_status (
++    day_status_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    work_date TEXT NOT NULL,
++    day_type TEXT NOT NULL CHECK(day_type IN ('CONTRACTED','EXTRA','OFF','WEEKLY_REST','HOLIDAY')),
++    attendance_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(attendance_status IN
++        ('PENDING','WORKED','ABSENT','APPROVED_LEAVE','PAID_LEAVE','NOT_REQUIRED','REVIEW')),
++    counts_as_attended INTEGER CHECK(counts_as_attended IN (0,1)),
++    reason TEXT,
++    reviewed_at INTEGER,
++    reviewed_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, work_date),
++    CHECK((reviewed_at IS NULL AND reviewed_by IS NULL) OR
++       (reviewed_at IS NOT NULL AND reviewed_by IS NOT NULL)),
++    CHECK(attendance_status NOT IN ('PENDING','REVIEW') OR counts_as_attended IS NULL)
++) STRICT;
++
++CREATE TABLE minimum_wages (
++    wage_rule_id TEXT PRIMARY KEY,
++    effective_from TEXT NOT NULL UNIQUE,
++    effective_to TEXT NOT NULL,
++    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
++    source_url TEXT NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK(effective_to > effective_from)
++) STRICT;
++
++CREATE TABLE weekly_allowances (
++    allowance_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    week_start TEXT NOT NULL,
++    week_end TEXT NOT NULL,
++    rest_date TEXT,
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    avg_contract_seconds INTEGER CHECK(avg_contract_seconds >= 0),
++    contracted_days INTEGER CHECK(contracted_days >= 0),
++    attended_days INTEGER CHECK(attended_days >= 0),
++    eligibility TEXT NOT NULL CHECK(eligibility IN ('ELIGIBLE','INELIGIBLE','REVIEW')),
++    paid_seconds INTEGER CHECK(paid_seconds >= 0),
++    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
++    amount_krw INTEGER CHECK(amount_krw >= 0),
++    rule_version TEXT NOT NULL,
++    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
++    reason TEXT NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, week_start, revision),
++    CHECK(week_end = date(week_start,'+7 days')),
++    CHECK(rest_date IS NULL OR (rest_date >= week_start AND rest_date < week_end)),
++    CHECK(attended_days IS NULL OR contracted_days IS NULL OR attended_days <= contracted_days),
++    CHECK(eligibility <> 'ELIGIBLE' OR (paid_seconds IS NOT NULL AND hourly_wage_krw IS NOT NULL AND amount_krw IS NOT NULL)),
++    CHECK(eligibility <> 'INELIGIBLE' OR (paid_seconds IS 0 AND amount_krw IS 0)),
++    CHECK(eligibility <> 'REVIEW' OR amount_krw IS NULL)
++) STRICT;
++
++CREATE TABLE payroll (
++    payroll_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    period_start TEXT NOT NULL,
++    period_end TEXT NOT NULL,
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    supersedes_payroll_id TEXT REFERENCES payroll(payroll_id),
++    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK(status IN ('DRAFT','FINAL')),
++    calc_rule_version TEXT NOT NULL,
++    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
++    gross_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(gross_amount_krw >= 0),
++    deduction_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(deduction_amount_krw >= 0),
++    net_amount_krw INTEGER NOT NULL DEFAULT 0,
++    finalized_at INTEGER,
++    finalized_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, period_start, period_end, revision),
++    UNIQUE(payroll_id, branch_id, employee_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    CHECK(period_end > period_start),
++    CHECK(net_amount_krw = gross_amount_krw - deduction_amount_krw),
++    CHECK(net_amount_krw >= 0),
++    CHECK((status = 'DRAFT' AND finalized_at IS NULL AND finalized_by IS NULL)
++       OR (status = 'FINAL' AND finalized_at IS NOT NULL AND finalized_by IS NOT NULL)),
++    CHECK((revision = 1 AND supersedes_payroll_id IS NULL) OR
++       (revision > 1 AND supersedes_payroll_id IS NOT NULL))
++) STRICT;
++CREATE INDEX ix_payroll_employee_period ON payroll(employee_id, period_start, period_end);
++
++CREATE TABLE payroll_items (
++    item_id TEXT PRIMARY KEY,
++    payroll_id TEXT NOT NULL REFERENCES payroll(payroll_id),
++    item_type TEXT NOT NULL CHECK(item_type IN
++       ('BASE','WEEKLY_HOLIDAY','NIGHT_PREMIUM','OVERTIME_PREMIUM','HOLIDAY_PREMIUM','PAID_LEAVE','OTHER_EARNING','DEDUCTION','EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT')),
++    category TEXT NOT NULL CHECK(category IN ('EARNING','DEDUCTION')),
++    description TEXT NOT NULL,
++    source_record_id TEXT REFERENCES attendance_records(record_id),
++    source_allowance_id TEXT REFERENCES weekly_allowances(allowance_id),
++    units_seconds INTEGER CHECK(units_seconds >= 0),
++    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
++    rate_basis_points INTEGER CHECK(rate_basis_points >= 0),
++    amount_krw INTEGER NOT NULL,
++    calculation_json TEXT NOT NULL CHECK(json_valid(calculation_json)),
++    CHECK((item_type IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'DEDUCTION')
++       OR (item_type NOT IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'EARNING')),
++    CHECK(item_type IN ('EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT') OR amount_krw >= 0),
++    CHECK(source_record_id IS NULL OR source_allowance_id IS NULL)
++) STRICT;
++CREATE INDEX ix_item_payroll ON payroll_items(payroll_id);
++
++CREATE TABLE audit_logs (
++    audit_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    admin_id TEXT REFERENCES admin_users(admin_id),
++    actor_type TEXT NOT NULL CHECK(actor_type IN ('ADMIN','SYSTEM')),
++    action TEXT NOT NULL,
++    target_table TEXT NOT NULL,
++    target_id TEXT NOT NULL,
++    before_json TEXT CHECK(before_json IS NULL OR json_valid(before_json)),
++    after_json TEXT CHECK(after_json IS NULL OR json_valid(after_json)),
++    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK((actor_type = 'ADMIN' AND admin_id IS NOT NULL) OR (actor_type = 'SYSTEM' AND admin_id IS NULL))
++) STRICT;
++CREATE INDEX ix_audit_target ON audit_logs(target_table, target_id, created_at);
++
++CREATE TABLE app_settings (
++    setting_key TEXT PRIMARY KEY,
++    value_json TEXT NOT NULL CHECK(json_valid(value_json)),
++    note TEXT,
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++-- Reserved for Project B. No automatic enqueue or network activity in local-only v1.
++CREATE TABLE sync_outbox (
++    outbox_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    entity_type TEXT NOT NULL,
++    entity_id TEXT NOT NULL,
++    entity_revision INTEGER NOT NULL CHECK(entity_revision >= 1),
++    operation TEXT NOT NULL CHECK(operation IN ('UPSERT','VOID')),
++    payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
++    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','SYNCED','FAILED','CONFLICT')),
++    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    next_attempt_at INTEGER,
++    synced_at INTEGER,
++    last_error TEXT,
++    UNIQUE(branch_id, entity_type, entity_id, entity_revision),
++    CHECK(status <> 'SYNCED' OR synced_at IS NOT NULL)
++) STRICT;
++CREATE INDEX ix_outbox_pending ON sync_outbox(status, next_attempt_at);
++
++-- Original event, review and audit records are append-only under normal SQL access.
++CREATE TRIGGER attendance_events_no_update BEFORE UPDATE ON attendance_events
++BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
++CREATE TRIGGER attendance_events_no_delete BEFORE DELETE ON attendance_events
++BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
++CREATE TRIGGER event_reviews_no_update BEFORE UPDATE ON attendance_event_reviews
++BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
++CREATE TRIGGER event_reviews_no_delete BEFORE DELETE ON attendance_event_reviews
++BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
++CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_logs
++BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
++CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_logs
++BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
++
++-- Keep payroll inputs and final snapshots. Corrections use a new payroll revision.
++CREATE TRIGGER payroll_final_no_update BEFORE UPDATE ON payroll WHEN OLD.status = 'FINAL'
++BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
++CREATE TRIGGER payroll_final_no_delete BEFORE DELETE ON payroll WHEN OLD.status = 'FINAL'
++BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
++CREATE TRIGGER payroll_draft_insert BEFORE INSERT ON payroll WHEN NEW.status <> 'DRAFT'
++BEGIN SELECT RAISE(ABORT,'create payroll as DRAFT first'); END;
++CREATE TRIGGER payroll_item_no_insert BEFORE INSERT ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = NEW.payroll_id AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_item_no_update BEFORE UPDATE ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id IN (OLD.payroll_id,NEW.payroll_id) AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_item_no_delete BEFORE DELETE ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = OLD.payroll_id AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_validate_final BEFORE UPDATE OF status ON payroll
++WHEN NEW.status = 'FINAL'
++BEGIN
++  SELECT CASE WHEN NEW.gross_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'EARNING'),0)
++       OR NEW.deduction_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'DEDUCTION'),0)
++    THEN RAISE(ABORT,'payroll totals do not match items') END;
++  SELECT CASE WHEN NEW.revision > 1 AND NOT EXISTS(
++    SELECT 1 FROM payroll p WHERE p.payroll_id = NEW.supersedes_payroll_id AND p.employee_id = NEW.employee_id
++      AND p.branch_id = NEW.branch_id AND p.period_start = NEW.period_start AND p.period_end = NEW.period_end
++      AND p.revision = NEW.revision-1 AND p.status = 'FINAL')
++    THEN RAISE(ABORT,'invalid prior final payroll revision') END;
++END;
++
++-- Stable identity and non-overlapping effective date intervals.
++CREATE TRIGGER cards_identity_no_update BEFORE UPDATE ON rfid_cards
++WHEN OLD.uid <> NEW.uid OR OLD.branch_id <> NEW.branch_id
++BEGIN SELECT RAISE(ABORT,'create a new physical card for a different UID'); END;
++CREATE TRIGGER assignment_identity_no_update BEFORE UPDATE ON card_assignments
++WHEN OLD.card_id <> NEW.card_id OR OLD.employee_id <> NEW.employee_id OR OLD.branch_id <> NEW.branch_id
++  OR OLD.assigned_at <> NEW.assigned_at OR OLD.returned_at IS NOT NULL
++BEGIN SELECT RAISE(ABORT,'card assignment history is immutable after return'); END;
++CREATE TRIGGER assignment_valid_insert BEFORE INSERT ON card_assignments
++BEGIN
++  SELECT CASE WHEN NEW.returned_at IS NULL AND NOT EXISTS(
++    SELECT 1 FROM rfid_cards c JOIN employees e ON e.branch_id=c.branch_id
++       WHERE c.card_id=NEW.card_id AND e.employee_id=NEW.employee_id
++       AND c.status='ENABLED' AND e.status='ACTIVE')
++    THEN RAISE(ABORT,'active employee and enabled card required') END;
++  SELECT CASE WHEN EXISTS(SELECT 1 FROM card_assignments a
++    WHERE (a.card_id=NEW.card_id OR a.employee_id=NEW.employee_id)
++      AND NEW.assigned_at < coalesce(a.returned_at,9223372036854775807)
++      AND a.assigned_at < coalesce(NEW.returned_at,9223372036854775807))
++    THEN RAISE(ABORT,'assignment periods overlap') END;
++END;
++CREATE TRIGGER cards_close_assignment_first BEFORE UPDATE OF status ON rfid_cards
++WHEN NEW.status IN ('LOST','RETIRED') AND EXISTS(SELECT 1 FROM card_assignments WHERE card_id=OLD.card_id AND returned_at IS NULL)
++BEGIN SELECT RAISE(ABORT,'return assignment before retiring or losing card'); END;
++CREATE TRIGGER employee_close_assignment_first BEFORE UPDATE OF status ON employees
++WHEN NEW.status='RESIGNED' AND EXISTS(SELECT 1 FROM card_assignments WHERE employee_id=OLD.employee_id AND returned_at IS NULL)
++BEGIN SELECT RAISE(ABORT,'return assignment before resignation'); END;
++
++CREATE TRIGGER employment_terms_overlap_insert BEFORE INSERT ON employment_terms
++WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id
++  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
++  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
++BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
++CREATE TRIGGER employment_terms_overlap_update BEFORE UPDATE ON employment_terms
++WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id AND t.term_id<>OLD.term_id
++  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
++  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
++BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
++CREATE TRIGGER minimum_wage_overlap_insert BEFORE INSERT ON minimum_wages
++WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
++BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
++CREATE TRIGGER minimum_wage_overlap_update BEFORE UPDATE ON minimum_wages
++WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE w.wage_rule_id<>OLD.wage_rule_id
++  AND NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
++BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
++
++-- Sessions may cross midnight, but cannot overlap for the same employee.
++CREATE TRIGGER attendance_no_overlap_insert BEFORE INSERT ON attendance_records
++WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
++  WHERE r.employee_id=NEW.employee_id AND r.status<>'VOID'
++  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
++  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
++BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
++CREATE TRIGGER attendance_no_overlap_update BEFORE UPDATE ON attendance_records
++WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
++  WHERE r.employee_id=NEW.employee_id AND r.record_id<>OLD.record_id AND r.status<>'VOID'
++  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
++  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
++BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
++CREATE TRIGGER attendance_no_delete BEFORE DELETE ON attendance_records
++BEGIN SELECT RAISE(ABORT,'void attendance rather than deleting'); END;
++CREATE TRIGGER attendance_identity_guard BEFORE UPDATE ON attendance_records
++WHEN OLD.employee_id<>NEW.employee_id OR OLD.branch_id<>NEW.branch_id
++BEGIN SELECT RAISE(ABORT,'void incorrect employee record and create replacement'); END;
++CREATE TRIGGER attendance_confirmed_edit_guard BEFORE UPDATE ON attendance_records
++WHEN OLD.confirmed_at IS NOT NULL AND (
++  NEW.work_date<>OLD.work_date OR NEW.check_in_at<>OLD.check_in_at OR NEW.check_out_at IS NOT OLD.check_out_at
++  OR NEW.check_in_event_id IS NOT OLD.check_in_event_id OR NEW.check_out_event_id IS NOT OLD.check_out_event_id
++  OR NEW.status<>OLD.status)
++BEGIN SELECT RAISE(ABORT,'unconfirm before changing confirmed attendance'); END;
++
++-- Breaks must fit within their closed session and cannot overlap when timed.
++CREATE TRIGGER break_validate_insert BEFORE INSERT ON break_records
++BEGIN
++  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
++    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
++    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
++    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id),0)<=r.check_out_at-r.check_in_at)
++    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
++  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
++    WHERE b.record_id=NEW.record_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
++    THEN RAISE(ABORT,'timed breaks overlap') END;
++END;
++CREATE TRIGGER break_validate_update BEFORE UPDATE ON break_records
++BEGIN
++  SELECT CASE WHEN OLD.record_id<>NEW.record_id THEN RAISE(ABORT,'break record cannot change session') END;
++  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
++    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
++    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
++    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id AND break_id<>OLD.break_id),0)<=r.check_out_at-r.check_in_at)
++    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
++  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
++    WHERE b.record_id=NEW.record_id AND b.break_id<>OLD.break_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
++    THEN RAISE(ABORT,'timed breaks overlap') END;
++END;
++CREATE TRIGGER break_validate_delete BEFORE DELETE ON break_records
++WHEN EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=OLD.record_id AND r.confirmed_at IS NOT NULL)
++BEGIN SELECT RAISE(ABORT,'unconfirm before changing breaks'); END;
++CREATE TRIGGER attendance_break_bounds_update BEFORE UPDATE OF check_in_at,check_out_at ON attendance_records
++WHEN EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id)
++BEGIN
++  SELECT CASE WHEN NEW.check_out_at IS NULL
++     OR NEW.check_out_at-NEW.check_in_at < (SELECT sum(duration_seconds) FROM break_records WHERE record_id=OLD.record_id)
++     OR EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id AND b.start_at IS NOT NULL
++          AND (b.start_at<NEW.check_in_at OR b.end_at>NEW.check_out_at))
++  THEN RAISE(ABORT,'existing breaks no longer fit revised session') END;
++END;
++
++CREATE TRIGGER attendance_event_link_insert BEFORE INSERT ON attendance_records
++BEGIN
++  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
++    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
++  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
++    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
++END;
++CREATE TRIGGER payroll_item_source_insert BEFORE INSERT ON payroll_items
++BEGIN
++  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
++    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
++  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
++    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
++END;
++
++CREATE TRIGGER attendance_event_link_update BEFORE UPDATE ON attendance_records
++BEGIN
++  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
++    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
++  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
++    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
++END;
++CREATE TRIGGER payroll_item_source_update BEFORE UPDATE ON payroll_items
++BEGIN
++  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
++    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
++  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
++    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
++END;
++
++-- Net time is derived; no duplicate stored duration that could become stale.
++CREATE VIEW v_attendance_summary AS
++SELECT r.record_id, r.branch_id, r.employee_id, e.employee_code, e.name AS employee_name,
++ r.work_date, r.check_in_at, r.check_out_at, r.status, r.confirmed_at,
++ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at END AS gross_seconds,
++ coalesce(b.break_seconds,0) AS break_seconds,
++ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at-coalesce(b.break_seconds,0) END AS worked_seconds,
++ coalesce(b.untimed_breaks,0) AS untimed_breaks,
++ r.revision
++FROM attendance_records r JOIN employees e ON e.employee_id=r.employee_id
++LEFT JOIN (SELECT record_id, sum(duration_seconds) AS break_seconds,
++ sum(CASE WHEN start_at IS NULL THEN 1 ELSE 0 END) AS untimed_breaks FROM break_records GROUP BY record_id) b
++ ON b.record_id=r.record_id;
++
++CREATE VIEW v_card_registry AS
++SELECT c.card_id,c.branch_id,c.uid,c.card_number,c.status AS card_status,
++ a.assignment_id,e.employee_id,e.name,e.phone,e.status AS employee_status,
++ CASE WHEN c.status<>'ENABLED' THEN c.status
++      WHEN a.assignment_id IS NULL THEN 'AVAILABLE'
++      WHEN e.status<>'ACTIVE' THEN 'EMPLOYEE_INACTIVE'
++      ELSE 'ASSIGNED' END AS display_status
++FROM rfid_cards c LEFT JOIN card_assignments a ON a.card_id=c.card_id AND a.returned_at IS NULL
++LEFT JOIN employees e ON e.employee_id=a.employee_id;
++
++CREATE VIEW v_latest_final_payroll AS
++SELECT p.* FROM payroll p WHERE p.status='FINAL'
++AND NOT EXISTS(SELECT 1 FROM payroll q WHERE q.employee_id=p.employee_id
++ AND q.period_start=p.period_start AND q.period_end=p.period_end
++ AND q.status='FINAL' AND q.revision>p.revision);
++
++INSERT INTO minimum_wages(wage_rule_id,effective_from,effective_to,hourly_wage_krw,source_url) VALUES
++ ('b93cf0ef-7891-47ee-a301-2e115b754160','2026-01-01','2027-01-01',10320,'https://www.law.go.kr/flDownload.do?flSeq=155278071'),
++ ('b93cf0ef-7891-47ee-a301-2e115b754161','2027-01-01','2028-01-01',10700,'https://www.law.go.kr/LSW/flDownload.do?flSeq=167847381');
++
++INSERT INTO app_settings(setting_key,value_json,note) VALUES
++ ('duplicate_window_seconds','3','Per UID, initial default'),
++ ('review_session_max_seconds','57600','16-hour anomaly threshold, not a legal limit'),
++ ('backup_retention_days','30','Backup rotation only; not legal data retention'),
++ ('timezone','"Asia/Seoul"','Local display and work date'),
++ ('sync_enabled','false','Project B not connected');
++
++
++-- Administrator role extension (fresh EMPTY DB).
++ALTER TABLE admin_users ADD COLUMN role TEXT NOT NULL DEFAULT 'ADMIN' CHECK(role IN ('SUPER_ADMIN','ADMIN'));
++
++ALTER TABLE admin_users ADD COLUMN deleted_at INTEGER CHECK(deleted_at IS NULL OR deleted_at>=0);
++
++ALTER TABLE admin_users ADD COLUMN deleted_by TEXT REFERENCES admin_users(admin_id);
++
++CREATE UNIQUE INDEX ux_single_super_admin ON admin_users(role)
++       WHERE role='SUPER_ADMIN';
++
++CREATE TRIGGER tr_admin_role_insert BEFORE INSERT ON admin_users
++       BEGIN
++         SELECT CASE WHEN EXISTS(SELECT 1 FROM admin_users
++           WHERE admin_id=NEW.admin_id OR username=NEW.username COLLATE NOCASE)
++           THEN RAISE(ABORT,'Administrator identity is reserved') END;
++         SELECT CASE WHEN NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL
++           THEN RAISE(ABORT,'New administrator cannot be deleted') END;
++         SELECT CASE WHEN NEW.role='SUPER_ADMIN' AND (NEW.is_active<>1 OR
++           EXISTS(SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN'))
++           THEN RAISE(ABORT,'Single active super administrator required') END;
++         SELECT CASE WHEN NEW.role='ADMIN' AND NOT EXISTS(
++           SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN' AND is_active=1)
++           THEN RAISE(ABORT,'Register super administrator first') END;
++       END;
++
++CREATE TRIGGER tr_admin_role_update BEFORE UPDATE ON admin_users
++       BEGIN
++         SELECT CASE WHEN NEW.role<>OLD.role
++           THEN RAISE(ABORT,'Administrator role is immutable') END;
++         SELECT CASE WHEN NEW.admin_id<>OLD.admin_id
++           THEN RAISE(ABORT,'Administrator identity is immutable') END;
++         SELECT CASE WHEN OLD.role='SUPER_ADMIN' AND
++           (NEW.is_active<>1 OR NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL)
++           THEN RAISE(ABORT,'Super administrator is protected') END;
++         SELECT CASE WHEN OLD.deleted_at IS NOT NULL AND (
++           NEW.deleted_at IS NOT OLD.deleted_at OR NEW.deleted_by IS NOT OLD.deleted_by
++           OR NEW.is_active<>0 OR NEW.username IS NOT OLD.username
++           OR NEW.password_hash IS NOT OLD.password_hash OR NEW.display_name IS NOT OLD.display_name)
++           THEN RAISE(ABORT,'Deleted administrator is immutable') END;
++         SELECT CASE WHEN (NEW.deleted_at IS NULL)<>(NEW.deleted_by IS NULL)
++           OR (NEW.deleted_at IS NOT NULL AND (NEW.is_active<>0 OR NOT EXISTS(
++               SELECT 1 FROM admin_users WHERE admin_id=NEW.deleted_by
++                AND role='SUPER_ADMIN' AND is_active=1)))
++           THEN RAISE(ABORT,'Invalid administrator deletion state') END;
++       END;
++
++CREATE TRIGGER tr_admin_no_delete BEFORE DELETE ON admin_users
++       BEGIN
++         SELECT RAISE(ABORT,'Physical administrator deletion is prohibited');
++       END;
++
++PRAGMA user_version = 2;
++COMMIT;
+--- /dev/null
++++ b/app/database/schema_versions.py
+@@ -0,0 +1,26 @@
++"""Attendance schema compatibility and administrator security version."""
++LEGACY_SCHEMA_VERSION = 1
++CURRENT_SCHEMA_VERSION = 2
++SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2})
++ADMIN_ROLE_COLUMNS = frozenset({"role", "deleted_at", "deleted_by"})
++ROLE_OBJECTS = frozenset({
++    ("index", "ux_single_super_admin"),
++    ("trigger", "tr_admin_role_insert"),
++    ("trigger", "tr_admin_role_update"),
++    ("trigger", "tr_admin_no_delete"),
++})
++
++
++def schema_version(conn):
++    return conn.execute("PRAGMA user_version").fetchone()[0]
++
++
++def role_schema_complete(conn):
++    columns = {r[1] for r in conn.execute("PRAGMA table_info(admin_users)")}
++    objects = {tuple(r) for r in conn.execute("SELECT type,name FROM sqlite_schema")}
++    return ADMIN_ROLE_COLUMNS <= columns and ROLE_OBJECTS <= objects
++
++
++def supports_attendance_schema(conn):
++    version = schema_version(conn)
++    return version == 1 or (version == 2 and role_schema_complete(conn))
+--- a/app/employee_gui/operations.py
++++ b/app/employee_gui/operations.py
+@@ -104,7 +104,7 @@
+     def start(self, session):
+         self.db_ready = True
+         self.clock_hold = session.initial_clock_hold
+-        self.info("DB_READY schema=1 mode=%s sound=%s", session.input_source,
++        self.info("DB_READY schema=%s mode=%s sound=%s", getattr(session,"schema_version",1), session.input_source,
+                   "ON" if self.audio.enabled else "OFF")
+         if self.clock_hold:
+             self.warning("CLOCK_HOLD_ACTIVE")
+--- a/app/employee_gui/session.py
++++ b/app/employee_gui/session.py
+@@ -2,6 +2,7 @@
+ from concurrent.futures import ThreadPoolExecutor
+ from contextlib import contextmanager, nullcontext
+ from app.database.connection import get_connection
++from app.database.schema_versions import supports_attendance_schema, schema_version
+ from app.infrastructure.cli_deployment import DeploymentError
+ from app.infrastructure.attendance_recovery import verify_start
+ from app.services.attendance_service import AttendanceService
+@@ -23,6 +24,9 @@
+     def _open(self):
+         conn = get_connection(self.config.db)
+         try:
++            if not supports_attendance_schema(conn):
++                raise DeploymentError("Unsupported schema version")
++            self.schema_version = schema_version(conn)
+             row = conn.execute("""SELECT b.branch_id,d.device_id,d.is_active,b.timezone
+                 FROM branches b JOIN devices d ON d.branch_id=b.branch_id
+                 WHERE b.branch_code=? AND d.device_code=?""",
+--- a/app/gui/admin_accounts_view.py
++++ b/app/gui/admin_accounts_view.py
+@@ -8,11 +8,11 @@
+ 
+ from app.gui.components.widgets import button, entry, label, panel, set_invalid
+ from app.gui.components.table import DataTable, TableColumn
+-from app.gui.components.dialogs import confirm_save
++from app.gui.components.dialogs import confirm_save, confirm_delete
+ from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS
+ from app.models.auth import (
+     AdminAccount, AuthError, DuplicateAdminUsername, RegistrationInputError,
+-    PasswordConfirmationError, PasswordPolicyError,
++    PasswordConfirmationError, PasswordPolicyError, SUPER_ADMIN, ADMIN,
+ )
+ 
+ _KST = timezone(timedelta(hours=9))
+@@ -22,6 +22,7 @@
+     TableColumn("state", "상태", 95, 75, "center"),
+     TableColumn("created", "등록 시각 (KST)", 170, 135),
+     TableColumn("updated", "변경 시각 (KST)", 170, 135),
++    TableColumn("role", "권한", 105, 85, "center"),
+ )
+ 
+ 
+@@ -39,20 +40,21 @@
+          (account.username, account.display_name,
+           ("활성" if account.is_active else "비활성") +
+           (" · 본인" if account.admin_id == own_id else ""),
+-          _time_text(account.created_at), _time_text(account.updated_at)))
++          _time_text(account.created_at), _time_text(account.updated_at),
++          "최고 관리자" if account.role == SUPER_ADMIN else "일반 관리자"))
+         for account in accounts
+     ]
+ 
+ 
+ def state_actions(account, active_count):
+     """A UI hint only; the service rechecks the actual DB under the write lock."""
+-    if account is None:
++    if account is None or account.role == SUPER_ADMIN or account.deleted_at is not None:
+         return False, False
+     return not account.is_active, account.is_active and active_count > 1
+ 
+ 
+ class AdminAccountsDialog(tk.Toplevel):
+-    def __init__(self, root, theme, session, *, on_list, on_register, on_set_active):
++    def __init__(self, root, theme, session, *, on_list, on_register, on_set_active, on_delete=None):
+         super().__init__(root)
+         self.withdraw()
+         self.title("관리자 계정 관리")
+@@ -63,6 +65,7 @@
+         self.on_list = on_list
+         self.on_register = on_register
+         self.on_set_active = on_set_active
++        self.on_delete = on_delete
+         self._accounts = {}
+         self._ready = False
+         self._busy = False
+@@ -90,6 +93,10 @@
+         actions.grid(row=3, column=0, sticky="ew", padx=18, pady=(10, 12))
+         self.refresh_button = button(actions, "새로고침", self.refresh, variant="secondary")
+         self.refresh_button.pack(side="left")
++        self.delete_button = None
++        if on_delete is not None and session.role == SUPER_ADMIN:
++            self.delete_button = button(actions, "계정 삭제", self._delete, variant="danger")
++            self.delete_button.pack(side="right", padx=(8, 0))
+         self.disable_button = button(actions, "비활성화", lambda: self._change_state(False), variant="danger")
+         self.disable_button.pack(side="right", padx=(8, 0))
+         self.enable_button = button(actions, "활성화", lambda: self._change_state(True), variant="secondary")
+@@ -158,7 +165,13 @@
+             (self.disable_button, self._ready and not self._busy and deactivate),
+         ):
+             control.state(["!disabled" if enabled else "disabled"])
+-        if selected and selected.is_active and active_count <= 1:
++        if self.delete_button is not None:
++            allowed = (self._ready and not self._busy and selected is not None
++                       and selected.role == ADMIN and selected.deleted_at is None)
++            self.delete_button.state(["!disabled" if allowed else "disabled"])
++        if selected and selected.role == SUPER_ADMIN:
++            text = "최고 관리자 계정은 비활성화하거나 삭제할 수 없습니다."
++        elif selected and selected.is_active and active_count <= 1:
+             text = "마지막 활성 관리자 계정은 비활성화할 수 없습니다."
+         elif selected:
+             text = f"선택된 관리자: {selected.username}" + (
+@@ -302,3 +315,39 @@
+             return
+         self._uncertain()
+         self._update_controls()
++
++    def _delete(self):
++        if self._busy or not self._ready or self.on_delete is None or self.session.role != SUPER_ADMIN:
++            return
++        target = self._selected()
++        if target is None or target.role != ADMIN or target.deleted_at is not None:
++            return
++        self._busy = True
++        self._update_controls()
++        self._clear_secrets()
++        try:
++            confirmed = confirm_delete(self, self.theme,
++                f"{target.username} 계정을 삭제하시겠습니까?\n"
++                "목록에서 제외되며 로그인 및 아이디 재사용이 불가능합니다. 기존 감사 이력은 보존됩니다.",
++                title="관리자 계정 삭제")
++        except tk.TclError:
++            confirmed = False
++        if not self._alive():
++            return
++        if not confirmed:
++            self._busy = False
++            self._update_controls()
++            return
++        result = self._invoke(lambda: self.on_delete(target.admin_id))
++        if not self._alive():
++            return
++        self._busy = False
++        if result is True:
++            self.refresh("관리자 계정이 삭제되었습니다.")
++        elif isinstance(result, AuthError):
++            self.refresh()
++            if self._alive() and self._ready:
++                self._status(str(result), error=True)
++        else:
++            self._uncertain()
++        self._update_controls()
+--- a/app/gui/application.py
++++ b/app/gui/application.py
+@@ -4,7 +4,7 @@
+ 
+ from app.gui.navigation import NavigationModel
+ from app.gui.page_navigator import PageNavigator, PageTransitionError, PageRecoveryError
+-from app.models.auth import AdminSession, AuthError, AuthUnavailable, SessionRequired
++from app.models.auth import AdminSession, AuthError, AuthUnavailable, SessionRequired, can_manage_accounts, SUPER_ADMIN
+ from app.gui.page_registry import build_page_factories
+ from app.gui.theme import BG, Theme
+ from app.gui.components.header import HeaderAction
+@@ -18,7 +18,8 @@
+     def compact(value, length):
+         safe = "".join(c if c.isprintable() else " " for c in value)
+         return safe if len(safe) <= length else safe[:length-1] + "…"
+-    return f"관리자: {compact(session.display_name, 16)} ({compact(session.username, 16)})"
++    caption = "최고 관리자" if session.role == SUPER_ADMIN else "관리자"
++    return f"{caption}: {compact(session.display_name, 16)} ({compact(session.username, 16)})"
+ 
+ 
+ class AdminApplication(tk.Frame):
+@@ -38,7 +39,8 @@
+         self.authorize = authorize
+         self.on_logout = on_logout
+         self.on_change_password = on_change_password
+-        self.on_manage_accounts = on_manage_accounts
++        self.on_manage_accounts = (on_manage_accounts if not isinstance(session, AdminSession)
++                                   or can_manage_accounts(session.role) else None)
+         self._access_failed = False
+         self._closed = False
+         self._denial_job = None
+--- a/app/gui/auth_controller.py
++++ b/app/gui/auth_controller.py
+@@ -8,7 +8,7 @@
+ from app.gui.admin_accounts_view import AdminAccountsDialog
+ from app.gui.session_activity import SessionActivityTracker
+ from app.models.auth import (AuthError, AuthSetupRequired, AuthUnavailable,
+-                             RegistrationClosed, SessionRequired)
++                             RegistrationClosed, SessionRequired, AdminPermissionDenied, can_manage_accounts, SUPER_ADMIN)
+ 
+ 
+ SESSION_CHECK_INTERVAL_MS = 5000
+@@ -189,7 +189,8 @@
+                 self.root, authorize=access.require_session,
+                 on_logout=lambda message="로그아웃되었습니다. 다시 로그인하세요.": self._logout_bound(access, message),
+                 on_change_password=lambda: self.open_change(expected_access=access),
+-                on_manage_accounts=lambda: self.open_accounts(expected_access=access),
++                on_manage_accounts=(lambda: self.open_accounts(expected_access=access))
++                    if can_manage_accounts(session.role) else None,
+                 initial=self.initial, context=self.context)
+             access.require_session()
+             if self._activity_tracker is not None:
+@@ -226,7 +227,9 @@
+         if expected_access is not None and access is not expected_access:
+             return
+         try:
+-            access.require_session()
++            access.require_manager()
++        except AdminPermissionDenied:
++            return
+         except AuthError as exc:
+             self._logout_bound(access, str(exc))
+             return
+@@ -244,6 +247,9 @@
+                 on_register=lambda username, name, password, confirmation: self._account_operation(
+                     access, token, lambda: access.register_additional_admin(username, name, password, confirmation)),
+                 on_set_active=lambda target, active: self._set_account_state(access, token, target, active),
++                **({"on_delete": lambda target: self._account_operation(
++                    access, token, lambda: access.delete_admin_account(target))}
++                   if access.session.role == SUPER_ADMIN else {}),
+             )
+             # The view must be assigned before the first protected callback.
+             self.dialog.refresh()
+--- a/app/gui/bootstrap.py
++++ b/app/gui/bootstrap.py
+@@ -17,7 +17,7 @@
+ 
+ 
+ def build_parser():
+-    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 18.9")
++    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 18.8.1 / 18.9")
+     mode = parser.add_mutually_exclusive_group()
+     mode.add_argument("--preview", action="store_true",
+                       help="구조 확인용 독립 화면 (DB 및 로그인 사용 안 함)")
+@@ -98,6 +98,7 @@
+                 options["idle_timeout_seconds"] = args.idle_timeout_seconds
+             settings = AdminSettings.from_options(**options)
+             context = AdminContext.create(settings)
++            context.auth.enforce_role_schema()
+             from app.gui.auth_controller import AuthController
+             AuthController(root, context.auth, initial=args.page or "home", context=context)
+         root.mainloop()
+--- a/app/gui/system_status_view.py
++++ b/app/gui/system_status_view.py
+@@ -20,7 +20,7 @@
+ 
+ 
+ def schema_text(status):
+-    return "확인 불가" if status.schema_version is None else f"v{status.schema_version} (지원 v{SCHEMA_VERSION})"
++    return "확인 불가" if status.schema_version is None else f"v{status.schema_version} (지원 v1/v{SCHEMA_VERSION})"
+ 
+ 
+ def backup_display(status):
+--- a/app/models/auth.py
++++ b/app/models/auth.py
+@@ -2,6 +2,13 @@
+ from dataclasses import dataclass
+ 
+ ADMIN_USERNAME = "admin"
++SUPER_ADMIN = "SUPER_ADMIN"
++ADMIN = "ADMIN"
++
++
++def can_manage_accounts(role):
++    # None exists only in the legacy v1 compatibility API.
++    return role is None or role == SUPER_ADMIN
+ MAX_FAILURES = 5
+ LOCK_SECONDS = 300
+ DEFAULT_IDLE_TIMEOUT_SECONDS = 15 * 60
+@@ -51,6 +58,16 @@
+ 
+ class AdminAccountError(AuthError):
+     """Safe account persistence errors; no identifiers or secrets in messages."""
++
++
++class AdminPermissionDenied(AdminAccountError):
++    def __init__(self):
++        super().__init__("최고 관리자 권한이 필요합니다.")
++
++
++class SuperAdminProtected(AdminAccountError):
++    def __init__(self):
++        super().__init__("최고 관리자 계정은 비활성화하거나 삭제할 수 없습니다.")
+ 
+ 
+ class RegistrationClosed(AdminAccountError):
+@@ -105,6 +122,9 @@
+     is_active: bool
+     created_at: int
+     updated_at: int
++    role: str | None = None
++    deleted_at: int | None = None
++    deleted_by: str | None = None
+ 
+ 
+ @dataclass(frozen=True, repr=False)
+@@ -130,6 +150,7 @@
+     branch_id: str
+     username: str = ""
+     authenticated_at: int | None = None
++    role: str | None = None
+ 
+ 
+ @dataclass(frozen=True)
+--- a/app/repositories/admin_repository.py
++++ b/app/repositories/admin_repository.py
+@@ -8,10 +8,11 @@
+ import sqlite3
+ 
+ from app.infrastructure.password_hasher import check_hash_format
++from app.database.schema_versions import schema_version
+ from app.models.auth import (
+     ADMIN_USERNAME, MAX_FAILURES, AdminAccount, AdminAccountCredential,
+     AdminCredential, AuthThrottle, AuthUnavailable, DuplicateAdminUsername,
+-    AdminAccountNotFound, AdminAccountConflict, LastActiveAdminError,
++    AdminAccountNotFound, AdminAccountConflict, LastActiveAdminError, SUPER_ADMIN, ADMIN, SuperAdminProtected,
+ )
+ 
+ THROTTLE_KEY = "auth:admin:throttle"
+@@ -22,7 +23,10 @@
+     if row is None:
+         return None
+     return AdminAccount(row["admin_id"], row["username"], row["display_name"],
+-                        bool(row["is_active"]), row["created_at"], row["updated_at"])
++                        bool(row["is_active"]), row["created_at"], row["updated_at"],
++                        row["role"] if "role" in row.keys() else None,
++                        row["deleted_at"] if "deleted_at" in row.keys() else None,
++                        row["deleted_by"] if "deleted_by" in row.keys() else None)
+ 
+ 
+ def _credential(row):
+@@ -53,6 +57,18 @@
+     def __init__(self, conn):
+         self.conn = conn
+ 
++    @property
++    def role_schema(self):
++        return schema_version(self.conn) == 2
++
++    @property
++    def _columns(self):
++        return _ACCOUNT_COLUMNS + (",role,deleted_at,deleted_by" if self.role_schema else "")
++
++    @property
++    def _visible(self):
++        return " AND deleted_at IS NULL" if self.role_schema else ""
++
+     # ---- STEP 18.1: multi-account persistence ----
+ 
+     def _require_transaction(self):
+@@ -61,20 +77,20 @@
+ 
+     def get_account_by_id(self, admin_id: str) -> AdminAccount | None:
+         row = self.conn.execute(
+-            f"SELECT {_ACCOUNT_COLUMNS} FROM admin_users WHERE admin_id=?", (admin_id,)
++            f"SELECT {self._columns} FROM admin_users WHERE admin_id=?{self._visible}", (admin_id,)
+         ).fetchone()
+         return _account(row)
+ 
+     def get_account_by_username(self, username: str) -> AdminAccount | None:
+         row = self.conn.execute(
+-            f"SELECT {_ACCOUNT_COLUMNS} FROM admin_users WHERE username=? COLLATE NOCASE",
++            f"SELECT {self._columns} FROM admin_users WHERE username=? COLLATE NOCASE{self._visible}",
+             (_required_text(username),),
+         ).fetchone()
+         return _account(row)
+ 
+     def get_credential_by_id(self, admin_id: str) -> AdminAccountCredential | None:
+         row = self.conn.execute(
+-            f"SELECT {_ACCOUNT_COLUMNS},password_hash FROM admin_users WHERE admin_id=?",
++            f"SELECT {self._columns},password_hash FROM admin_users WHERE admin_id=?{self._visible}",
+             (admin_id,),
+         ).fetchone()
+         return _credential(row)
+@@ -82,15 +98,15 @@
+     def get_credential_by_username(self, username: str) -> AdminAccountCredential | None:
+         # Inactive accounts are returned so authentication can reject explicitly.
+         row = self.conn.execute(
+-            f"SELECT {_ACCOUNT_COLUMNS},password_hash FROM admin_users WHERE username=? COLLATE NOCASE",
++            f"SELECT {self._columns},password_hash FROM admin_users WHERE username=? COLLATE NOCASE{self._visible}",
+             (_required_text(username),),
+         ).fetchone()
+         return _credential(row)
+ 
+     def list_accounts(self, *, active_only: bool = False) -> list[AdminAccount]:
+         rows = self.conn.execute(
+-            f"""SELECT {_ACCOUNT_COLUMNS} FROM admin_users
+-                WHERE (?=0 OR is_active=1)
++            f"""SELECT {self._columns} FROM admin_users
++                WHERE (?=0 OR is_active=1){self._visible}
+                 ORDER BY username COLLATE NOCASE, admin_id""",
+             (_flag(active_only),),
+         ).fetchall()
+@@ -122,18 +138,29 @@
+         ).fetchone()[0]
+ 
+     def create_account(self, admin_id: str, username: str, password_hash: str,
+-                       display_name: str, *, is_active: bool = True) -> AdminAccount:
++                       display_name: str, *, is_active: bool = True, role=None) -> AdminAccount:
+         """Insert an encoded credential; no upsert/overwrite or implicit commit."""
+         self._require_transaction()
+         values = (_required_text(admin_id), _required_text(username),
+                   password_hash, _required_text(display_name), _flag(is_active))
+         check_hash_format(password_hash)  # Existing format parser; no KDF here.
+         try:
+-            cursor = self.conn.execute("""
+-                INSERT INTO admin_users(admin_id,username,password_hash,display_name,is_active)
+-                VALUES(?,?,?,?,?)
+-                ON CONFLICT(username) DO NOTHING
+-            """, values)
++            if self.role_schema:
++                if role not in (SUPER_ADMIN, ADMIN):
++                    raise ValueError("Administrator role required")
++                if self.username_exists(username):
++                    raise DuplicateAdminUsername()
++                cursor = self.conn.execute("""
++                    INSERT INTO admin_users(admin_id,username,password_hash,display_name,is_active,role)
++                    VALUES(?,?,?,?,?,?)
++                    ON CONFLICT(username) DO NOTHING
++                """, (*values, role))
++            else:
++                cursor = self.conn.execute("""
++                    INSERT INTO admin_users(admin_id,username,password_hash,display_name,is_active)
++                    VALUES(?,?,?,?,?)
++                    ON CONFLICT(username) DO NOTHING
++                """, values)
+         except sqlite3.IntegrityError as exc:
+             if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+                 raise AdminAccountConflict() from None
+@@ -164,6 +191,12 @@
+         """
+         self._require_transaction()
+         active = _flag(is_active)
++        if self.role_schema:
++            account = self.get_account_by_id(admin_id)
++            if account is None:
++                raise AdminAccountNotFound()
++            if account.role == SUPER_ADMIN:
++                raise SuperAdminProtected()
+         if is_active:
+             # Legacy/hardware fixtures may have inactive, unsupported hashes.
+             # Do not promote such a row into an apparently usable account.
+@@ -172,9 +205,9 @@
+                 raise AdminAccountNotFound()
+             if not credential.account.is_active:
+                 check_hash_format(credential.password_hash)
+-        cursor = self.conn.execute("""
++        cursor = self.conn.execute(f"""
+             UPDATE admin_users SET is_active=?, updated_at=unixepoch()
+-            WHERE admin_id=? AND is_active<>?
++            WHERE admin_id=? AND is_active<>?{self._visible}
+               AND (?=1 OR EXISTS (
+                     SELECT 1 FROM admin_users AS other
+                     WHERE other.is_active=1 AND other.admin_id<>?
+@@ -190,6 +223,23 @@
+         # A still-active target blocked by the atomic EXISTS condition.
+         raise LastActiveAdminError()
+ 
++    def soft_delete(self, admin_id: str, *, deleted_by: str) -> bool:
++        self._require_transaction()
++        if not self.role_schema:
++            raise AuthUnavailable("관리자 권한 DB 마이그레이션이 필요합니다.")
++        account = self.get_account_by_id(admin_id)
++        if account is None:
++            raise AdminAccountNotFound()
++        if account.role == SUPER_ADMIN:
++            raise SuperAdminProtected()
++        cursor = self.conn.execute("""
++            UPDATE admin_users SET is_active=0,deleted_at=unixepoch(),deleted_by=?,updated_at=unixepoch()
++            WHERE admin_id=? AND role='ADMIN' AND deleted_at IS NULL
++        """, (deleted_by, admin_id))
++        if cursor.rowcount != 1:
++            raise AdminAccountConflict()
++        return True
++
+     def replace_password_hash(self, admin_id: str, expected_hash: str, new_hash: str) -> None:
+         """Compare-and-swap for an active account; only pre-encoded hashes."""
+         self._require_transaction()
+@@ -230,7 +280,8 @@
+                                  (ADMIN_USERNAME,)).fetchone() is not None
+ 
+     def insert_admin(self, admin_id, encoded):
+-        self.create_account(admin_id, ADMIN_USERNAME, encoded, "관리자")
++        self.create_account(admin_id, ADMIN_USERNAME, encoded, "관리자",
++                            role=SUPER_ADMIN if self.role_schema else None)
+ 
+     def update_password(self, admin_id, expected_hash, new_hash):
+         self._require_transaction()
+--- a/app/repositories/audit_repository.py
++++ b/app/repositories/audit_repository.py
+@@ -8,6 +8,7 @@
+ from uuid import uuid4
+ 
+ from app.models.audit import AuditActor, AuditLog
++from app.database.schema_versions import schema_version
+ 
+ 
+ @dataclass(frozen=True)
+@@ -77,6 +78,9 @@
+         rule = TARGETS.get(table)
+         if rule is None:
+             raise ValueError("Unsupported audit target table")
++        if table == "admin_users" and schema_version(self.conn) == 2:
++            rule = spec("admin_id", "is_active role deleted_at deleted_by",
++                        "username display_name password_hash", scope="NULL")
+         cols = rule.fields + rule.private
+         select = ", ".join("t." + field for field in cols)
+         # rule, table and field names are all from the static registry above.
+--- a/app/services/admin_session_access.py
++++ b/app/services/admin_session_access.py
+@@ -18,6 +18,12 @@
+ 
+     def require_session(self):
+         return self.auth.require_session(expected_session=self.session)
++
++    def require_manager(self):
++        return self.auth.require_manager(expected_session=self.session)
++
++    def delete_admin_account(self, target_admin_id):
++        return self.auth.delete_admin_account(target_admin_id, expected_session=self.session)
+ 
+     def record_activity(self):
+         return self.auth.record_activity(expected_session=self.session)
+--- a/app/services/auth_service.py
++++ b/app/services/auth_service.py
+@@ -10,6 +10,7 @@
+ from uuid import uuid4
+ 
+ from app.database.connection import get_connection
++from app.database.schema_versions import schema_version, role_schema_complete, SUPPORTED_SCHEMA_VERSIONS
+ from app.infrastructure.password_hasher import (hash_password, verify_password,
+                                                  validate_new_password, check_hash_format,
+                                                  PREFIX, SALT_BYTES, DIGEST_BYTES)
+@@ -20,7 +21,8 @@
+                              AdminAccount, DuplicateAdminUsername, RegistrationClosed,
+                              RegistrationInputError, AdminAccountConflict, AdminAccountError,
+                              AdminAccountNotFound, AdminAccountNotUsable, LastActiveAdminError,
+-                             SessionExpired, DEFAULT_IDLE_TIMEOUT_SECONDS, validate_idle_timeout_seconds)
++                             SessionExpired, DEFAULT_IDLE_TIMEOUT_SECONDS, validate_idle_timeout_seconds,
++                             SUPER_ADMIN, ADMIN, AdminPermissionDenied, SuperAdminProtected)
+ from app.repositories.admin_repository import AdminRepository
+ from app.services.audit_service import AuditService
+ from app.services.admin_registration_policy import (
+@@ -37,8 +39,10 @@
+ 
+ class AuthService:
+     def __init__(self, db_path, branch_code=None, *, now=time.time,
+-                 monotonic=time.monotonic, idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS):
++                 monotonic=time.monotonic, idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS,
++                 require_role_schema=False):
+         self._idle_timeout_seconds = validate_idle_timeout_seconds(idle_timeout_seconds)
++        self._require_roles = require_role_schema
+         self._db = db_path
+         self._now = now  # wall time only for login metadata / persistent limiter
+         self._monotonic = monotonic
+@@ -53,11 +57,22 @@
+     def _connection(self, *, write=False):
+         try:
+             with closing(get_connection(self._db, read_only=not write)) as conn:
+-                if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
+-                    raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
+                 if write:
+                     conn.execute("BEGIN IMMEDIATE")
++                version = schema_version(conn)
++                if version not in SUPPORTED_SCHEMA_VERSIONS:
++                    raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
++                if self._require_roles and version != 2:
++                    raise AuthUnavailable("관리자 권한 DB 마이그레이션(v2)이 필요합니다.")
++                if version == 2 and not role_schema_complete(conn):
++                    raise AuthUnavailable("관리자 권한 DB 스키마가 불완전합니다.")
+                 try:
++                    if version == 2:
++                        counts = conn.execute("""SELECT count(*),
++                            coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0)
++                            FROM admin_users""").fetchone()
++                        if counts[0] and counts[1] != 1:
++                            raise AuthUnavailable("최고 관리자 계정 무결성 오류입니다.")
+                     yield AdminRepository(conn)
+                     if write:
+                         conn.commit()
+@@ -69,6 +84,23 @@
+             raise
+         except (sqlite3.Error, OSError, RuntimeError, ValueError):
+             raise AuthUnavailable("인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.") from None
++
++    def enforce_role_schema(self):
++        """Live administrator entrypoint must not silently run legacy v1 privileges."""
++        self._require_roles = True
++        with self._connection():
++            pass
++
++    @staticmethod
++    def _require_manager(session):
++        # Legacy v1 is available only for existing maintenance API compatibility;
++        # live GUI enforces v2 before login.
++        if session.role is not None and session.role != SUPER_ADMIN:
++            raise AdminPermissionDenied()
++        return session
++
++    def require_manager(self, *, expected_session=None):
++        return self._require_manager(self.require_session(expected_session=expected_session))
+ 
+     def _require_branch(self, repo):
+         if repo.conn.execute("SELECT 1 FROM branches WHERE branch_id=?", (self.branch_id,)).fetchone() is None:
+@@ -122,6 +154,8 @@
+         # fixture rows with unsupported hashes (existing behavior). Any real
+         # supported account, even inactive, closes this path. No overwrites.
+         self._require_branch(repo)
++        if repo.role_schema and repo.count_accounts() != 0:
++            raise AuthUnavailable("이미 관리자 계정이 존재합니다. 초기 설정으로 덮어쓰지 않습니다.")
+         if repo.get_admin() is not None or repo.other_active_exists():
+             raise AuthUnavailable("이미 관리자 계정이 존재합니다. 초기 설정으로 덮어쓰지 않습니다.")
+         for account in repo.list_accounts():
+@@ -178,14 +212,14 @@
+             raise RegistrationClosed()
+         repo.throttle()
+ 
+-    def _create_registered_account(self, repo, username, display_name, encoded, actor, reason):
++    def _create_registered_account(self, repo, username, display_name, encoded, actor, reason, *, role):
+         # Only called after the appropriate authorization in a write transaction.
+         if repo.username_exists(username):
+             raise DuplicateAdminUsername()
+         admin_id = str(uuid4())
+         audit = AuditService(repo.conn, self.branch_id, actor)
+         with audit.track("admin_users", admin_id, "CREATE", reason):
+-            account = repo.create_account(admin_id, username, encoded, display_name, is_active=True)
++            account = repo.create_account(admin_id, username, encoded, display_name, is_active=True, role=role if repo.role_schema else None)
+         return account
+ 
+     def register_first_admin(self, username: str, display_name: str, password: str,
+@@ -201,7 +235,7 @@
+         with self._connection(write=True) as repo:
+             self._assert_first_registration_open(repo)
+             account = self._create_registered_account(
+-                repo, username, display_name, encoded, AuditActor.system(), "최초 관리자 회원가입")
++                repo, username, display_name, encoded, AuditActor.system(), "최초 관리자 회원가입", role=SUPER_ADMIN)
+             # Reset only the valid legacy global throttle when no account existed.
+             repo.set_throttle(AuthThrottle())
+         self.logout()
+@@ -214,7 +248,7 @@
+         Revalidate the same session and duplicate constraint inside the final
+         write transaction after hashing; do not accept a caller-supplied actor.
+         """
+-        original_session = self.require_session(expected_session=expected_session)  # Reject before validation or hashing.
++        original_session = self.require_manager(expected_session=expected_session)  # Reject before validation or hashing.
+         username = normalize_username(username)
+         display_name = normalize_display_name(display_name)
+         normalized = validate_registration_password(password, password_confirmation)
+@@ -230,9 +264,10 @@
+                 if self._session is not original_session:
+                     raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
+                 actor = self._assert_current(repo, expected_session=original_session)
++                self._require_manager(original_session)
+                 account = self._create_registered_account(
+                     repo, username, display_name, encoded,
+-                    AuditActor.admin(actor.account.admin_id), "추가 관리자 계정 등록")
++                    AuditActor.admin(actor.account.admin_id), "추가 관리자 계정 등록", role=ADMIN)
+             return account
+         except (SessionRequired, AuthUnavailable):
+             # A failed or uncertain DB/commit invalidates the in-memory session.
+@@ -246,7 +281,7 @@
+ 
+     def list_admin_accounts(self, *, expected_session=None) -> tuple[AdminAccount, ...]:
+         """All accounts in this DB, including inactive rows; no password data."""
+-        original_session = self.require_session(expected_session=expected_session)
++        original_session = self.require_manager(expected_session=expected_session)
+         try:
+             with self._connection() as repo:
+                 self._assert_current(repo, expected_session=original_session)
+@@ -268,7 +303,7 @@
+         remains, and revokes the acting session immediately after commit.
+         Authorization, last-account checks and mutation share the write lock.
+         """
+-        original_session = self.require_session(expected_session=expected_session)
++        original_session = self.require_manager(expected_session=expected_session)
+         if type(is_active) is not bool:
+             raise AdminAccountError("관리자 상태를 확인하세요.")
+         if not isinstance(target_admin_id, str) or not target_admin_id.strip():
+@@ -279,6 +314,8 @@
+                 target = repo.get_account_by_id(target_admin_id)
+                 if target is None:
+                     raise AdminAccountNotFound()
++                if target.role == SUPER_ADMIN:
++                    raise SuperAdminProtected()
+                 if target.is_active == is_active:
+                     return False  # no fake audit, no timestamp change
+                 if is_active:
+@@ -306,6 +343,35 @@
+         except Exception:
+             self.logout(expected_session=original_session)
+             raise AuthUnavailable("관리자 상태 변경 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
++
++    def delete_admin_account(self, target_admin_id, *, expected_session=None):
++        """Soft delete an ordinary account with atomic audit and session revocation."""
++        original_session = self.require_manager(expected_session=expected_session)
++        if original_session.role != SUPER_ADMIN:
++            raise AdminPermissionDenied()
++        if not isinstance(target_admin_id, str) or not target_admin_id.strip():
++            raise AdminAccountNotFound()
++        try:
++            with self._connection(write=True) as repo:
++                self._assert_current(repo, expected_session=original_session)
++                self._require_manager(original_session)
++                target = repo.get_account_by_id(target_admin_id)
++                if target is None:
++                    raise AdminAccountNotFound()
++                if target.role == SUPER_ADMIN:
++                    raise SuperAdminProtected()
++                audit = AuditService(repo.conn, original_session.branch_id,
++                                     AuditActor.admin(original_session.admin_id))
++                with audit.track("admin_users", target_admin_id, "UPDATE", "관리자 계정 논리적 삭제"):
++                    return repo.soft_delete(target_admin_id, deleted_by=original_session.admin_id)
++        except (SessionRequired, AuthUnavailable):
++            self.logout(expected_session=original_session)
++            raise
++        except AuthError:
++            raise
++        except Exception:
++            self.logout(expected_session=original_session)
++            raise AuthUnavailable("관리자 삭제 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
+ 
+     def _attempt_state(self, repo):
+         state = repo.throttle()
+@@ -376,7 +442,7 @@
+         account = credential.account
+         # Start the idle clock only after the successful login transaction.
+         session = AdminSession(account.admin_id, account.display_name, self.branch_id,
+-                               account.username, int(self._now()))
++                               account.username, int(self._now()), account.role)
+         last_activity = self._monotonic_now()
+         self._session = session
+         self._session_hash = credential.password_hash
+@@ -463,6 +529,7 @@
+                 or admin.account.admin_id != session.admin_id
+                 or admin.account.username != session.username
+                 or admin.account.display_name != session.display_name
++                or admin.account.role != session.role
+                 or admin.password_hash != expected_hash
+                 or revision != expected_revision):
+             self.logout(expected_session=session)
+--- a/app/services/backup_service.py
++++ b/app/services/backup_service.py
+@@ -15,12 +15,14 @@
+ from uuid import uuid4
+ 
+ from app.database.connection import get_connection
++from app.database.schema_versions import (CURRENT_SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS,
++                                          supports_attendance_schema, schema_version)
+ 
+ DEFAULT_INTERVAL_MINUTES = 60
+ DEFAULT_KEEP = 168
+ BACKUP_TIMEOUT = 120
+ MIN_FREE_BYTES = 256 * 1024 * 1024
+-SCHEMA_VERSION = 1
++SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
+ SCHEMA_FILE = Path(__file__).resolve().parents[1] / "database" / "schema_v1.sql"
+ BUNDLE_RE = re.compile(r"snapshot-\d{8}T\d{12}Z-[0-9a-f]{32}")
+ HEX64 = re.compile(r"[0-9a-f]{64}")
+@@ -48,6 +50,7 @@
+     created_at: str
+     size_bytes: int
+     sha256: str
++    schema_version: int = 1
+ 
+     @property
+     def db(self):
+@@ -163,7 +166,7 @@
+ 
+ def _validate_database(conn, check=lambda: None):
+     check()
+-    if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
++    if not supports_attendance_schema(conn):
+         raise BackupError("Unsupported SQLite schema version")
+     actual = {tuple(row) for row in conn.execute("SELECT type,name FROM sqlite_schema")}
+     if not _required_objects().issubset(actual):
+@@ -217,14 +220,14 @@
+         if (not isinstance(key, str) or not HEX32.fullmatch(key)
+                 or not isinstance(digest, str) or not HEX64.fullmatch(digest)
+                 or type(size) is not int or size <= 0 or size != db.stat().st_size
+-                or type(data["schema_version"]) is not int or data["schema_version"] != SCHEMA_VERSION):
++                or type(data["schema_version"]) is not int or data["schema_version"] not in SUPPORTED_SCHEMA_VERSIONS):
+             raise ValueError
+         dt = datetime.fromisoformat(created)
+         if dt.utcoffset() != timezone.utc.utcoffset(dt) or not folder.name.startswith("snapshot-" + _stamp(dt) + "-"):
+             raise ValueError
+     except (KeyError, TypeError, ValueError, UnicodeError) as exc:
+         raise BackupError("Invalid snapshot manifest") from exc
+-    return Snapshot(folder, key, created, size, digest)
++    return Snapshot(folder, key, created, size, digest, data["schema_version"])
+ 
+ 
+ def _verify(folder, check=lambda: None):
+@@ -238,6 +241,8 @@
+         if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "delete":
+             raise BackupError("Snapshot is not standalone DELETE mode")
+         _validate_database(conn, check)
++        if schema_version(conn) != snapshot.schema_version:
++            raise BackupError("Snapshot schema version differs from manifest")
+     return snapshot
+ 
+ 
+@@ -313,8 +318,14 @@
+         check()
+         now = datetime.now(timezone.utc)
+         if min_age_seconds:
++            with closing(get_connection(db, read_only=True)) as source:
++                live_version = schema_version(source)
++                if not supports_attendance_schema(source):
++                    raise BackupError("Unsupported source schema")
+             valid, _ = list_snapshots(db, backup_dir)
+             for snapshot in valid:
++                if snapshot.schema_version != live_version:
++                    continue
+                 age = (now - datetime.fromisoformat(snapshot.created_at)).total_seconds()
+                 if 0 <= age < min_age_seconds:
+                     try:
+@@ -333,7 +344,7 @@
+             os.close(fd)
+             with closing(get_connection(db, read_only=True)) as src, \
+                     closing(sqlite3.connect(destination, timeout=5, isolation_level=None)) as dst:
+-                if src.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
++                if not supports_attendance_schema(src):
+                     raise BackupError("Unsupported source schema")
+                 pages = src.execute("PRAGMA page_count").fetchone()[0]
+                 page_size = src.execute("PRAGMA page_size").fetchone()[0]
+@@ -350,6 +361,7 @@
+                 if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
+                     raise BackupError("Unable to make standalone backup")
+                 _validate_database(dst, check)
++                copied_version = schema_version(dst)
+             _no_sidecars(destination)
+             _fsync_file(destination)
+             size, digest = _hash(destination, check)
+@@ -357,7 +369,7 @@
+             now = datetime.now(timezone.utc)
+             name = "snapshot-" + _stamp(now) + "-" + uuid4().hex
+             manifest = {"format": 1, "source_key": source_key(db),
+-                        "created_at_utc": now.isoformat(), "schema_version": SCHEMA_VERSION,
++                        "created_at_utc": now.isoformat(), "schema_version": copied_version,
+                         "size_bytes": size, "sha256": digest}
+             with (staging / MANIFEST_NAME).open("x", encoding="utf-8") as f:
+                 json.dump(manifest, f, indent=2, ensure_ascii=True)
+--- a/app/services/dashboard_service.py
++++ b/app/services/dashboard_service.py
+@@ -4,6 +4,7 @@
+ import time
+ 
+ from app.database.connection import get_connection
++from app.database.schema_versions import supports_attendance_schema
+ from app.repositories.dashboard_repository import DashboardRepository
+ from app.repositories.settings_repository import SettingsRepository
+ from app.models.auth import SessionRequired
+@@ -28,7 +29,7 @@
+             with closing(get_connection(self._db, read_only=True)) as conn:
+                 conn.execute("BEGIN")
+                 try:
+-                    if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
++                    if not supports_attendance_schema(conn):
+                         raise RuntimeError("Unsupported schema")
+                     maximum = SettingsRepository(conn).positive_int("review_session_max_seconds")
+                     summary = DashboardRepository(conn).summary(session.branch_id, as_of, maximum)
+--- a/app/services/system_status_service.py
++++ b/app/services/system_status_service.py
+@@ -7,6 +7,7 @@
+ import time
+ 
+ from app.database.connection import get_connection
++from app.database.schema_versions import supports_attendance_schema
+ from app.services.backup_service import BackupError, SCHEMA_VERSION, list_snapshots
+ 
+ 
+@@ -42,9 +43,10 @@
+                 # A real database/header/schema read, not just sqlite3.connect().
+                 value = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                 conn.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
++                supported = supports_attendance_schema(conn)
+             version = value
+             db_state = "CONNECTED"
+-            if version != SCHEMA_VERSION:
++            if not supported:
+                 db_state = "SCHEMA_MISMATCH"
+                 db_error = "DB 스키마 버전 불일치"
+         except FileNotFoundError:
+--- a/scripts/inspect_audit_logs.py
++++ b/scripts/inspect_audit_logs.py
+@@ -11,6 +11,7 @@
+ from dataclasses import asdict
+ 
+ from app.database.connection import get_connection
++from app.database.schema_versions import supports_attendance_schema
+ from app.infrastructure.system_clock import local_datetime
+ from app.models.audit import AuditActor
+ from app.services.audit_service import AuditService
+@@ -33,7 +34,7 @@
+     args = p.parse_args(argv)
+     try:
+         with closing(get_connection(args.db,read_only=True)) as conn:
+-            if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
++            if not supports_attendance_schema(conn):
+                 raise RuntimeError("Unsupported schema")
+             branch = conn.execute("SELECT branch_id FROM branches WHERE branch_code=?", (args.branch_code,)).fetchone()
+             if branch is None:
+--- /dev/null
++++ b/scripts/migrate_admin_roles.py
+@@ -0,0 +1,40 @@
++"""STEP 18.8.1: explicitly migrate an existing offline v1 DB to v2."""
++import argparse
++import sqlite3
++import sys
++
++from app.database.admin_roles_migration import migrate, check_migration, MigrationError
++
++
++def main(argv=None):
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument("--db", required=True)
++    p.add_argument("--super-admin", help="Existing active username; omit only for an empty admin table")
++    p.add_argument("--branch-code", help="Audit branch; required if multiple branches")
++    p.add_argument("--backup", help="New, non-existing backup .db path (default: beside source)")
++    mode = p.add_mutually_exclusive_group(required=True)
++    mode.add_argument("--check", action="store_true", help="Read-only migration preflight")
++    mode.add_argument("--apply", action="store_true",
++                      help="Confirm all attendance/admin processes are stopped; perform migration")
++    args = p.parse_args(argv)
++    try:
++        if args.check:
++            version, count = check_migration(args.db, super_admin=args.super_admin, branch_code=args.branch_code)
++            print(f"MIGRATION_CHECK_OK schema={version} administrators={count} (no migration)")
++            return 0
++        result = migrate(args.db, super_admin=args.super_admin, branch_code=args.branch_code, backup=args.backup)
++    except (MigrationError, RuntimeError, OSError, sqlite3.Error, ValueError) as exc:
++        print("MIGRATION_ERROR: "+(str(exc) if isinstance(exc, MigrationError) else
++              "DB 상태·잠금·파일 권한 및 마이그레이션 설정을 확인하세요. 생성된 백업은 보존됩니다."),
++              file=sys.stderr)
++        return 1
++    if result.migrated:
++        print(f"MIGRATION_OK schema=2 administrators={result.account_count}")
++        print(f"PRE_MIGRATION_BACKUP={result.backup}")
++    else:
++        print(f"ALREADY_MIGRATED schema=2 administrators={result.account_count}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+--- a/scripts/recovery_status.py
++++ b/scripts/recovery_status.py
+@@ -6,6 +6,7 @@
+ import sys
+ 
+ from app.database.connection import get_connection
++from app.database.schema_versions import supports_attendance_schema
+ from app.repositories.clock_state_repository import ClockStateRepository
+ 
+ 
+@@ -18,7 +19,7 @@
+         raise RuntimeError("Diagnostic requires its own read transaction")
+     conn.execute("BEGIN")
+     try:
+-        if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
++        if not supports_attendance_schema(conn):
+             raise RuntimeError("Unsupported schema version")
+         integrity = conn.execute("PRAGMA integrity_check").fetchall()
+         integrity_ok = len(integrity) == 1 and integrity[0][0] == "ok"
+--- a/scripts/release_clock_hold.py
++++ b/scripts/release_clock_hold.py
+@@ -5,6 +5,7 @@
+ import sys
+ 
+ from app.database.connection import get_connection
++from app.database.schema_versions import supports_attendance_schema
+ from app.infrastructure.system_clock import capture_clock
+ from app.repositories.clock_state_repository import ClockStateRepository
+ from app.repositories.attendance_event_repository import AttendanceEventRepository
+@@ -19,7 +20,7 @@
+         raise ValueError("Recovery reason is required")
+     if conn.in_transaction:
+         raise RuntimeError("Recovery requires its own transaction")
+-    if conn.execute('PRAGMA user_version').fetchone()[0] != 1:
++    if not supports_attendance_schema(conn):
+         raise RuntimeError("Unsupported schema")
+     conn.execute('BEGIN IMMEDIATE')
+     try:
+--- a/scripts/windows_autostart.py
++++ b/scripts/windows_autostart.py
+@@ -11,6 +11,7 @@
+ import sys
+ 
+ from app.database.connection import get_connection
++from app.database.schema_versions import supports_attendance_schema
+ from app.repositories.settings_repository import SettingsRepository
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+@@ -63,7 +64,7 @@
+         raise StartupError("Branch and device codes are required")
+     path = Path(db).expanduser().resolve()
+     with closing(get_connection(path, read_only=True)) as conn:
+-        if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
++        if not supports_attendance_schema(conn):
+             raise StartupError("Unsupported schema version")
+         device = conn.execute("""
+             SELECT d.is_active, b.timezone FROM branches b JOIN devices d
+--- a/tests/test_admin_repository.py
++++ b/tests/test_admin_repository.py
+@@ -77,6 +77,7 @@
+         self.assertEqual(asdict(created),{
+             "admin_id":"a","username":"Alice","display_name":"테스트 관리자",
+             "is_active":True,"created_at":created.created_at,"updated_at":created.updated_at,
++            "role":None,"deleted_at":None,"deleted_by":None,
+         })
+         self.assertEqual(created.created_at,created.updated_at)
+         self.assertGreater(created.created_at,0)
+--- /dev/null
++++ b/tests/test_admin_roles_v2.py
+@@ -0,0 +1,373 @@
++"""STEP 18.8.1: real migration, v2 permissions, retained history, operations."""
++from contextlib import closing
++from pathlib import Path
++import json
++import sqlite3
++import tempfile
++import unittest
++from unittest.mock import Mock, patch
++
++from app.database.connection import get_connection
++from app.database.admin_roles_migration import migrate, check_migration, MigrationError
++from app.models.auth import (SUPER_ADMIN, ADMIN, AdminPermissionDenied, SuperAdminProtected,
++    AdminAccountNotFound, DuplicateAdminUsername, AuthUnavailable, InvalidPassword,
++    SessionRequired, RegistrationClosed)
++from app.services.auth_service import AuthService
++from app.services.attendance_service import AttendanceService
++from app.infrastructure.system_clock import ClockMonitor
++from app.models.rfid_input import RFIDInput
++from app.services.admin_session_access import AdminSessionAccess
++from app.services.backup_service import create_snapshot, restore_snapshot, verify_snapshot
++from app.services.system_status_service import SystemStatusService
++from scripts.windows_autostart import instance_lock, AlreadyRunning, check_config
++
++from test_admin_login import PASSWORD, NEW_PASSWORD, FrameStub, tk
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def create_db(path, version):
++    with closing(sqlite3.connect(path)) as conn:
++        conn.executescript((ROOT / "app/database" / f"schema_v{version}.sql").read_text(encoding="utf-8"))
++        conn.execute("INSERT INTO branches(branch_id,branch_code,name) VALUES('b','BR','Test')")
++        conn.execute("INSERT INTO devices(device_id,branch_id,device_code,name) VALUES('d','b','DEV','Device')")
++        conn.commit()
++
++
++class Base(unittest.TestCase):
++    VERSION = 2
++
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory(prefix="rfid-role-tests-")
++        self.addCleanup(temp.cleanup)
++        self.folder = Path(temp.name)
++        self.db = self.folder / "fixture.db"
++        create_db(self.db, self.VERSION)
++        self.elapsed = 100
++        self.auth = self.service()
++
++    def service(self):
++        return AuthService(self.db, "BR", monotonic=lambda:self.elapsed,
++                           idle_timeout_seconds=10, require_role_schema=self.VERSION == 2)
++
++    def query(self, sql, args=(), *, db=None):
++        with closing(get_connection(db or self.db, read_only=True)) as conn:
++            return [tuple(row) for row in conn.execute(sql, args)]
++
++    def write(self, sql, args=()):
++        with closing(get_connection(self.db)) as conn:
++            conn.execute(sql, args)
++
++    def first(self):
++        return self.auth.register_first_admin("owner", "Owner", PASSWORD, PASSWORD)
++
++    def bind(self, auth=None, username="owner", password=PASSWORD):
++        service = auth or self.auth
++        return AdminSessionAccess(service, service.login(username,password))
++
++    def second(self, access, username="manager"):
++        return access.register_additional_admin(username, "Manager", NEW_PASSWORD, NEW_PASSWORD)
++
++
++class MigrationTests(Base):
++    VERSION = 1
++
++    def test_existing_accounts_migration_preserves_history_and_hashes(self):
++        owner = self.first()
++        access = self.bind()
++        manager = self.second(access)
++        before = self.query("SELECT admin_id,username,password_hash,is_active,created_at FROM admin_users ORDER BY admin_id")
++        logs = self.query("SELECT * FROM audit_logs ORDER BY rowid")
++        with self.assertRaises(MigrationError):
++            migrate(self.db)
++        self.assertEqual(self.query("PRAGMA user_version"), [(1,)])
++        self.assertEqual(check_migration(self.db,super_admin="OWNER",branch_code="BR"),(1,2))
++        self.assertEqual(self.query("PRAGMA user_version"),[(1,)])
++        self.assertEqual(self.query("SELECT * FROM audit_logs ORDER BY rowid"),logs)
++        result = migrate(self.db, super_admin="OWNER", branch_code="BR")
++        self.assertTrue(result.migrated)
++        self.assertTrue(result.backup.is_file())
++        self.assertEqual(self.query("PRAGMA user_version", db=result.backup), [(1,)])
++        self.assertEqual(self.query("SELECT * FROM audit_logs ORDER BY rowid", db=result.backup), logs)
++        self.assertEqual(self.query("SELECT admin_id,username,password_hash,is_active,created_at FROM admin_users ORDER BY admin_id"), before)
++        self.assertEqual(self.query("SELECT username,role FROM admin_users ORDER BY username"),
++                         [("manager",ADMIN),("owner",SUPER_ADMIN)])
++        self.assertEqual(self.query("SELECT * FROM audit_logs ORDER BY rowid")[:-1], logs)
++        self.assertEqual(self.query("PRAGMA foreign_key_check"), [])
++        with self.assertRaises(SessionRequired):
++            access.require_session()
++        self.assertEqual(AuthService(self.db,"BR",require_role_schema=True).login("owner",PASSWORD).role,SUPER_ADMIN)
++        self.assertEqual(AuthService(self.db,"BR",require_role_schema=True).login("manager",NEW_PASSWORD).role,ADMIN)
++        self.assertFalse(migrate(self.db, super_admin="owner").migrated)
++        with self.assertRaises(MigrationError):
++            migrate(self.db, super_admin="manager")
++
++    def test_empty_migration_first_account_becomes_super(self):
++        result = migrate(self.db)
++        self.assertTrue(result.migrated)
++        self.assertEqual(result.account_count, 0)
++        auth = AuthService(self.db, "BR", require_role_schema=True)
++        self.assertEqual(auth.register_first_admin("owner","Owner",PASSWORD,PASSWORD).role,SUPER_ADMIN)
++        self.assertEqual(self.query("PRAGMA integrity_check"), [("ok",)])
++
++    def test_reject_inactive_and_nonexistent_or_no_backup(self):
++        self.first()
++        manager = self.second(self.bind())
++        self.auth.set_admin_active(manager.admin_id,is_active=False)
++        for username in ("missing","manager"):
++            with self.assertRaises(MigrationError):
++                migrate(self.db, super_admin=username)
++        with self.assertRaises(MigrationError):
++            migrate(self.db, super_admin="owner", backup=self.db)
++        self.assertEqual(self.query("PRAGMA user_version"),[(1,)])
++
++    def test_existing_backup_not_overwritten(self):
++        self.first()
++        existing=self.folder/"existing.db"
++        existing.write_bytes(b"do not overwrite")
++        with self.assertRaises(MigrationError):
++            migrate(self.db,super_admin="owner",backup=existing)
++        self.assertEqual(existing.read_bytes(),b"do not overwrite")
++        self.assertEqual(self.query("PRAGMA user_version"),[(1,)])
++
++    def test_ddl_failure_rolls_back_and_retains_backup(self):
++        self.first()
++        target=self.folder/"safe.db"
++        with patch("app.database.admin_roles_migration.ROLE_GUARDS_SQL", ("NOT SQL",)):
++            with self.assertRaises(sqlite3.Error):
++                migrate(self.db,super_admin="owner",backup=target)
++        self.assertEqual(self.query("PRAGMA user_version"),[(1,)])
++        self.assertNotIn("role",[r[1] for r in self.query("PRAGMA table_info(admin_users)")])
++        self.assertEqual(self.query("PRAGMA user_version",db=target),[(1,)])
++
++    def test_active_employee_launcher_blocks_migration(self):
++        with instance_lock(self.db.with_name(self.db.name+".rfid-launcher.lock")):
++            with self.assertRaises(AlreadyRunning):
++                migrate(self.db)
++        self.assertEqual(self.query("PRAGMA user_version"),[(1,)])
++
++    def test_v1_live_gui_gate_and_v2_backup_after_v1(self):
++        with self.assertRaises(AuthUnavailable):
++            AuthService(self.db,"BR",require_role_schema=True)
++        with self.assertRaises(AuthUnavailable):
++            self.auth.enforce_role_schema()
++        v1 = create_snapshot(self.db, self.folder/"backups")
++        self.assertEqual(v1.snapshot.schema_version,1)
++        migrate(self.db)
++        v2 = create_snapshot(self.db, self.folder/"backups", min_age_seconds=3600)
++        self.assertTrue(v2.created)
++        self.assertEqual(v2.snapshot.schema_version,2)
++        for result in (v1,v2):
++            self.assertEqual(verify_snapshot(result.snapshot.folder).schema_version,result.snapshot.schema_version)
++
++
++class RolesTests(Base):
++    def setUp(self):
++        super().setUp()
++        self.owner=self.first()
++        self.access=self.bind()
++
++    def test_v2_roles_and_one_super(self):
++        self.assertEqual(self.owner.role,SUPER_ADMIN)
++        manager=self.second(self.access)
++        self.assertEqual(manager.role,ADMIN)
++        self.assertEqual(self.access.session.role,SUPER_ADMIN)
++        self.assertEqual(self.query("SELECT count(*) FROM admin_users WHERE role='SUPER_ADMIN'"),[(1,)])
++        with self.assertRaises(RegistrationClosed):
++            self.auth.register_first_admin("new","New",PASSWORD,PASSWORD)
++
++    def test_general_role_denies_all_account_management_but_can_change_password(self):
++        manager=self.second(self.access)
++        ordinary=self.bind(self.service(),"manager",NEW_PASSWORD)
++        self.assertEqual(ordinary.session.role,ADMIN)
++        with patch("app.services.auth_service.hash_password") as derive:
++            for action in (ordinary.require_manager, ordinary.list_admin_accounts,
++                           lambda: ordinary.register_additional_admin("extra","Extra",PASSWORD,PASSWORD),
++                           lambda: ordinary.set_admin_active(self.owner.admin_id,is_active=False),
++                           lambda: ordinary.delete_admin_account(manager.admin_id)):
++                with self.assertRaises(AdminPermissionDenied):
++                    action()
++            derive.assert_not_called()
++        ordinary.change_password(NEW_PASSWORD,PASSWORD,PASSWORD)
++        self.assertEqual(self.bind(self.service(),"manager",PASSWORD).session.role,ADMIN)
++
++    def test_super_protected_at_service_and_database(self):
++        for action in (lambda:self.access.set_admin_active(self.owner.admin_id,is_active=False),
++                       lambda:self.access.delete_admin_account(self.owner.admin_id)):
++            with self.assertRaises(SuperAdminProtected):
++                action()
++        for sql in ("UPDATE admin_users SET is_active=0 WHERE role='SUPER_ADMIN'",
++                    "UPDATE admin_users SET role='ADMIN' WHERE role='SUPER_ADMIN'",
++                    "DELETE FROM admin_users WHERE role='SUPER_ADMIN'",
++                    "INSERT INTO admin_users(admin_id,username,password_hash,display_name,role) VALUES('x','x','x','X','SUPER_ADMIN')"):
++            with self.subTest(sql=sql), self.assertRaises(sqlite3.IntegrityError):
++                self.write(sql)
++        self.assertIs(self.access.require_session(),self.access.session)
++
++    def test_soft_delete_preserves_fk_and_audit_revokes_session(self):
++        manager=self.second(self.access)
++        ordinary=self.bind(self.service(),"manager",NEW_PASSWORD)
++        # Add genuine audit history with the manager as actor.
++        ordinary.change_password(NEW_PASSWORD,PASSWORD,PASSWORD)
++        ordinary=self.bind(self.service(),"manager",PASSWORD)
++        old_logs=self.query("SELECT * FROM audit_logs ORDER BY rowid")
++        self.assertTrue(self.access.delete_admin_account(manager.admin_id))
++        self.assertEqual([a.username for a in self.access.list_admin_accounts()],["owner"])
++        state=self.query("SELECT is_active,deleted_at,deleted_by FROM admin_users WHERE admin_id=?",(manager.admin_id,))[0]
++        self.assertEqual((state[0],state[2]),(0,self.owner.admin_id))
++        self.assertIsInstance(state[1],int)
++        self.assertEqual(self.query("SELECT * FROM audit_logs ORDER BY rowid")[:-1],old_logs)
++        audit=self.query("SELECT admin_id,after_json FROM audit_logs ORDER BY rowid DESC LIMIT 1")[0]
++        self.assertEqual(audit[0],self.owner.admin_id)
++        self.assertEqual(json.loads(audit[1])["deleted_by"],self.owner.admin_id)
++        self.assertNotIn("scrypt",audit[1])
++        self.assertEqual(self.query("PRAGMA foreign_key_check"),[])
++        with self.assertRaises(SessionRequired):
++            ordinary.require_session()
++        with self.assertRaises(InvalidPassword):
++            self.service().login("manager",PASSWORD)
++        with self.assertRaises(DuplicateAdminUsername):
++            self.second(self.access,"MANAGER")
++        for fn in (lambda:self.access.set_admin_active(manager.admin_id,is_active=True),
++                   lambda:self.access.delete_admin_account(manager.admin_id)):
++            with self.assertRaises(AdminAccountNotFound):
++                fn()
++        for sql in ("UPDATE admin_users SET is_active=1 WHERE username='manager'",
++                    "UPDATE admin_users SET deleted_at=NULL,deleted_by=NULL WHERE username='manager'",
++                    "DELETE FROM admin_users WHERE username='manager'",
++                    "INSERT OR REPLACE INTO admin_users(admin_id,username,password_hash,display_name) VALUES('replacement','manager','x','X')"):
++            with self.assertRaises(sqlite3.IntegrityError):
++                self.write(sql)
++
++    def test_disable_enable_and_delete_inactive(self):
++        manager=self.second(self.access)
++        self.assertTrue(self.access.set_admin_active(manager.admin_id,is_active=False))
++        with self.assertRaises(InvalidPassword):
++            self.service().login("manager",NEW_PASSWORD)
++        self.assertTrue(self.access.set_admin_active(manager.admin_id,is_active=True))
++        self.bind(self.service(),"manager",NEW_PASSWORD)
++        self.assertTrue(self.access.set_admin_active(manager.admin_id,is_active=False))
++        self.assertTrue(self.access.delete_admin_account(manager.admin_id))
++        self.assertEqual(len(self.access.list_admin_accounts()),1)
++
++    def test_audit_error_rolls_back_deletion(self):
++        manager=self.second(self.access)
++        original=self.query("SELECT * FROM admin_users")
++        with patch("app.repositories.audit_repository.AuditRepository.append",side_effect=sqlite3.OperationalError("fixture")):
++            with self.assertRaises(AuthUnavailable):
++                self.access.delete_admin_account(manager.admin_id)
++        self.assertEqual(self.query("SELECT * FROM admin_users"),original)
++        with self.assertRaises(SessionRequired):
++            self.access.require_session()
++
++    def test_idle_expiry_does_not_authorize_manager_changes(self):
++        manager=self.second(self.access)
++        self.elapsed=110
++        with self.assertRaises(SessionRequired):
++            self.access.delete_admin_account(manager.admin_id)
++        self.assertEqual(self.query("SELECT deleted_at FROM admin_users WHERE admin_id=?",(manager.admin_id,)),[(None,)])
++
++    def test_employee_preflight_status_and_backup_restore(self):
++        self.assertEqual(check_config(self.db,"BR","DEV"),self.db)
++        self.assertEqual(SystemStatusService(self.db,self.folder/"backups").load().db_state,"CONNECTED")
++        manager=self.second(self.access)
++        self.write("INSERT INTO employees(employee_id,branch_id,employee_code,name,hired_on) VALUES('e','b','E001','Test','2020-01-01')")
++        self.write("INSERT INTO rfid_cards(card_id,branch_id,uid,card_number,status) VALUES('c','b','0001234567','001','ENABLED')")
++        self.write("INSERT INTO card_assignments(assignment_id,branch_id,card_id,employee_id,assigned_at,assigned_by) VALUES('as','b','c','e',100,?)",(manager.admin_id,))
++        self.access.delete_admin_account(manager.admin_id)
++        # Actual attendance service uses the v2 database; historical card
++        # assignment remains valid even though its creator is soft-deleted.
++        t = 1797680000
++        with closing(get_connection(self.db)) as conn:
++            service = AttendanceService(conn,"b","d",clock_monitor=ClockMonitor(t,100.0))
++            first=service.process(RFIDInput("0001234567","0001234567",t,100.0,"HID"),action="CHECK_IN")
++            second=service.process(RFIDInput("0001234567","0001234567",t+600,700.0,"HID"),action="CHECK_OUT")
++            self.assertEqual((first.outcome,second.outcome),("CHECK_IN","CHECK_OUT"))
++        self.assertEqual(self.query("PRAGMA foreign_key_check"),[])
++        snap=create_snapshot(self.db,self.folder/"backups").snapshot
++        dest=self.folder/"restored.db"
++        restore_snapshot(snap.folder,dest)
++        self.assertEqual(self.query("PRAGMA user_version",db=dest),[(2,)])
++        self.assertEqual(self.query("SELECT count(*) FROM attendance_records",db=dest),[(1,)])
++        self.assertEqual(AuthService(dest,"BR",require_role_schema=True).login("owner",PASSWORD).role,SUPER_ADMIN)
++
++
++@unittest.skipIf(tk is None,"Tkinter unavailable")
++class RoleControllerTests(Base):
++    def test_general_manager_cannot_open_account_modal_even_if_called_directly(self):
++        from app.gui.auth_controller import AuthController
++        self.first()
++        self.second(self.bind())
++        self.auth.logout()
++        root=Mock()
++        root.winfo_children.return_value=[]
++        root.after.return_value="timer"
++        with patch("app.gui.auth_controller.LoginFrame",FrameStub), \
++                patch("app.gui.auth_controller.AdminApplication") as app, \
++                patch("app.gui.auth_controller.AdminAccountsDialog") as dialog:
++            controller=AuthController(root,self.auth)
++            self.assertIsNone(controller.submit_login("manager",NEW_PASSWORD))
++            self.assertIsNone(app.call_args.kwargs["on_manage_accounts"])
++            controller.open_accounts()
++            dialog.assert_not_called()
++            self.assertEqual(self.auth.require_session().role,ADMIN)
++
++    def test_super_manager_delete_callback_is_bound_to_current_session(self):
++        from app.gui.auth_controller import AuthController
++        self.first()
++        target=self.second(self.bind())
++        self.auth.logout()
++        root=Mock();root.winfo_children.return_value=[];root.after.return_value="timer"
++        with patch("app.gui.auth_controller.LoginFrame",FrameStub), \
++                patch("app.gui.auth_controller.AdminApplication"), \
++                patch("app.gui.auth_controller.AdminAccountsDialog") as dialog:
++            controller=AuthController(root,self.auth)
++            self.assertIsNone(controller.submit_login("owner",PASSWORD))
++            controller.open_accounts()
++            delete=dialog.call_args.kwargs["on_delete"]
++            controller.show_login()
++            self.assertIsNone(controller.submit_login("owner",PASSWORD))
++            with patch.object(self.auth,"delete_admin_account") as mutate:
++                self.assertIsInstance(delete(target.admin_id),SessionRequired)
++                mutate.assert_not_called()
++            controller.open_accounts()
++            self.assertIs(dialog.call_args.kwargs["on_delete"](target.admin_id),True)
++
++    def test_gui_policy_protects_super(self):
++        from app.gui.admin_accounts_view import state_actions
++        owner=self.first()
++        self.assertEqual(state_actions(owner,2),(False,False))
++
++    def test_real_gui_super_delete_and_general_header(self):
++        from app.gui.auth_controller import AuthController
++        try:
++            root=tk.Tk()
++        except tk.TclError:
++            self.skipTest("GUI display unavailable")
++        self.addCleanup(root.destroy)
++        self.first()
++        target=self.second(self.bind())
++        self.second(self.bind(),"manager2")
++        self.auth.logout()
++        controller=AuthController(root,self.auth)
++        self.assertIsNone(controller.submit_login("owner",PASSWORD))
++        root.update()
++        controller.app.accounts_button.invoke()
++        root.update()
++        modal=controller.dialog
++        modal.table.tree.selection_set(target.admin_id)
++        root.update()
++        with patch("app.gui.admin_accounts_view.confirm_delete",return_value=True):
++            modal.delete_button.invoke()
++        root.update()
++        self.assertNotIn(target.admin_id,modal._accounts)
++        controller.show_login()
++        self.assertIsNone(controller.submit_login("manager2",NEW_PASSWORD))
++        root.update()
++        self.assertIsNone(controller.app.accounts_button)
++        controller.open_accounts()
++        self.assertIsNone(controller.dialog)
++
++
++if __name__=="__main__":
++    unittest.main()
+--- a/attendance_cli.py
++++ b/attendance_cli.py
+@@ -4,6 +4,7 @@
+ import sys
+ 
+ from app.database.connection import get_connection
++from app.database.schema_versions import supports_attendance_schema, schema_version
+ from app.cli.input_handler import iter_rfid_inputs
+ from app.cli.output_handler import format_result, show_banner
+ from app.cli.rich_output import create_presentation
+@@ -31,7 +32,7 @@
+         reader=input, emit=print, player=play_sound, clock_monitor=None, logger=None,
+         backup_worker=None, presentation=None, lifecycle=None):
+     logger = logger if logger is not None else get_logger()
+-    if conn.execute('PRAGMA user_version').fetchone()[0] != 1:
++    if not supports_attendance_schema(conn):
+         raise SchemaVersionError('지원하지 않는 DB 스키마 버전')
+     device = conn.execute('''SELECT b.branch_id,b.branch_code,b.timezone,d.device_id,d.device_code,d.is_active
+         FROM branches b JOIN devices d ON d.branch_id=b.branch_id
+@@ -47,7 +48,7 @@
+         except (ValueError, RuntimeError) as exc:
+             raise ConfigurationError('잘못된 출퇴근 설정') from exc
+     service = AttendanceService(conn,device['branch_id'],device['device_id'],clock_monitor=clock_monitor)
+-    logger.info("DB_READY schema=1 mode=%s sound=%s", source, "ON" if sound else "OFF")
++    logger.info("DB_READY schema=%s mode=%s sound=%s", schema_version(conn), source, "ON" if sound else "OFF")
+     clock_hold = bool(service.clock_state.get_hold())
+     if clock_hold:
+         logger.warning("CLOCK_HOLD_ACTIVE")
+@@ -64,7 +65,7 @@
+                     backup_state=backup_state)
+     else:
+         presentation.show_banner(device, source, sound=sound, clock_hold=clock_hold,
+-                                 backup_state=backup_state)
++                                 backup_state=backup_state, schema_version=schema_version(conn))
+ 
+     def notice(message, *, level="info"):
+         if presentation is None:

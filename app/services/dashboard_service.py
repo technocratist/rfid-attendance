@@ -4,6 +4,7 @@ import sqlite3
 import time
 
 from app.database.connection import get_connection
+from app.database.schema_versions import supports_attendance_schema
 from app.repositories.dashboard_repository import DashboardRepository
 from app.repositories.settings_repository import SettingsRepository
 from app.models.auth import SessionRequired
@@ -28,7 +29,7 @@ class DashboardService:
             with closing(get_connection(self._db, read_only=True)) as conn:
                 conn.execute("BEGIN")
                 try:
-                    if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
+                    if not supports_attendance_schema(conn):
                         raise RuntimeError("Unsupported schema")
                     maximum = SettingsRepository(conn).positive_int("review_session_max_seconds")
                     summary = DashboardRepository(conn).summary(session.branch_id, as_of, maximum)

@@ -6,6 +6,7 @@ import sqlite3
 import sys
 
 from app.database.connection import get_connection
+from app.database.schema_versions import supports_attendance_schema
 from app.repositories.clock_state_repository import ClockStateRepository
 
 
@@ -18,7 +19,7 @@ def inspect(conn, branch_code, device_code, limit=20):
         raise RuntimeError("Diagnostic requires its own read transaction")
     conn.execute("BEGIN")
     try:
-        if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
+        if not supports_attendance_schema(conn):
             raise RuntimeError("Unsupported schema version")
         integrity = conn.execute("PRAGMA integrity_check").fetchall()
         integrity_ok = len(integrity) == 1 and integrity[0][0] == "ok"

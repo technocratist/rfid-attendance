@@ -8,11 +8,11 @@ import tkinter as tk
 
 from app.gui.components.widgets import button, entry, label, panel, set_invalid
 from app.gui.components.table import DataTable, TableColumn
-from app.gui.components.dialogs import confirm_save
+from app.gui.components.dialogs import confirm_save, confirm_delete
 from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS
 from app.models.auth import (
     AdminAccount, AuthError, DuplicateAdminUsername, RegistrationInputError,
-    PasswordConfirmationError, PasswordPolicyError,
+    PasswordConfirmationError, PasswordPolicyError, SUPER_ADMIN, ADMIN,
 )
 
 _KST = timezone(timedelta(hours=9))
@@ -22,6 +22,7 @@ _COLUMNS = (
     TableColumn("state", "상태", 95, 75, "center"),
     TableColumn("created", "등록 시각 (KST)", 170, 135),
     TableColumn("updated", "변경 시각 (KST)", 170, 135),
+    TableColumn("role", "권한", 105, 85, "center"),
 )
 
 
@@ -39,20 +40,21 @@ def account_rows(accounts, own_id):
          (account.username, account.display_name,
           ("활성" if account.is_active else "비활성") +
           (" · 본인" if account.admin_id == own_id else ""),
-          _time_text(account.created_at), _time_text(account.updated_at)))
+          _time_text(account.created_at), _time_text(account.updated_at),
+          "최고 관리자" if account.role == SUPER_ADMIN else "일반 관리자"))
         for account in accounts
     ]
 
 
 def state_actions(account, active_count):
     """A UI hint only; the service rechecks the actual DB under the write lock."""
-    if account is None:
+    if account is None or account.role == SUPER_ADMIN or account.deleted_at is not None:
         return False, False
     return not account.is_active, account.is_active and active_count > 1
 
 
 class AdminAccountsDialog(tk.Toplevel):
-    def __init__(self, root, theme, session, *, on_list, on_register, on_set_active):
+    def __init__(self, root, theme, session, *, on_list, on_register, on_set_active, on_delete=None):
         super().__init__(root)
         self.withdraw()
         self.title("관리자 계정 관리")
@@ -63,6 +65,7 @@ class AdminAccountsDialog(tk.Toplevel):
         self.on_list = on_list
         self.on_register = on_register
         self.on_set_active = on_set_active
+        self.on_delete = on_delete
         self._accounts = {}
         self._ready = False
         self._busy = False
@@ -90,6 +93,10 @@ class AdminAccountsDialog(tk.Toplevel):
         actions.grid(row=3, column=0, sticky="ew", padx=18, pady=(10, 12))
         self.refresh_button = button(actions, "새로고침", self.refresh, variant="secondary")
         self.refresh_button.pack(side="left")
+        self.delete_button = None
+        if on_delete is not None and session.role == SUPER_ADMIN:
+            self.delete_button = button(actions, "계정 삭제", self._delete, variant="danger")
+            self.delete_button.pack(side="right", padx=(8, 0))
         self.disable_button = button(actions, "비활성화", lambda: self._change_state(False), variant="danger")
         self.disable_button.pack(side="right", padx=(8, 0))
         self.enable_button = button(actions, "활성화", lambda: self._change_state(True), variant="secondary")
@@ -119,7 +126,7 @@ class AdminAccountsDialog(tk.Toplevel):
             self.fields[key] = field
         label(form, theme, "아이디 3~32자 · 비밀번호 15~128자", fg=MUTED, font="small", bg=WHITE).grid(
             row=5, column=0, sticky="w", padx=12, pady=(0, 10))
-        self.register_button = button(form, "관리자 등록", self._register_admin)
+        self.register_button = button(form, "관리자 등록", self._submit_registration)
         self.register_button.grid(row=5, column=1, sticky="e", padx=12, pady=(0, 10))
         self.status = label(body, theme, "", bg=WHITE, wraplength=680)
         self.status.grid(row=6, column=0, sticky="ew", padx=18, pady=(0, 14))
@@ -140,7 +147,7 @@ class AdminAccountsDialog(tk.Toplevel):
             return False
 
     def _enter(self, event):
-        self._register_admin()
+        self._submit_registration()
         return "break"
 
     def _selected(self):
@@ -158,7 +165,13 @@ class AdminAccountsDialog(tk.Toplevel):
             (self.disable_button, self._ready and not self._busy and deactivate),
         ):
             control.state(["!disabled" if enabled else "disabled"])
-        if selected and selected.is_active and active_count <= 1:
+        if self.delete_button is not None:
+            allowed = (self._ready and not self._busy and selected is not None
+                       and selected.role == ADMIN and selected.deleted_at is None)
+            self.delete_button.state(["!disabled" if allowed else "disabled"])
+        if selected and selected.role == SUPER_ADMIN:
+            text = "최고 관리자 계정은 비활성화하거나 삭제할 수 없습니다."
+        elif selected and selected.is_active and active_count <= 1:
             text = "마지막 활성 관리자 계정은 비활성화할 수 없습니다."
         elif selected:
             text = f"선택된 관리자: {selected.username}" + (
@@ -226,7 +239,9 @@ class AdminAccountsDialog(tk.Toplevel):
                 self._status(str(result), error=True)
         self._update_controls()
 
-    def _register_admin(self):
+    def _submit_registration(self):
+        # Tkinter.Misc._register is the internal Tcl callback registrar.
+        # Do not override it with an application event handler.
         if self._busy or not self._ready:
             return
         self._busy = True
@@ -301,4 +316,40 @@ class AdminAccountsDialog(tk.Toplevel):
                 self._status(str(result), error=True)
             return
         self._uncertain()
+        self._update_controls()
+
+    def _delete(self):
+        if self._busy or not self._ready or self.on_delete is None or self.session.role != SUPER_ADMIN:
+            return
+        target = self._selected()
+        if target is None or target.role != ADMIN or target.deleted_at is not None:
+            return
+        self._busy = True
+        self._update_controls()
+        self._clear_secrets()
+        try:
+            confirmed = confirm_delete(self, self.theme,
+                f"{target.username} 계정을 삭제하시겠습니까?\n"
+                "목록에서 제외되며 로그인 및 아이디 재사용이 불가능합니다. 기존 감사 이력은 보존됩니다.",
+                title="관리자 계정 삭제")
+        except tk.TclError:
+            confirmed = False
+        if not self._alive():
+            return
+        if not confirmed:
+            self._busy = False
+            self._update_controls()
+            return
+        result = self._invoke(lambda: self.on_delete(target.admin_id))
+        if not self._alive():
+            return
+        self._busy = False
+        if result is True:
+            self.refresh("관리자 계정이 삭제되었습니다.")
+        elif isinstance(result, AuthError):
+            self.refresh()
+            if self._alive() and self._ready:
+                self._status(str(result), error=True)
+        else:
+            self._uncertain()
         self._update_controls()

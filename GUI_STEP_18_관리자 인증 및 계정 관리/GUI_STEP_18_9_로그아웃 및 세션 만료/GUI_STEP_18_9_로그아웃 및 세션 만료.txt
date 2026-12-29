@@ -1,0 +1,154 @@
+STEP 18.9. 로그아웃 및 세션 만료 개발 완료
+
+STEP 18.9. 로그아웃 및 세션 만료 개발 완료
+기존 STEP 18.8.1 및 STEP 18.8.1 FIX를 기반으로 관리자 로그아웃, 세션 초기화, 미사용 시간에 따른 자동 로그아웃 기능의 통합 개발 및 검증을 완료했습니다.
+
+현재 STEP 18.8.1 FIX에는 STEP 18.9의 개발 내용이 이미 통합되어 있습니다.
+
+따라서 기존 RFID_STEP18_9_admin_idle_session.zip을 별도로 적용하지 않습니다. 기존 패치를 덮어쓸 경우 최고 관리자 권한 관리 및 논리적 삭제 기능에 문제가 발생할 수 있습니다.
+
+1. 주요 개발 내용
+개발 항목	구현 내용	상태
+수동 로그아웃	상단 로그아웃 버튼 클릭 시 로그인 화면 복귀	완료
+세션 초기화	관리자 인증 정보 및 유휴 시간 초기화	완료
+자동 세션 만료	일정 시간 미사용 시 자동 로그아웃	완료
+사용자 활동 감지	키보드 입력, 마우스 클릭, 스크롤 감지	완료
+팝업 종료	세션 만료 시 관리자 계정 및 비밀번호 변경 팝업 종료	완료
+접근 제어	만료된 세션의 관리자 Service 접근 차단	완료
+타이머 관리	로그아웃 시 기존 타이머 제거	완료
+재로그인	새로운 관리자 세션 및 타이머 생성	완료
+시스템 시간 변경 대응	time.monotonic() 기반 경과 시간 측정	완료
+관리자 권한 연동	최고 관리자 및 일반 관리자 세션 만료 정책 적용	완료
+계정 상태 검증	비활성화·논리적 삭제된 계정의 기존 세션 사용 차단	완료
+이전 세션 격리	이전 세션의 타이머 및 콜백이 새로운 세션에 영향을 주지 않도록 처리	완료
+기존 기능 호환성	STEP 18.8.1 관리자 권한 및 계정 관리 기능 유지	완료
+
+
+2. 세션 만료 정책
+기본 자동 로그아웃 시간은 **15분(900초)**으로 설정했습니다. 실행 옵션을 통해 변경할 수 있습니다.
+
+2.1 사용자 활동 감지 기준
+사용자 행동	세션 유지 시간 갱신
+사이드바 메뉴 클릭	O
+버튼 클릭	O
+키보드 입력	O
+마우스 스크롤	O
+관리자 팝업 내 입력	O
+단순 마우스 이동	X
+시스템 시계 자동 갱신	X
+DB 연결 상태 자동 확인	X
+다른 프로그램 사용	X
+직원용 RFID 프로그램 카드 태그	X
+
+2.2 관리자 권한별 세션 정책
+구분	최고 관리자	일반 관리자
+기본 세션 만료 시간	15분	15분
+수동 로그아웃	O	O
+자동 로그아웃	O	O
+사용자 활동에 따른 유휴 시간 초기화	O	O
+비밀번호 변경	O	O
+관리자 계정 관리	O	X
+다른 관리자 활성화·비활성화	O	X
+다른 관리자 논리적 삭제	O	X
+세션 만료 이후 관리 기능 접근	X	X
+
+최고 관리자와 일반 관리자에게 동일한 세션 만료 정책을 적용하되, STEP 18.8.1에서 구현한 권한 정책은 그대로 유지합니다.
+
+3. 프로젝트 변경 사항
+세션 만료 시 다음 안내 문구가 표시됩니다.
+일정 시간 사용하지 않아 자동 로그아웃되었습니다. 다시 로그인하세요.
+
+3. 프로젝트 변경 사항
+3.1 STEP 18.9 관련 소스코드 구성
+현재 STEP 18.8.1 FIX에 통합된 상태를 기준으로 작성했습니다.
+RFID_Attendance_Agent/
+├── app/
+│   ├── models/
+│   │   └── auth.py
+│   ├── services/
+│   │   ├── auth_service.py
+│   │   └── admin_session_access.py
+│   └── gui/
+│       ├── auth_controller.py
+│       ├── admin_accounts_view.py
+│       ├── bootstrap.py
+│       ├── context.py
+│       └── session_activity.py
+├── tests/
+│   ├── test_admin_idle_session.py
+│   ├── test_admin_session.py
+│   ├── test_admin_account_management.py
+│   ├── test_admin_roles_v2.py
+│   ├── test_admin_accounts_dialog_regression.py
+│   └── test_admin_integration.py
+└── admin_gui.py
+
+3.2 주요 파일별 역할
+파일		주요 역할
+auth.py	관리자 권한, 세션 만료 정책, 인증 관련 예외 정의
+auth_service.py	로그인·로그아웃, 세션 검증, 유휴 시간 및 관리자 권한 관리
+admin_session_access.py	인증된 세션 기반 Service 접근 제어
+auth_controller.py	인증 화면 전환, 세션 타이머 관리 및 자동 로그아웃
+admin_accounts_view.py	최고 관리자 계정 관리 화면 및 팝업 종료 연동
+bootstrap.py	세션 만료 시간 실행 옵션 처리 및 DB v2 스키마 검증
+context.py	관리자 GUI 실행 설정 및 Service 의존성 관리
+session_activity.py	Tkinter 사용자 활동 감지 및 이벤트 생명주기 관리
+
+3.3 DB 변경 사항
+STEP 18.9에 따른 추가 DB 변경 사항은 없습니다.
+- STEP 18.8.1의 SQLite 스키마 v2 유지
+- SUPER_ADMIN, ADMIN 권한 구조 유지
+- 기존 관리자 계정 및 비밀번호 유지
+- 기존 계정 활성화·비활성화 상태 유지
+- 논리적 삭제 및 아이디 재사용 제한 유지
+- 세션 정보는 프로그램 메모리에서 관리
+- 추가 패키지 설치 불필요
+- STEP 18.9에 따른 직원용 RFID CLI 및 GUI 변경 없음
+운영 DB의 v2 마이그레이션은 기존 STEP 18.8.1 운영 전환 절차에 따릅니다. STEP 18.9를 위해 별도의 마이그레이션을 수행할 필요는 없습니다.
+
+로그인·로그아웃 관련 감사 로그 확장은 예정대로 STEP 18.10에서 진행합니다.
+
+
+
+4. 수동 테스트
+// 세션 만료 10초 지정 테스트
+python admin_gui.py --db "$testDb" --branch-code BR --idle-timeout-seconds 10
+
+4.1 세션 관리 테스트
+번호	테스트 항목	기대 결과
+1	관리자 로그인 후 로그아웃 버튼 클릭	로그인 화면 복귀
+2	로그인 후 10초간 미사용	자동 로그아웃
+3	5초마다 메뉴 클릭	로그인 유지
+4	마우스만 움직이며 10초 대기	자동 로그아웃
+5	비밀번호 변경 팝업 실행 후 10초 대기	팝업 종료 및 자동 로그아웃
+6	관리자 계정 관리 팝업 실행 후 10초 대기	팝업 종료 및 자동 로그아웃
+7	자동 로그아웃 이후 재로그인	정상 로그인 및 타이머 초기화
+8	프로그램 종료 후 재실행	로그인 화면 표시
+
+
+4.2 관리자 권한 연동 테스트
+번호	테스트 항목	기대 결과
+9	최고 관리자 로그인 후 세션 만료	자동 로그아웃
+10	일반 관리자 로그인 후 세션 만료	자동 로그아웃
+11	일반 관리자로 재로그인	관리자 계정 관리 버튼 미표시
+12	최고 관리자로 재로그인	관리자 계정 관리 기능 정상 동작
+13	로그인 중인 일반 관리자 계정 비활성화	기존 세션의 관리 기능 접근 차단
+14	로그인 중인 일반 관리자 계정 논리적 삭제	기존 세션의 관리 기능 접근 차단
+15	로그아웃 이후 이전 세션 콜백 실행	새로운 세션에 영향 없음
+
+
+4.3 실제 운영 실행 명령어
+DB v2 마이그레이션 및 운영 전환이 완료된 환경에서는 기존 명령어를 그대로 사용합니다.
+// 기본 세션 만료 시간 15분:
+python admin_gui.py --config .\cli_config.json
+// 세션 만료 시간 30분:
+python admin_gui.py --config .\cli_config.json --idle-timeout-seconds 1800
+
+// 18.9 단일 테스트
+python -m unittest discover -s tests -p "test_admin_idle_session.py" -v
+// 18.8.1 단일 테스트
+python -m unittest discover -s tests -p "test_admin_roles_v2.py" -v
+// GUI 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_accounts_dialog_regression.py" -v
+// 관리자 GUI 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui

@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from app.database.connection import get_connection
+from app.database.schema_versions import supports_attendance_schema, schema_version
 from app.infrastructure.cli_deployment import DeploymentError
 from app.infrastructure.attendance_recovery import verify_start
 from app.services.attendance_service import AttendanceService
@@ -23,6 +24,9 @@ class AttendanceSession:
     def _open(self):
         conn = get_connection(self.config.db)
         try:
+            if not supports_attendance_schema(conn):
+                raise DeploymentError("Unsupported schema version")
+            self.schema_version = schema_version(conn)
             row = conn.execute("""SELECT b.branch_id,d.device_id,d.is_active,b.timezone
                 FROM branches b JOIN devices d ON d.branch_id=b.branch_id
                 WHERE b.branch_code=? AND d.device_code=?""",

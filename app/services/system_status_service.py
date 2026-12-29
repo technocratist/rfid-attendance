@@ -7,6 +7,7 @@ import sqlite3
 import time
 
 from app.database.connection import get_connection
+from app.database.schema_versions import supports_attendance_schema
 from app.services.backup_service import BackupError, SCHEMA_VERSION, list_snapshots
 
 
@@ -42,9 +43,10 @@ class SystemStatusService:
                 # A real database/header/schema read, not just sqlite3.connect().
                 value = int(conn.execute("PRAGMA user_version").fetchone()[0])
                 conn.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
+                supported = supports_attendance_schema(conn)
             version = value
             db_state = "CONNECTED"
-            if version != SCHEMA_VERSION:
+            if not supported:
                 db_state = "SCHEMA_MISMATCH"
                 db_error = "DB 스키마 버전 불일치"
         except FileNotFoundError:

@@ -20,7 +20,7 @@ def db_display(status):
 
 
 def schema_text(status):
-    return "확인 불가" if status.schema_version is None else f"v{status.schema_version} (지원 v{SCHEMA_VERSION})"
+    return "확인 불가" if status.schema_version is None else f"v{status.schema_version} (지원 v1/v{SCHEMA_VERSION})"
 
 
 def backup_display(status):

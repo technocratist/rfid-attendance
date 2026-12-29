@@ -77,6 +77,7 @@ class AdminRepositoryTests(unittest.TestCase):
         self.assertEqual(asdict(created),{
             "admin_id":"a","username":"Alice","display_name":"테스트 관리자",
             "is_active":True,"created_at":created.created_at,"updated_at":created.updated_at,
+            "role":None,"deleted_at":None,"deleted_by":None,
         })
         self.assertEqual(created.created_at,created.updated_at)
         self.assertGreater(created.created_at,0)

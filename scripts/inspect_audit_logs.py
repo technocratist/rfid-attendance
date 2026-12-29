@@ -11,6 +11,7 @@ import sys
 from dataclasses import asdict
 
 from app.database.connection import get_connection
+from app.database.schema_versions import supports_attendance_schema
 from app.infrastructure.system_clock import local_datetime
 from app.models.audit import AuditActor
 from app.services.audit_service import AuditService
@@ -33,7 +34,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         with closing(get_connection(args.db,read_only=True)) as conn:
-            if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
+            if not supports_attendance_schema(conn):
                 raise RuntimeError("Unsupported schema")
             branch = conn.execute("SELECT branch_id FROM branches WHERE branch_code=?", (args.branch_code,)).fetchone()
             if branch is None:

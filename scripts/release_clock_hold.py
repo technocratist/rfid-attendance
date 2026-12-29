@@ -5,6 +5,7 @@ import sqlite3
 import sys
 
 from app.database.connection import get_connection
+from app.database.schema_versions import supports_attendance_schema
 from app.infrastructure.system_clock import capture_clock
 from app.repositories.clock_state_repository import ClockStateRepository
 from app.repositories.attendance_event_repository import AttendanceEventRepository
@@ -19,7 +20,7 @@ def release(conn, branch_code, device_code, reason, *, now=None):
         raise ValueError("Recovery reason is required")
     if conn.in_transaction:
         raise RuntimeError("Recovery requires its own transaction")
-    if conn.execute('PRAGMA user_version').fetchone()[0] != 1:
+    if not supports_attendance_schema(conn):
         raise RuntimeError("Unsupported schema")
     conn.execute('BEGIN IMMEDIATE')
     try:

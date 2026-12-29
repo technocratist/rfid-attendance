@@ -4,7 +4,7 @@ from functools import partial
 
 from app.gui.navigation import NavigationModel
 from app.gui.page_navigator import PageNavigator, PageTransitionError, PageRecoveryError
-from app.models.auth import AdminSession, AuthError, AuthUnavailable, SessionRequired
+from app.models.auth import AdminSession, AuthError, AuthUnavailable, SessionRequired, can_manage_accounts, SUPER_ADMIN
 from app.gui.page_registry import build_page_factories
 from app.gui.theme import BG, Theme
 from app.gui.components.header import HeaderAction
@@ -18,7 +18,8 @@ def _identity_label(session):
     def compact(value, length):
         safe = "".join(c if c.isprintable() else " " for c in value)
         return safe if len(safe) <= length else safe[:length-1] + "…"
-    return f"관리자: {compact(session.display_name, 16)} ({compact(session.username, 16)})"
+    caption = "최고 관리자" if session.role == SUPER_ADMIN else "관리자"
+    return f"{caption}: {compact(session.display_name, 16)} ({compact(session.username, 16)})"
 
 
 class AdminApplication(tk.Frame):
@@ -38,7 +39,8 @@ class AdminApplication(tk.Frame):
         self.authorize = authorize
         self.on_logout = on_logout
         self.on_change_password = on_change_password
-        self.on_manage_accounts = on_manage_accounts
+        self.on_manage_accounts = (on_manage_accounts if not isinstance(session, AdminSession)
+                                   or can_manage_accounts(session.role) else None)
         self._access_failed = False
         self._closed = False
         self._denial_job = None

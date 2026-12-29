@@ -15,12 +15,14 @@ import time
 from uuid import uuid4
 
 from app.database.connection import get_connection
+from app.database.schema_versions import (CURRENT_SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS,
+                                          supports_attendance_schema, schema_version)
 
 DEFAULT_INTERVAL_MINUTES = 60
 DEFAULT_KEEP = 168
 BACKUP_TIMEOUT = 120
 MIN_FREE_BYTES = 256 * 1024 * 1024
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
 SCHEMA_FILE = Path(__file__).resolve().parents[1] / "database" / "schema_v1.sql"
 BUNDLE_RE = re.compile(r"snapshot-\d{8}T\d{12}Z-[0-9a-f]{32}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -48,6 +50,7 @@ class Snapshot:
     created_at: str
     size_bytes: int
     sha256: str
+    schema_version: int = 1
 
     @property
     def db(self):
@@ -163,7 +166,7 @@ def _required_objects():
 
 def _validate_database(conn, check=lambda: None):
     check()
-    if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+    if not supports_attendance_schema(conn):
         raise BackupError("Unsupported SQLite schema version")
     actual = {tuple(row) for row in conn.execute("SELECT type,name FROM sqlite_schema")}
     if not _required_objects().issubset(actual):
@@ -217,14 +220,14 @@ def _read_manifest(folder):
         if (not isinstance(key, str) or not HEX32.fullmatch(key)
                 or not isinstance(digest, str) or not HEX64.fullmatch(digest)
                 or type(size) is not int or size <= 0 or size != db.stat().st_size
-                or type(data["schema_version"]) is not int or data["schema_version"] != SCHEMA_VERSION):
+                or type(data["schema_version"]) is not int or data["schema_version"] not in SUPPORTED_SCHEMA_VERSIONS):
             raise ValueError
         dt = datetime.fromisoformat(created)
         if dt.utcoffset() != timezone.utc.utcoffset(dt) or not folder.name.startswith("snapshot-" + _stamp(dt) + "-"):
             raise ValueError
     except (KeyError, TypeError, ValueError, UnicodeError) as exc:
         raise BackupError("Invalid snapshot manifest") from exc
-    return Snapshot(folder, key, created, size, digest)
+    return Snapshot(folder, key, created, size, digest, data["schema_version"])
 
 
 def _verify(folder, check=lambda: None):
@@ -238,6 +241,8 @@ def _verify(folder, check=lambda: None):
         if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "delete":
             raise BackupError("Snapshot is not standalone DELETE mode")
         _validate_database(conn, check)
+        if schema_version(conn) != snapshot.schema_version:
+            raise BackupError("Snapshot schema version differs from manifest")
     return snapshot
 
 
@@ -313,8 +318,14 @@ def create_snapshot(db, backup_dir=None, *, keep=DEFAULT_KEEP, min_age_seconds=0
         check()
         now = datetime.now(timezone.utc)
         if min_age_seconds:
+            with closing(get_connection(db, read_only=True)) as source:
+                live_version = schema_version(source)
+                if not supports_attendance_schema(source):
+                    raise BackupError("Unsupported source schema")
             valid, _ = list_snapshots(db, backup_dir)
             for snapshot in valid:
+                if snapshot.schema_version != live_version:
+                    continue
                 age = (now - datetime.fromisoformat(snapshot.created_at)).total_seconds()
                 if 0 <= age < min_age_seconds:
                     try:
@@ -333,7 +344,7 @@ def create_snapshot(db, backup_dir=None, *, keep=DEFAULT_KEEP, min_age_seconds=0
             os.close(fd)
             with closing(get_connection(db, read_only=True)) as src, \
                     closing(sqlite3.connect(destination, timeout=5, isolation_level=None)) as dst:
-                if src.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                if not supports_attendance_schema(src):
                     raise BackupError("Unsupported source schema")
                 pages = src.execute("PRAGMA page_count").fetchone()[0]
                 page_size = src.execute("PRAGMA page_size").fetchone()[0]
@@ -350,6 +361,7 @@ def create_snapshot(db, backup_dir=None, *, keep=DEFAULT_KEEP, min_age_seconds=0
                 if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
                     raise BackupError("Unable to make standalone backup")
                 _validate_database(dst, check)
+                copied_version = schema_version(dst)
             _no_sidecars(destination)
             _fsync_file(destination)
             size, digest = _hash(destination, check)
@@ -357,7 +369,7 @@ def create_snapshot(db, backup_dir=None, *, keep=DEFAULT_KEEP, min_age_seconds=0
             now = datetime.now(timezone.utc)
             name = "snapshot-" + _stamp(now) + "-" + uuid4().hex
             manifest = {"format": 1, "source_key": source_key(db),
-                        "created_at_utc": now.isoformat(), "schema_version": SCHEMA_VERSION,
+                        "created_at_utc": now.isoformat(), "schema_version": copied_version,
                         "size_bytes": size, "sha256": digest}
             with (staging / MANIFEST_NAME).open("x", encoding="utf-8") as f:
                 json.dump(manifest, f, indent=2, ensure_ascii=True)

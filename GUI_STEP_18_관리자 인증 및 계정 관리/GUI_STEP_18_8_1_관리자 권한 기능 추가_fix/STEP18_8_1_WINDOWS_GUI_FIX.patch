@@ -1,0 +1,197 @@
+--- a/app/gui/admin_accounts_view.py
++++ b/app/gui/admin_accounts_view.py
+@@ -126,7 +126,7 @@
+             self.fields[key] = field
+         label(form, theme, "아이디 3~32자 · 비밀번호 15~128자", fg=MUTED, font="small", bg=WHITE).grid(
+             row=5, column=0, sticky="w", padx=12, pady=(0, 10))
+-        self.register_button = button(form, "관리자 등록", self._register)
++        self.register_button = button(form, "관리자 등록", self._submit_registration)
+         self.register_button.grid(row=5, column=1, sticky="e", padx=12, pady=(0, 10))
+         self.status = label(body, theme, "", bg=WHITE, wraplength=680)
+         self.status.grid(row=6, column=0, sticky="ew", padx=18, pady=(0, 14))
+@@ -147,7 +147,7 @@
+             return False
+ 
+     def _enter(self, event):
+-        self._register()
++        self._submit_registration()
+         return "break"
+ 
+     def _selected(self):
+@@ -239,7 +239,9 @@
+                 self._status(str(result), error=True)
+         self._update_controls()
+ 
+-    def _register(self):
++    def _submit_registration(self):
++        # Tkinter.Misc._register is the internal Tcl callback registrar.
++        # Do not override it with an application event handler.
+         if self._busy or not self._ready:
+             return
+         self._busy = True
+--- a/tests/test_admin_roles_v2.py
++++ b/tests/test_admin_roles_v2.py
+@@ -101,6 +101,37 @@
+         self.assertFalse(migrate(self.db, super_admin="owner").migrated)
+         with self.assertRaises(MigrationError):
+             migrate(self.db, super_admin="manager")
++
++    def test_migration_keeps_inactive_accounts_and_super_can_reactivate(self):
++        # Reproduce the three-account migration from the Windows test.
++        self.auth.register_first_admin("admin", "Owner", PASSWORD, PASSWORD)
++        access = self.bind(username="admin")
++        admin2 = self.second(access, "admin2")
++        admin3 = self.second(access, "admin3")
++        for account in (admin2, admin3):
++            self.assertTrue(access.set_admin_active(account.admin_id, is_active=False))
++        before = self.query("SELECT username,password_hash,is_active FROM admin_users ORDER BY username")
++        migrate(self.db, super_admin="admin", branch_code="BR")
++        self.assertEqual(self.query("SELECT username,password_hash,is_active FROM admin_users ORDER BY username"), before)
++        self.assertEqual(self.query("SELECT username,role,is_active,deleted_at FROM admin_users ORDER BY username"),
++                         [("admin", SUPER_ADMIN, 1, None),
++                          ("admin2", ADMIN, 0, None), ("admin3", ADMIN, 0, None)])
++        auth = AuthService(self.db, "BR", require_role_schema=True)
++        for account in (admin2, admin3):
++            with self.subTest(username=account.username), self.assertRaises(InvalidPassword):
++                auth.login(account.username, NEW_PASSWORD)
++        super_access = AdminSessionAccess(auth, auth.login("admin", PASSWORD))
++        self.assertEqual(super_access.session.role, SUPER_ADMIN)
++        for account in (admin2, admin3):
++            self.assertTrue(super_access.set_admin_active(account.admin_id, is_active=True))
++        for account in (admin2, admin3):
++            ordinary = AdminSessionAccess(auth, auth.login(account.username, NEW_PASSWORD))
++            self.assertEqual(ordinary.require_session().role, ADMIN)
++            self.assertEqual(ordinary.session.admin_id, account.admin_id)
++            with self.assertRaises(AdminPermissionDenied):
++                ordinary.require_manager()
++        self.assertEqual(self.query("SELECT username,password_hash FROM admin_users ORDER BY username"),
++                         [row[:2] for row in before])
+ 
+     def test_empty_migration_first_account_becomes_super(self):
+         result = migrate(self.db)
+@@ -340,33 +371,60 @@
+ 
+     def test_real_gui_super_delete_and_general_header(self):
+         from app.gui.auth_controller import AuthController
++        from app.gui.context import AdminContext, AdminSettings
+         try:
+             root=tk.Tk()
+         except tk.TclError:
+             self.skipTest("GUI display unavailable")
+         self.addCleanup(root.destroy)
+-        self.first()
+-        target=self.second(self.bind())
+-        self.second(self.bind(),"manager2")
++        owner=self.first()
++        access=self.bind()
++        target=self.second(access)
++        ordinary=self.second(access,"manager2")
++        access.set_admin_active(ordinary.admin_id, is_active=False)
+         self.auth.logout()
+-        controller=AuthController(root,self.auth)
++        controller=AuthController(root,self.auth,
++            context=AdminContext(AdminSettings(self.db,branch_code="BR"),self.auth))
+         self.assertIsNone(controller.submit_login("owner",PASSWORD))
+         root.update()
+         controller.app.accounts_button.invoke()
+         root.update()
+         modal=controller.dialog
++        self.assertIsNotNone(modal, "Admin accounts dialog did not open")
++        self.assertEqual(self.auth.require_session().role, SUPER_ADMIN)
++        modal.table.tree.selection_set(owner.admin_id)
++        modal._update_controls()
++        self.assertTrue(modal.disable_button.instate(["disabled"]))
++        self.assertTrue(modal.delete_button.instate(["disabled"]))
++        modal.table.tree.selection_set(ordinary.admin_id)
++        modal._update_controls()
++        with patch("app.gui.admin_accounts_view.confirm_save",return_value=True):
++            modal.enable_button.invoke()
++        root.update()
++        self.assertTrue(modal._accounts[ordinary.admin_id].is_active)
++        # Verify registering from the actual Tk button remains wired too.
++        for key,value in zip(("username","name","password","confirmation"),
++                             ("manager3","Third",NEW_PASSWORD,NEW_PASSWORD)):
++            modal.fields[key].insert(0,value)
++        modal.register_button.invoke()
++        root.update()
++        self.assertIn("manager3",[a.username for a in modal._accounts.values()])
+         modal.table.tree.selection_set(target.admin_id)
++        modal._update_controls()
+         root.update()
+         with patch("app.gui.admin_accounts_view.confirm_delete",return_value=True):
+             modal.delete_button.invoke()
+         root.update()
+         self.assertNotIn(target.admin_id,modal._accounts)
+         controller.show_login()
+-        self.assertIsNone(controller.submit_login("manager2",NEW_PASSWORD))
+-        root.update()
+-        self.assertIsNone(controller.app.accounts_button)
+-        controller.open_accounts()
+-        self.assertIsNone(controller.dialog)
++        for username in ("manager2", "manager3"):
++            self.assertIsNone(controller.submit_login(username,NEW_PASSWORD))
++            root.update()
++            self.assertEqual(self.auth.require_session().role, ADMIN)
++            self.assertIsNone(controller.app.accounts_button)
++            controller.open_accounts()
++            self.assertIsNone(controller.dialog)
++            controller.show_login()
+ 
+ 
+ if __name__=="__main__":
+--- a/tests/test_admin_integration.py
++++ b/tests/test_admin_integration.py
+@@ -220,7 +220,7 @@
+             self.route(app,key)
+         system = app.pages["system"]
+         self.assertEqual(system.snapshot.last_backup_at,datetime.fromisoformat(snap.created_at))
+-        self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1)")
++        self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1/v2)")
+         self.assertIn("KST",system.values["backup_at"].cget("text"))
+         self.assertIs(self.route(app,"home"),home)
+         self.assertIs(self.route(app,"system"),system)
+--- /dev/null
++++ b/tests/test_admin_accounts_dialog_regression.py
+@@ -0,0 +1,42 @@
++"""Catch a Tkinter internal callback-name collision without a display."""
++import unittest
++from unittest.mock import Mock
++
++try:
++    import tkinter as tk
++except ImportError:
++    tk = None
++
++if tk is not None:
++    from app.gui.admin_accounts_view import AdminAccountsDialog
++
++
++@unittest.skipIf(tk is None, "Tkinter unavailable")
++class AdminAccountsDialogRegressionTests(unittest.TestCase):
++    def test_internal_wm_protocol_uses_tk_callback_registrar(self):
++        # Toplevel.__init__ runs this same protocol registration when opening.
++        # A business method named _register breaks it even before mapping.
++        dialog = object.__new__(AdminAccountsDialog)
++        dialog._w = ".accounts"
++        dialog._tclCommands = None
++        dialog.tk = Mock()
++
++        self.assertIs(AdminAccountsDialog._register, tk.Misc._register)
++        dialog.protocol("WM_DELETE_WINDOW", lambda: None)
++
++        dialog.tk.createcommand.assert_called_once()
++        name, callback = dialog.tk.createcommand.call_args.args
++        self.assertTrue(callable(callback))
++        self.assertEqual(dialog._tclCommands, [name])
++        dialog.tk.call.assert_called_once_with(
++            "wm", "protocol", ".accounts", "WM_DELETE_WINDOW", name)
++
++    def test_registration_enter_dispatches_to_business_handler(self):
++        dialog = object.__new__(AdminAccountsDialog)
++        dialog._submit_registration = Mock()
++        self.assertEqual(dialog._enter(None), "break")
++        dialog._submit_registration.assert_called_once_with()
++
++
++if __name__ == "__main__":
++    unittest.main()

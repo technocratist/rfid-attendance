@@ -8,10 +8,11 @@ import json
 import sqlite3
 
 from app.infrastructure.password_hasher import check_hash_format
+from app.database.schema_versions import schema_version
 from app.models.auth import (
     ADMIN_USERNAME, MAX_FAILURES, AdminAccount, AdminAccountCredential,
     AdminCredential, AuthThrottle, AuthUnavailable, DuplicateAdminUsername,
-    AdminAccountNotFound, AdminAccountConflict, LastActiveAdminError,
+    AdminAccountNotFound, AdminAccountConflict, LastActiveAdminError, SUPER_ADMIN, ADMIN, SuperAdminProtected,
 )
 
 THROTTLE_KEY = "auth:admin:throttle"
@@ -22,7 +23,10 @@ def _account(row):
     if row is None:
         return None
     return AdminAccount(row["admin_id"], row["username"], row["display_name"],
-                        bool(row["is_active"]), row["created_at"], row["updated_at"])
+                        bool(row["is_active"]), row["created_at"], row["updated_at"],
+                        row["role"] if "role" in row.keys() else None,
+                        row["deleted_at"] if "deleted_at" in row.keys() else None,
+                        row["deleted_by"] if "deleted_by" in row.keys() else None)
 
 
 def _credential(row):
@@ -53,6 +57,18 @@ class AdminRepository:
     def __init__(self, conn):
         self.conn = conn
 
+    @property
+    def role_schema(self):
+        return schema_version(self.conn) == 2
+
+    @property
+    def _columns(self):
+        return _ACCOUNT_COLUMNS + (",role,deleted_at,deleted_by" if self.role_schema else "")
+
+    @property
+    def _visible(self):
+        return " AND deleted_at IS NULL" if self.role_schema else ""
+
     # ---- STEP 18.1: multi-account persistence ----
 
     def _require_transaction(self):
@@ -61,20 +77,20 @@ class AdminRepository:
 
     def get_account_by_id(self, admin_id: str) -> AdminAccount | None:
         row = self.conn.execute(
-            f"SELECT {_ACCOUNT_COLUMNS} FROM admin_users WHERE admin_id=?", (admin_id,)
+            f"SELECT {self._columns} FROM admin_users WHERE admin_id=?{self._visible}", (admin_id,)
         ).fetchone()
         return _account(row)
 
     def get_account_by_username(self, username: str) -> AdminAccount | None:
         row = self.conn.execute(
-            f"SELECT {_ACCOUNT_COLUMNS} FROM admin_users WHERE username=? COLLATE NOCASE",
+            f"SELECT {self._columns} FROM admin_users WHERE username=? COLLATE NOCASE{self._visible}",
             (_required_text(username),),
         ).fetchone()
         return _account(row)
 
     def get_credential_by_id(self, admin_id: str) -> AdminAccountCredential | None:
         row = self.conn.execute(
-            f"SELECT {_ACCOUNT_COLUMNS},password_hash FROM admin_users WHERE admin_id=?",
+            f"SELECT {self._columns},password_hash FROM admin_users WHERE admin_id=?{self._visible}",
             (admin_id,),
         ).fetchone()
         return _credential(row)
@@ -82,15 +98,15 @@ class AdminRepository:
     def get_credential_by_username(self, username: str) -> AdminAccountCredential | None:
         # Inactive accounts are returned so authentication can reject explicitly.
         row = self.conn.execute(
-            f"SELECT {_ACCOUNT_COLUMNS},password_hash FROM admin_users WHERE username=? COLLATE NOCASE",
+            f"SELECT {self._columns},password_hash FROM admin_users WHERE username=? COLLATE NOCASE{self._visible}",
             (_required_text(username),),
         ).fetchone()
         return _credential(row)
 
     def list_accounts(self, *, active_only: bool = False) -> list[AdminAccount]:
         rows = self.conn.execute(
-            f"""SELECT {_ACCOUNT_COLUMNS} FROM admin_users
-                WHERE (?=0 OR is_active=1)
+            f"""SELECT {self._columns} FROM admin_users
+                WHERE (?=0 OR is_active=1){self._visible}
                 ORDER BY username COLLATE NOCASE, admin_id""",
             (_flag(active_only),),
         ).fetchall()
@@ -122,18 +138,29 @@ class AdminRepository:
         ).fetchone()[0]
 
     def create_account(self, admin_id: str, username: str, password_hash: str,
-                       display_name: str, *, is_active: bool = True) -> AdminAccount:
+                       display_name: str, *, is_active: bool = True, role=None) -> AdminAccount:
         """Insert an encoded credential; no upsert/overwrite or implicit commit."""
         self._require_transaction()
         values = (_required_text(admin_id), _required_text(username),
                   password_hash, _required_text(display_name), _flag(is_active))
         check_hash_format(password_hash)  # Existing format parser; no KDF here.
         try:
-            cursor = self.conn.execute("""
-                INSERT INTO admin_users(admin_id,username,password_hash,display_name,is_active)
-                VALUES(?,?,?,?,?)
-                ON CONFLICT(username) DO NOTHING
-            """, values)
+            if self.role_schema:
+                if role not in (SUPER_ADMIN, ADMIN):
+                    raise ValueError("Administrator role required")
+                if self.username_exists(username):
+                    raise DuplicateAdminUsername()
+                cursor = self.conn.execute("""
+                    INSERT INTO admin_users(admin_id,username,password_hash,display_name,is_active,role)
+                    VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(username) DO NOTHING
+                """, (*values, role))
+            else:
+                cursor = self.conn.execute("""
+                    INSERT INTO admin_users(admin_id,username,password_hash,display_name,is_active)
+                    VALUES(?,?,?,?,?)
+                    ON CONFLICT(username) DO NOTHING
+                """, values)
         except sqlite3.IntegrityError as exc:
             if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
                 raise AdminAccountConflict() from None
@@ -164,6 +191,12 @@ class AdminRepository:
         """
         self._require_transaction()
         active = _flag(is_active)
+        if self.role_schema:
+            account = self.get_account_by_id(admin_id)
+            if account is None:
+                raise AdminAccountNotFound()
+            if account.role == SUPER_ADMIN:
+                raise SuperAdminProtected()
         if is_active:
             # Legacy/hardware fixtures may have inactive, unsupported hashes.
             # Do not promote such a row into an apparently usable account.
@@ -172,9 +205,9 @@ class AdminRepository:
                 raise AdminAccountNotFound()
             if not credential.account.is_active:
                 check_hash_format(credential.password_hash)
-        cursor = self.conn.execute("""
+        cursor = self.conn.execute(f"""
             UPDATE admin_users SET is_active=?, updated_at=unixepoch()
-            WHERE admin_id=? AND is_active<>?
+            WHERE admin_id=? AND is_active<>?{self._visible}
               AND (?=1 OR EXISTS (
                     SELECT 1 FROM admin_users AS other
                     WHERE other.is_active=1 AND other.admin_id<>?
@@ -189,6 +222,23 @@ class AdminRepository:
             return False
         # A still-active target blocked by the atomic EXISTS condition.
         raise LastActiveAdminError()
+
+    def soft_delete(self, admin_id: str, *, deleted_by: str) -> bool:
+        self._require_transaction()
+        if not self.role_schema:
+            raise AuthUnavailable("관리자 권한 DB 마이그레이션이 필요합니다.")
+        account = self.get_account_by_id(admin_id)
+        if account is None:
+            raise AdminAccountNotFound()
+        if account.role == SUPER_ADMIN:
+            raise SuperAdminProtected()
+        cursor = self.conn.execute("""
+            UPDATE admin_users SET is_active=0,deleted_at=unixepoch(),deleted_by=?,updated_at=unixepoch()
+            WHERE admin_id=? AND role='ADMIN' AND deleted_at IS NULL
+        """, (deleted_by, admin_id))
+        if cursor.rowcount != 1:
+            raise AdminAccountConflict()
+        return True
 
     def replace_password_hash(self, admin_id: str, expected_hash: str, new_hash: str) -> None:
         """Compare-and-swap for an active account; only pre-encoded hashes."""
@@ -230,7 +280,8 @@ class AdminRepository:
                                  (ADMIN_USERNAME,)).fetchone() is not None
 
     def insert_admin(self, admin_id, encoded):
-        self.create_account(admin_id, ADMIN_USERNAME, encoded, "관리자")
+        self.create_account(admin_id, ADMIN_USERNAME, encoded, "관리자",
+                            role=SUPER_ADMIN if self.role_schema else None)
 
     def update_password(self, admin_id, expected_hash, new_hash):
         self._require_transaction()

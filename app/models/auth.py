@@ -2,8 +2,23 @@
 from dataclasses import dataclass
 
 ADMIN_USERNAME = "admin"
+SUPER_ADMIN = "SUPER_ADMIN"
+ADMIN = "ADMIN"
+
+
+def can_manage_accounts(role):
+    # None exists only in the legacy v1 compatibility API.
+    return role is None or role == SUPER_ADMIN
 MAX_FAILURES = 5
 LOCK_SECONDS = 300
+DEFAULT_IDLE_TIMEOUT_SECONDS = 15 * 60
+MAX_IDLE_TIMEOUT_SECONDS = 24 * 60 * 60
+
+
+def validate_idle_timeout_seconds(value):
+    if type(value) is not int or not 1 <= value <= MAX_IDLE_TIMEOUT_SECONDS:
+        raise ValueError("관리자 유휴 만료 시간은 1~86400초의 정수여야 합니다.")
+    return value
 
 
 class AuthError(RuntimeError):
@@ -36,8 +51,23 @@ class SessionRequired(AuthError):
     pass
 
 
+class SessionExpired(SessionRequired):
+    def __init__(self):
+        super().__init__("일정 시간 사용하지 않아 자동 로그아웃되었습니다. 다시 로그인하세요.")
+
+
 class AdminAccountError(AuthError):
     """Safe account persistence errors; no identifiers or secrets in messages."""
+
+
+class AdminPermissionDenied(AdminAccountError):
+    def __init__(self):
+        super().__init__("최고 관리자 권한이 필요합니다.")
+
+
+class SuperAdminProtected(AdminAccountError):
+    def __init__(self):
+        super().__init__("최고 관리자 계정은 비활성화하거나 삭제할 수 없습니다.")
 
 
 class RegistrationClosed(AdminAccountError):
@@ -92,6 +122,9 @@ class AdminAccount:
     is_active: bool
     created_at: int
     updated_at: int
+    role: str | None = None
+    deleted_at: int | None = None
+    deleted_by: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -117,6 +150,7 @@ class AdminSession:
     branch_id: str
     username: str = ""
     authenticated_at: int | None = None
+    role: str | None = None
 
 
 @dataclass(frozen=True)

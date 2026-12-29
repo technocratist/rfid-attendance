@@ -11,6 +11,7 @@ import sqlite3
 import sys
 
 from app.database.connection import get_connection
+from app.database.schema_versions import supports_attendance_schema
 from app.repositories.settings_repository import SettingsRepository
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +64,7 @@ def check_config(db, branch_code, device_code):
         raise StartupError("Branch and device codes are required")
     path = Path(db).expanduser().resolve()
     with closing(get_connection(path, read_only=True)) as conn:
-        if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
+        if not supports_attendance_schema(conn):
             raise StartupError("Unsupported schema version")
         device = conn.execute("""
             SELECT d.is_active, b.timezone FROM branches b JOIN devices d

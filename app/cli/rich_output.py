@@ -69,7 +69,7 @@ class RichPresentation:
     def show_result(self, result):
         self.console.print(self.result_text(result))
 
-    def show_banner(self, device, source, *, sound, clock_hold, backup_state):
+    def show_banner(self, device, source, *, sound, clock_hold, backup_state, schema_version=1):
         from rich import box
         from rich.panel import Panel
         from rich.table import Table
@@ -86,7 +86,7 @@ class RichPresentation:
             Text("지점 / 단말기", style="dim"),
             Text(f"{safe_text(device['branch_code'])} / {safe_text(device['device_code'])}", style="bold"),
         )
-        row("DB 연결", "CONNECTED  ·  SQLite schema v1", "bold bright_green")
+        row("DB 연결", f"CONNECTED  ·  SQLite schema v{schema_version}", "bold bright_green")
         row("단말 상태", "활성", "bright_green")
 
         if source == "MANUAL_TEST":

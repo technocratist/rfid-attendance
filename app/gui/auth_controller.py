@@ -1,13 +1,14 @@
 """Authentication gate for the Tk admin shell. No protected view before login."""
-from tkinter import TclError
+from tkinter import Misc, TclError
 
 from app.services.admin_session_access import AdminSessionAccess
 from app.gui.application import AdminApplication
 from app.gui.page_navigator import PageTransitionError
 from app.gui.auth_views import LoginFrame, PasswordChangeDialog, RegistrationFrame
 from app.gui.admin_accounts_view import AdminAccountsDialog
+from app.gui.session_activity import SessionActivityTracker
 from app.models.auth import (AuthError, AuthSetupRequired, AuthUnavailable,
-                             RegistrationClosed, SessionRequired)
+                             RegistrationClosed, SessionRequired, AdminPermissionDenied, can_manage_accounts, SUPER_ADMIN)
 
 
 SESSION_CHECK_INTERVAL_MS = 5000
@@ -28,12 +29,16 @@ class AuthController:
         self._session_access = None
         self._session_check_job = None
         self._dialog_token = None
+        self._activity_tracker = (SessionActivityTracker(root, self._record_activity)
+                                  if isinstance(root, Misc) else None)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._show_initial()
 
     def _clear_session_binding(self):
         self._session_access = None
         self._dialog_token = None
+        if self._activity_tracker is not None:
+            self._activity_tracker.stop()
         if self._session_check_job is not None:
             try:
                 self.root.after_cancel(self._session_check_job)
@@ -49,7 +54,8 @@ class AuthController:
     def _schedule_session_check(self, access):
         if self._session_access is access and self.app is not None:
             self._session_check_job = self.root.after(
-                SESSION_CHECK_INTERVAL_MS, lambda: self._check_session(access))
+                min(SESSION_CHECK_INTERVAL_MS, access.idle_remaining_ms()),
+                lambda: self._check_session(access))
 
     def _check_session(self, access):
         if self._session_access is not access or self.app is None:
@@ -57,13 +63,25 @@ class AuthController:
         self._session_check_job = None
         try:
             access.require_session()
+            self._schedule_session_check(access)
         except AuthError as exc:
             self._logout_bound(access, str(exc))
-            return
         except Exception:
             self._logout_bound(access, "관리자 세션을 확인할 수 없습니다. 다시 로그인하세요.")
-            return
-        self._schedule_session_check(access)
+
+    def _record_activity(self, access):
+        # Ignore stale callbacks and suppress input on an expired screen.
+        if self._session_access is not access or self.app is None:
+            return "break"
+        try:
+            access.record_activity()
+        except AuthError as exc:
+            self._logout_bound(access, str(exc))
+            return "break"
+        except Exception:
+            self._logout_bound(access, "관리자 세션을 확인할 수 없습니다. 다시 로그인하세요.")
+            return "break"
+        return None
 
     def _destroy_views(self):
         self._clear_session_binding()
@@ -169,11 +187,14 @@ class AuthController:
             self._session_access = access
             self.app = AdminApplication(
                 self.root, authorize=access.require_session,
-                on_logout=lambda message="": self._logout_bound(access, message),
+                on_logout=lambda message="로그아웃되었습니다. 다시 로그인하세요.": self._logout_bound(access, message),
                 on_change_password=lambda: self.open_change(expected_access=access),
-                on_manage_accounts=lambda: self.open_accounts(expected_access=access),
+                on_manage_accounts=(lambda: self.open_accounts(expected_access=access))
+                    if can_manage_accounts(session.role) else None,
                 initial=self.initial, context=self.context)
             access.require_session()
+            if self._activity_tracker is not None:
+                self._activity_tracker.start(access)
             self._schedule_session_check(access)
         except Exception as exc:
             self._clear_session_binding()
@@ -206,7 +227,9 @@ class AuthController:
         if expected_access is not None and access is not expected_access:
             return
         try:
-            access.require_session()
+            access.require_manager()
+        except AdminPermissionDenied:
+            return
         except AuthError as exc:
             self._logout_bound(access, str(exc))
             return
@@ -224,11 +247,13 @@ class AuthController:
                 on_register=lambda username, name, password, confirmation: self._account_operation(
                     access, token, lambda: access.register_additional_admin(username, name, password, confirmation)),
                 on_set_active=lambda target, active: self._set_account_state(access, token, target, active),
+                **({"on_delete": lambda target: self._account_operation(
+                    access, token, lambda: access.delete_admin_account(target))}
+                   if access.session.role == SUPER_ADMIN else {}),
             )
             # The view must be assigned before the first protected callback.
             self.dialog.refresh()
         except Exception:
-
             # Remove a partially constructed modal before returning to login.
             try:
                 for child in self.root.winfo_children():

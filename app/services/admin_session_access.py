@@ -19,6 +19,18 @@ class AdminSessionAccess:
     def require_session(self):
         return self.auth.require_session(expected_session=self.session)
 
+    def require_manager(self):
+        return self.auth.require_manager(expected_session=self.session)
+
+    def delete_admin_account(self, target_admin_id):
+        return self.auth.delete_admin_account(target_admin_id, expected_session=self.session)
+
+    def record_activity(self):
+        return self.auth.record_activity(expected_session=self.session)
+
+    def idle_remaining_ms(self):
+        return self.auth.idle_remaining_ms(expected_session=self.session)
+
     def register_additional_admin(self, username, display_name, password, confirmation):
         return self.auth.register_additional_admin(
             username, display_name, password, confirmation, expected_session=self.session)

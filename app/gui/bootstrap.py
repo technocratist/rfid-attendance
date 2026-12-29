@@ -5,12 +5,19 @@ import sys
 from app.gui.context import AdminContext, AdminSettings
 from app.gui.navigation import PAGE_KEYS, PAGES
 from app.gui.page_navigator import PageTransitionError
-from app.models.auth import AuthError
+from app.models.auth import AuthError, validate_idle_timeout_seconds
 from app.infrastructure.cli_deployment import DeploymentError
 
 
+def _idle_timeout(value):
+    try:
+        return validate_idle_timeout_seconds(int(value))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("1~86400초의 정수를 입력하세요.") from exc
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 17.7")
+    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 18.8.1 / 18.9")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true",
                       help="구조 확인용 독립 화면 (DB 및 로그인 사용 안 함)")
@@ -32,6 +39,8 @@ def build_parser():
     parser.add_argument("--branch-code", help="지점 코드 (--db 사용 시 선택)")
     parser.add_argument("--page", choices=PAGE_KEYS,
                         help="로그인 성공 후 최초 화면 (기본: home)")
+    parser.add_argument("--idle-timeout-seconds", type=_idle_timeout,
+                        help="관리자 유휴 세션 만료 시간(초, 기본: 900)")
     return parser
 
 
@@ -39,7 +48,7 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     if (args.preview or args.preview_layout or args.preview_styles or args.preview_dialogs or args.preview_dashboard or args.preview_system or args.list_pages) and any(
-        value is not None for value in (args.db, args.config, args.branch_code, args.page)
+        value is not None for value in (args.db, args.config, args.branch_code, args.page, args.idle_timeout_seconds)
     ):
         parser.error("--preview/--preview-layout/--preview-styles/--preview-dialogs/--preview-dashboard/--preview-system/--list-pages cannot be combined with DB or page options")
     if args.config is not None and args.branch_code is not None:
@@ -84,9 +93,12 @@ def main(argv=None):
             from app.gui.layout_preview import LayoutPreview
             LayoutPreview(root, system=True)
         else:
-            settings = AdminSettings.from_options(db=args.db, branch_code=args.branch_code,
-                                                  config=args.config)
+            options = dict(db=args.db, branch_code=args.branch_code, config=args.config)
+            if args.idle_timeout_seconds is not None:
+                options["idle_timeout_seconds"] = args.idle_timeout_seconds
+            settings = AdminSettings.from_options(**options)
             context = AdminContext.create(settings)
+            context.auth.enforce_role_schema()
             from app.gui.auth_controller import AuthController
             AuthController(root, context.auth, initial=args.page or "home", context=context)
         root.mainloop()

@@ -4,11 +4,13 @@ Auth writes are serialized briefly with BEGIN IMMEDIATE so parallel GUI
 instances cannot bypass the failed-attempt counter. No secret in logs.
 """
 from contextlib import closing, contextmanager
+import math
 import sqlite3
 import time
 from uuid import uuid4
 
 from app.database.connection import get_connection
+from app.database.schema_versions import schema_version, role_schema_complete, SUPPORTED_SCHEMA_VERSIONS
 from app.infrastructure.password_hasher import (hash_password, verify_password,
                                                  validate_new_password, check_hash_format,
                                                  PREFIX, SALT_BYTES, DIGEST_BYTES)
@@ -18,7 +20,9 @@ from app.models.auth import (ADMIN_USERNAME, MAX_FAILURES, LOCK_SECONDS, AuthErr
                              SessionRequired, PasswordPolicyError, AdminSession, AuthThrottle,
                              AdminAccount, DuplicateAdminUsername, RegistrationClosed,
                              RegistrationInputError, AdminAccountConflict, AdminAccountError,
-                             AdminAccountNotFound, AdminAccountNotUsable, LastActiveAdminError)
+                             AdminAccountNotFound, AdminAccountNotUsable, LastActiveAdminError,
+                             SessionExpired, DEFAULT_IDLE_TIMEOUT_SECONDS, validate_idle_timeout_seconds,
+                             SUPER_ADMIN, ADMIN, AdminPermissionDenied, SuperAdminProtected)
 from app.repositories.admin_repository import AdminRepository
 from app.services.audit_service import AuditService
 from app.services.admin_registration_policy import (
@@ -34,9 +38,15 @@ _INVALID_LOGIN = "아이디 또는 비밀번호가 올바르지 않습니다."
 
 
 class AuthService:
-    def __init__(self, db_path, branch_code=None, *, now=time.time):
+    def __init__(self, db_path, branch_code=None, *, now=time.time,
+                 monotonic=time.monotonic, idle_timeout_seconds=DEFAULT_IDLE_TIMEOUT_SECONDS,
+                 require_role_schema=False):
+        self._idle_timeout_seconds = validate_idle_timeout_seconds(idle_timeout_seconds)
+        self._require_roles = require_role_schema
         self._db = db_path
-        self._now = now
+        self._now = now  # wall time only for login metadata / persistent limiter
+        self._monotonic = monotonic
+        self._last_activity = None
         self._session = None
         self._session_hash = None
         self._session_revision = None
@@ -47,11 +57,22 @@ class AuthService:
     def _connection(self, *, write=False):
         try:
             with closing(get_connection(self._db, read_only=not write)) as conn:
-                if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
-                    raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
                 if write:
                     conn.execute("BEGIN IMMEDIATE")
+                version = schema_version(conn)
+                if version not in SUPPORTED_SCHEMA_VERSIONS:
+                    raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
+                if self._require_roles and version != 2:
+                    raise AuthUnavailable("관리자 권한 DB 마이그레이션(v2)이 필요합니다.")
+                if version == 2 and not role_schema_complete(conn):
+                    raise AuthUnavailable("관리자 권한 DB 스키마가 불완전합니다.")
                 try:
+                    if version == 2:
+                        counts = conn.execute("""SELECT count(*),
+                            coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0)
+                            FROM admin_users""").fetchone()
+                        if counts[0] and counts[1] != 1:
+                            raise AuthUnavailable("최고 관리자 계정 무결성 오류입니다.")
                     yield AdminRepository(conn)
                     if write:
                         conn.commit()
@@ -63,6 +84,23 @@ class AuthService:
             raise
         except (sqlite3.Error, OSError, RuntimeError, ValueError):
             raise AuthUnavailable("인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.") from None
+
+    def enforce_role_schema(self):
+        """Live administrator entrypoint must not silently run legacy v1 privileges."""
+        self._require_roles = True
+        with self._connection():
+            pass
+
+    @staticmethod
+    def _require_manager(session):
+        # Legacy v1 is available only for existing maintenance API compatibility;
+        # live GUI enforces v2 before login.
+        if session.role is not None and session.role != SUPER_ADMIN:
+            raise AdminPermissionDenied()
+        return session
+
+    def require_manager(self, *, expected_session=None):
+        return self._require_manager(self.require_session(expected_session=expected_session))
 
     def _require_branch(self, repo):
         if repo.conn.execute("SELECT 1 FROM branches WHERE branch_id=?", (self.branch_id,)).fetchone() is None:
@@ -116,6 +154,8 @@ class AuthService:
         # fixture rows with unsupported hashes (existing behavior). Any real
         # supported account, even inactive, closes this path. No overwrites.
         self._require_branch(repo)
+        if repo.role_schema and repo.count_accounts() != 0:
+            raise AuthUnavailable("이미 관리자 계정이 존재합니다. 초기 설정으로 덮어쓰지 않습니다.")
         if repo.get_admin() is not None or repo.other_active_exists():
             raise AuthUnavailable("이미 관리자 계정이 존재합니다. 초기 설정으로 덮어쓰지 않습니다.")
         for account in repo.list_accounts():
@@ -172,14 +212,14 @@ class AuthService:
             raise RegistrationClosed()
         repo.throttle()
 
-    def _create_registered_account(self, repo, username, display_name, encoded, actor, reason):
+    def _create_registered_account(self, repo, username, display_name, encoded, actor, reason, *, role):
         # Only called after the appropriate authorization in a write transaction.
         if repo.username_exists(username):
             raise DuplicateAdminUsername()
         admin_id = str(uuid4())
         audit = AuditService(repo.conn, self.branch_id, actor)
         with audit.track("admin_users", admin_id, "CREATE", reason):
-            account = repo.create_account(admin_id, username, encoded, display_name, is_active=True)
+            account = repo.create_account(admin_id, username, encoded, display_name, is_active=True, role=role if repo.role_schema else None)
         return account
 
     def register_first_admin(self, username: str, display_name: str, password: str,
@@ -195,7 +235,7 @@ class AuthService:
         with self._connection(write=True) as repo:
             self._assert_first_registration_open(repo)
             account = self._create_registered_account(
-                repo, username, display_name, encoded, AuditActor.system(), "최초 관리자 회원가입")
+                repo, username, display_name, encoded, AuditActor.system(), "최초 관리자 회원가입", role=SUPER_ADMIN)
             # Reset only the valid legacy global throttle when no account existed.
             repo.set_throttle(AuthThrottle())
         self.logout()
@@ -208,7 +248,7 @@ class AuthService:
         Revalidate the same session and duplicate constraint inside the final
         write transaction after hashing; do not accept a caller-supplied actor.
         """
-        original_session = self.require_session(expected_session=expected_session)  # Reject before validation or hashing.
+        original_session = self.require_manager(expected_session=expected_session)  # Reject before validation or hashing.
         username = normalize_username(username)
         display_name = normalize_display_name(display_name)
         normalized = validate_registration_password(password, password_confirmation)
@@ -224,9 +264,10 @@ class AuthService:
                 if self._session is not original_session:
                     raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
                 actor = self._assert_current(repo, expected_session=original_session)
+                self._require_manager(original_session)
                 account = self._create_registered_account(
                     repo, username, display_name, encoded,
-                    AuditActor.admin(actor.account.admin_id), "추가 관리자 계정 등록")
+                    AuditActor.admin(actor.account.admin_id), "추가 관리자 계정 등록", role=ADMIN)
             return account
         except (SessionRequired, AuthUnavailable):
             # A failed or uncertain DB/commit invalidates the in-memory session.
@@ -240,7 +281,7 @@ class AuthService:
 
     def list_admin_accounts(self, *, expected_session=None) -> tuple[AdminAccount, ...]:
         """All accounts in this DB, including inactive rows; no password data."""
-        original_session = self.require_session(expected_session=expected_session)
+        original_session = self.require_manager(expected_session=expected_session)
         try:
             with self._connection() as repo:
                 self._assert_current(repo, expected_session=original_session)
@@ -262,7 +303,7 @@ class AuthService:
         remains, and revokes the acting session immediately after commit.
         Authorization, last-account checks and mutation share the write lock.
         """
-        original_session = self.require_session(expected_session=expected_session)
+        original_session = self.require_manager(expected_session=expected_session)
         if type(is_active) is not bool:
             raise AdminAccountError("관리자 상태를 확인하세요.")
         if not isinstance(target_admin_id, str) or not target_admin_id.strip():
@@ -273,6 +314,8 @@ class AuthService:
                 target = repo.get_account_by_id(target_admin_id)
                 if target is None:
                     raise AdminAccountNotFound()
+                if target.role == SUPER_ADMIN:
+                    raise SuperAdminProtected()
                 if target.is_active == is_active:
                     return False  # no fake audit, no timestamp change
                 if is_active:
@@ -300,6 +343,35 @@ class AuthService:
         except Exception:
             self.logout(expected_session=original_session)
             raise AuthUnavailable("관리자 상태 변경 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
+
+    def delete_admin_account(self, target_admin_id, *, expected_session=None):
+        """Soft delete an ordinary account with atomic audit and session revocation."""
+        original_session = self.require_manager(expected_session=expected_session)
+        if original_session.role != SUPER_ADMIN:
+            raise AdminPermissionDenied()
+        if not isinstance(target_admin_id, str) or not target_admin_id.strip():
+            raise AdminAccountNotFound()
+        try:
+            with self._connection(write=True) as repo:
+                self._assert_current(repo, expected_session=original_session)
+                self._require_manager(original_session)
+                target = repo.get_account_by_id(target_admin_id)
+                if target is None:
+                    raise AdminAccountNotFound()
+                if target.role == SUPER_ADMIN:
+                    raise SuperAdminProtected()
+                audit = AuditService(repo.conn, original_session.branch_id,
+                                     AuditActor.admin(original_session.admin_id))
+                with audit.track("admin_users", target_admin_id, "UPDATE", "관리자 계정 논리적 삭제"):
+                    return repo.soft_delete(target_admin_id, deleted_by=original_session.admin_id)
+        except (SessionRequired, AuthUnavailable):
+            self.logout(expected_session=original_session)
+            raise
+        except AuthError:
+            raise
+        except Exception:
+            self.logout(expected_session=original_session)
+            raise AuthUnavailable("관리자 삭제 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
 
     def _attempt_state(self, repo):
         state = repo.throttle()
@@ -368,11 +440,15 @@ class AuthService:
         if error is not None:
             raise error
         account = credential.account
-        self._session = AdminSession(account.admin_id, account.display_name, self.branch_id,
-                                     account.username, int(self._now()))
+        # Start the idle clock only after the successful login transaction.
+        session = AdminSession(account.admin_id, account.display_name, self.branch_id,
+                               account.username, int(self._now()), account.role)
+        last_activity = self._monotonic_now()
+        self._session = session
         self._session_hash = credential.password_hash
         self._session_revision = revision
-        return self._session
+        self._last_activity = last_activity
+        return session
 
     def logout(self, *, expected_session=None):
         """Clear memory, but never let an old bound caller clear a later session."""
@@ -381,9 +457,35 @@ class AuthService:
         self._session = None
         self._session_hash = None
         self._session_revision = None
+        self._last_activity = None
         return True
 
-    def _local_session(self, expected_session=None):
+    def _monotonic_now(self):
+        try:
+            value = self._monotonic()
+            if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+                raise ValueError("invalid monotonic clock")
+            return value
+        except Exception:
+            raise AuthUnavailable("관리자 세션 시간을 확인할 수 없습니다. 다시 로그인하세요.") from None
+
+    def _idle_state(self, expected_session=None):
+        """Validate identity/deadline locally without extending the idle timer."""
+        current = self._local_identity(expected_session)
+        try:
+            now = self._monotonic_now()
+            last = self._last_activity
+            if last is None or now < last:
+                raise AuthUnavailable("관리자 세션 시간을 확인할 수 없습니다. 다시 로그인하세요.")
+            remaining = self._idle_timeout_seconds - (now - last)
+            if remaining <= 0:
+                raise SessionExpired()
+            return current, now, remaining
+        except AuthError:
+            self.logout(expected_session=current)
+            raise
+
+    def _local_identity(self, expected_session=None):
         current = self._session
         if current is None:
             raise SessionRequired("관리자 로그인이 필요합니다.")
@@ -392,6 +494,26 @@ class AuthService:
         if expected_session is not None and current is not expected_session:
             raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
         return current
+
+    def _local_session(self, expected_session=None):
+        return self._idle_state(expected_session)[0]
+
+    def record_activity(self, *, expected_session=None):
+        """Explicit local UI activity only. Polling/DB queries never call this.
+
+        Compare the same monotonic instant to the old deadline before changing
+        the activity timestamp; an expired login cannot be revived by input.
+        """
+        session, now, _ = self._idle_state(expected_session)
+        if self._session is not session:
+            raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
+        self._last_activity = now
+        return session
+
+    def idle_remaining_ms(self, *, expected_session=None):
+        """Remaining non-renewable idle budget for the controller's timer."""
+        _, _, remaining = self._idle_state(expected_session)
+        return max(1, math.ceil(remaining * 1000))
 
     def _assert_current(self, repo, *, expected_session=None):
         session = self._local_session(expected_session)
@@ -407,17 +529,20 @@ class AuthService:
                 or admin.account.admin_id != session.admin_id
                 or admin.account.username != session.username
                 or admin.account.display_name != session.display_name
+                or admin.account.role != session.role
                 or admin.password_hash != expected_hash
                 or revision != expected_revision):
             self.logout(expected_session=session)
             raise SessionRequired("계정 정보가 변경되었습니다. 다시 로그인하세요.")
+        # A DB operation may have waited for a lock until after the deadline.
+        self._local_session(session)
         return admin
 
     def require_session(self, *, expected_session=None):
         """Validate the specific issued in-memory session against the current DB.
 
-        Unauthenticated and stale callers fail before opening a database connection.
-        This does not implement a time/idle expiration policy (STEP 18.9).
+        Unauthenticated, stale and expired callers fail before opening a
+        database connection. Validation does not extend the idle deadline.
         """
         session = self._local_session(expected_session)
         try:

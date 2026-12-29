@@ -8,6 +8,7 @@ import json
 from uuid import uuid4
 
 from app.models.audit import AuditActor, AuditLog
+from app.database.schema_versions import schema_version
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,9 @@ class AuditRepository:
         rule = TARGETS.get(table)
         if rule is None:
             raise ValueError("Unsupported audit target table")
+        if table == "admin_users" and schema_version(self.conn) == 2:
+            rule = spec("admin_id", "is_active role deleted_at deleted_by",
+                        "username display_name password_hash", scope="NULL")
         cols = rule.fields + rule.private
         select = ", ".join("t." + field for field in cols)
         # rule, table and field names are all from the static registry above.
