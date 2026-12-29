@@ -88,6 +88,4 @@ python admin_gui.py --db "$testDb" --branch-code BR --idle-timeout-seconds 10
 
 로그인 실패 제한 테스트는 5분간 로그인 잠금이 발생하므로 마지막에 수행하는 것을 권장합니다. 계정 삭제 및 잠금 테스트는 반드시 테스트 DB에서 수행하십시오.
 
-
-
 git commit -m "test(auth): verify administrator authentication lifecycle and audit integration"

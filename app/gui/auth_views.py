@@ -7,7 +7,7 @@ from app.gui.theme import (BG, WHITE, NAV, NAV_MUTED, INK, MUTED, BORDER,
 from app.gui.components import button, entry, checkbutton, set_invalid
 from app.gui.styles import DANGER as ERROR
 from app.models.auth import (AuthError, RegistrationInputError, DuplicateAdminUsername,
-                             PasswordConfirmationError, PasswordPolicyError, InvalidPassword)
+                             PasswordConfirmationError, PasswordPolicyError, InvalidPassword, LoginLocked)
 
 
 def _password_entry(parent, theme):
@@ -148,6 +148,9 @@ class LoginFrame(tk.Frame):
         self.theme = Theme(root)
         self.on_submit = on_submit
         self.ready = ready
+        self._lock_job = None
+        self._lock_reader = None
+        self._lock_notice = ""
         self.pack(fill="both", expand=True)
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
@@ -218,7 +221,61 @@ class LoginFrame(tk.Frame):
         self._mask_password()
         self.password_entry.delete(0, "end")
 
+    def _cancel_login_lock(self):
+        job, self._lock_job = self._lock_job, None
+        self._lock_reader = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _set_login_controls(self, enabled):
+        for widget in (self.username_entry, self.password_entry, self.reveal_button, self.button):
+            widget.state(["!disabled" if enabled else "disabled"])
+
+    def _lock_message(self, message):
+        return message + ("\n" + self._lock_notice if self._lock_notice else "")
+
+    def start_login_lock(self, seconds, remaining, *, notice=""):
+        """Suspend only the login form and refresh against the real DB lock."""
+        self._cancel_login_lock()
+        self._lock_reader = remaining
+        self._lock_notice = notice
+        self.ready = False
+        self._clear_password()
+        self._set_login_controls(False)
+        self._show_error(self._lock_message(str(LoginLocked(seconds))))
+        self._lock_job = self.after(1000, self._refresh_login_lock)
+
+    def _refresh_login_lock(self):
+        self._lock_job = None
+        reader = self._lock_reader
+        if reader is None or not self._is_alive():
+            return
+        try:
+            seconds = reader()
+            if type(seconds) is not int or seconds < 0:
+                raise ValueError("Invalid lock state")
+        except Exception:
+            # Cannot confirm unlock. Fail closed; no DB mutation or retry login.
+            self._lock_reader = None
+            self.status.configure(
+                text=self._lock_message("로그인 제한 상태를 확인할 수 없습니다. 프로그램을 다시 실행하세요."),
+                fg=ERROR)
+            return
+        if seconds > 0:
+            self.status.configure(text=self._lock_message(str(LoginLocked(seconds))), fg=ERROR)
+            self._lock_job = self.after(1000, self._refresh_login_lock)
+            return
+        self._lock_reader = None
+        self.ready = True
+        self._set_login_controls(True)
+        self.status.configure(text=self._lock_message("로그인 제한이 해제되었습니다. 다시 로그인하세요."), fg=MUTED)
+        self.password_entry.focus_set()
+
     def destroy(self):
+        self._cancel_login_lock()
         # Wipe the widget value before destruction, not a guarantee of memory zeroization.
         if self.password_entry.winfo_exists():
             self._clear_password()
@@ -262,8 +319,8 @@ class LoginFrame(tk.Frame):
                 error = self.on_submit(username, password)
             except Exception:
                 error = "인증 처리 결과를 확인할 수 없습니다. 프로그램을 다시 실행하세요."
-            if not self._is_alive():
-                return  # Successful login destroys the form.
+            if not self._is_alive() or not self.ready:
+                return  # Successful login destroys the form; lock owns the controls/message.
             # A successful callback must remove the form; an unexpected result
             # must not be interpreted as an authenticated UI.
             if not isinstance(error, str) or not error:
@@ -274,7 +331,7 @@ class LoginFrame(tk.Frame):
             self.password_entry.focus_set()
         finally:
             password = None
-            if self._is_alive():
+            if self._is_alive() and self.ready:
                 self.button.state(["!disabled"])
                 self.reveal_button.state(["!disabled"])
 

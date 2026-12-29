@@ -1,0 +1,35 @@
+STEP 18.11 Update — 로그인 잠금 카운트다운 테스트 결과
+검증 환경: Linux / Python 3.12.16 / SQLite 3.55.0 / 실제 그래픽 디스플레이 없음
+
+1. 신규 전용 테스트:
+python -m unittest discover -s tests -p "test_admin_login_countdown.py" -v
+Ran 13 tests in 12.641s
+OK (skipped=2)
+전체 13 / 성공 11 / 실패 0 / 오류 0 / Skip 2 (실제 Tkinter)
+
+2. 기존 관련 회귀 테스트:
+다음 파일을 unittest suite로 수집하여 한 번 실행:
+test_admin_login.py
+test_admin_auth_audit.py
+test_admin_auth_integration.py
+test_admin_password_change.py
+test_admin_registration_gui.py
+test_auth_gui.py
+test_admin_accounts_dialog_regression.py
+test_admin_session.py
+
+Ran 161 tests in 126.219s
+OK (skipped=24)
+전체 161 / 성공 137 / 실패 0 / 오류 0 / Skip 24 (그래픽 디스플레이 없음)
+
+3. STEP 19.1~19.3 호환성
+별도 임시 v3 DB 생성 및 실제 AuthService 로그인 실패 5회,
+300초 -> 299초 -> 0초 읽기 전용 조회 및 정상 비밀번호 로그인 성공.
+기존 STEP 19.1~19.3 ZIP과 수정/추가 소스 파일이 겹치지 않음.
+STEP18_11 baseline, STEP19_1_3 baseline에서 git apply --check 통과.
+
+4. 미검증
+실제 Windows 화면 및 물리 장치 검증은 환경 제약으로 미실행.
+이번에는 전체 프로젝트 회귀 테스트를 재실행하지 않았음.
+Windows에서 신규 단일 테스트, 관리자 GUI 엄격 통합 테스트, 필요 시 전체 회귀 테스트 수행.
+실제 운영/테스트 DB, 5회/300초 잠금 정책 및 DB 스키마 변경 없음.

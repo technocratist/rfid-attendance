@@ -2,3 +2,62 @@
 이거 멘트가 300초 후 다시 시도하세요 고정되어있네?
 실시간으로 300초에서 1초씩 줄어들게 하고 싶다.
 
+
+STEP 18.11 Update — 로그인 잠금 실시간 카운트다운
+기존 고정 안내 문구를 1초마다 남은 시간이 갱신되는 방식으로 수정했습니다.
+
+1. 주요 변경 사항
+개발 항목	구현 내용
+실시간 카운트다운	300초부터 1초마다 남은 시간 갱신
+로그인 버튼	잠금 상태에서 비활성화
+입력창	잠금 상태에서 비활성화
+프로그램 재실행	DB에 저장된 실제 남은 시간부터 표시
+잠금 만료	입력창 및 로그인 버튼 자동 활성화
+감사 로그	카운트다운에 따른 불필요한 로그 생성 방지
+타이머 관리	화면 전환 및 프로그램 종료 시 타이머 제거
+
+화면 출력 예시
+로그인 시도 제한 중입니다. 300초 후 다시 시도하세요.
+로그인 시도 제한 중입니다. 299초 후 다시 시도하세요.
+로그인 시도 제한 중입니다. 298초 후 다시 시도하세요.
+...
+로그인 시도 제한 중입니다. 1초 후 다시 시도하세요.
+
+
+잠금 종료 시:
+로그인 제한이 해제되었습니다. 다시 로그인하세요.
+
+단순히 화면의 숫자를 감소시키는 것이 아니라, DB에 저장된 locked_until을 기준으로 남은 시간을 계산합니다.
+
+2. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── gui/
+│   │   ├── auth_controller.py          # 수정
+│   │   └── auth_views.py               # 수정
+│   └── services/
+│       └── login_lock_status.py        # 신규
+├── tests/
+│   └── test_admin_login_countdown.py   # 신규
+├── STEP18_11_COUNTDOWN_README.md
+├── STEP18_11_COUNTDOWN_TEST_RESULTS.txt
+└── STEP18_11_COUNTDOWN.patch
+
+// 단일 테스트
+python -m unittest discover -s tests -p "test_admin_login_countdown.py" -v
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+// 전체 테스트
+python -m unittest discover -s tests -v
+
+// 수동 테스트 ㄱ
+python admin_gui.py --db "$testDb" --branch-code BR
+- [ ] 잘못된 비밀번호 5회 입력
+- [ ] 300초부터 1초씩 감소하는지 확인
+- [ ] 로그인 버튼 비활성화 확인
+- [ ] 프로그램 재실행 후 남은 시간 유지 확인
+- [ ] 300초 경과 후 로그인 버튼 자동 활성화 확인
+- [ ] 정상 로그인 확인
+- [ ] 감사 로그 확인
+
+git commit -m "feat(auth): display live countdown for login lockout"

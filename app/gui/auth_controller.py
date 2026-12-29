@@ -2,13 +2,14 @@
 from tkinter import Misc, TclError
 
 from app.services.admin_session_access import AdminSessionAccess
+from app.services.login_lock_status import remaining_login_lock_seconds
 from app.gui.application import AdminApplication
 from app.gui.page_navigator import PageTransitionError
 from app.gui.auth_views import LoginFrame, PasswordChangeDialog, RegistrationFrame
 from app.gui.admin_accounts_view import AdminAccountsDialog
 from app.gui.session_activity import SessionActivityTracker
 from app.models.auth import (AuthError, AuthSetupRequired, AuthUnavailable,
-                             RegistrationClosed, SessionRequired, AdminPermissionDenied, can_manage_accounts, SUPER_ADMIN)
+                             RegistrationClosed, SessionRequired, AdminPermissionDenied, can_manage_accounts, SUPER_ADMIN, LoginLocked)
 
 
 SESSION_CHECK_INTERVAL_MS = 5000
@@ -148,6 +149,13 @@ class AuthController:
         self.show_login("최초 관리자 계정 등록이 완료되었습니다. 등록한 아이디와 비밀번호로 로그인하세요.")
         return None
 
+    def _login_lock_remaining(self):
+        seconds = remaining_login_lock_seconds(self.auth.db_path)
+        if seconds == 0:
+            # Do not re-enable a form if account/DB readiness changed during lock.
+            self.auth.check_ready()
+        return seconds
+
     def show_login(self, message="", *, blocked=False, reason="MANUAL"):
         self.auth.logout(reason=reason)
         if self.auth.last_logout_audit_failed is True:
@@ -157,9 +165,11 @@ class AuthController:
         self.root.minsize(760, 500)
         self.root.geometry("860x560")
         ready = not blocked
+        locked_seconds = 0
         if ready:
             try:
                 self.auth.check_ready()
+                locked_seconds = remaining_login_lock_seconds(self.auth.db_path)
             except AuthSetupRequired:
                 ready = False
                 message = (message + "\n" if message else "") + "최초 관리자 설정 상태를 확인하려면 프로그램을 다시 실행하세요."
@@ -167,6 +177,8 @@ class AuthController:
                 ready = False
                 message = (message + "\n" if message else "") + str(exc)
         self.login_frame = LoginFrame(self.root, self.submit_login, ready=ready, message=message)
+        if ready and locked_seconds > 0:
+            self.login_frame.start_login_lock(locked_seconds, self._login_lock_remaining, notice=message)
         self._size_for(self.login_frame, 760, 500)
 
     def submit_login(self, username, password):
@@ -174,6 +186,11 @@ class AuthController:
             return "현재 로그인할 수 없습니다. 관리자 인증 상태를 확인하세요."
         try:
             session = self.auth.login(username, password)
+        except LoginLocked as exc:
+            self.auth.logout()
+            if self.login_frame is not None and self.login_frame.winfo_exists():
+                self.login_frame.start_login_lock(exc.seconds, self._login_lock_remaining)
+            return str(exc)
         except AuthError as exc:
             self.auth.logout()
             return str(exc)

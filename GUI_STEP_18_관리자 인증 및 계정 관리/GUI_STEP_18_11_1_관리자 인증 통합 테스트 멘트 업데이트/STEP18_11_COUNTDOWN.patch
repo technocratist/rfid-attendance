@@ -1,0 +1,500 @@
+--- a/app/gui/auth_controller.py
++++ b/app/gui/auth_controller.py
+@@ -2,13 +2,14 @@
+ from tkinter import Misc, TclError
+ 
+ from app.services.admin_session_access import AdminSessionAccess
++from app.services.login_lock_status import remaining_login_lock_seconds
+ from app.gui.application import AdminApplication
+ from app.gui.page_navigator import PageTransitionError
+ from app.gui.auth_views import LoginFrame, PasswordChangeDialog, RegistrationFrame
+ from app.gui.admin_accounts_view import AdminAccountsDialog
+ from app.gui.session_activity import SessionActivityTracker
+ from app.models.auth import (AuthError, AuthSetupRequired, AuthUnavailable,
+-                             RegistrationClosed, SessionRequired, AdminPermissionDenied, can_manage_accounts, SUPER_ADMIN)
++                             RegistrationClosed, SessionRequired, AdminPermissionDenied, can_manage_accounts, SUPER_ADMIN, LoginLocked)
+ 
+ 
+ SESSION_CHECK_INTERVAL_MS = 5000
+@@ -148,6 +149,13 @@
+         self.show_login("최초 관리자 계정 등록이 완료되었습니다. 등록한 아이디와 비밀번호로 로그인하세요.")
+         return None
+ 
++    def _login_lock_remaining(self):
++        seconds = remaining_login_lock_seconds(self.auth.db_path)
++        if seconds == 0:
++            # Do not re-enable a form if account/DB readiness changed during lock.
++            self.auth.check_ready()
++        return seconds
++
+     def show_login(self, message="", *, blocked=False, reason="MANUAL"):
+         self.auth.logout(reason=reason)
+         if self.auth.last_logout_audit_failed is True:
+@@ -157,9 +165,11 @@
+         self.root.minsize(760, 500)
+         self.root.geometry("860x560")
+         ready = not blocked
++        locked_seconds = 0
+         if ready:
+             try:
+                 self.auth.check_ready()
++                locked_seconds = remaining_login_lock_seconds(self.auth.db_path)
+             except AuthSetupRequired:
+                 ready = False
+                 message = (message + "\n" if message else "") + "최초 관리자 설정 상태를 확인하려면 프로그램을 다시 실행하세요."
+@@ -167,6 +177,8 @@
+                 ready = False
+                 message = (message + "\n" if message else "") + str(exc)
+         self.login_frame = LoginFrame(self.root, self.submit_login, ready=ready, message=message)
++        if ready and locked_seconds > 0:
++            self.login_frame.start_login_lock(locked_seconds, self._login_lock_remaining, notice=message)
+         self._size_for(self.login_frame, 760, 500)
+ 
+     def submit_login(self, username, password):
+@@ -174,6 +186,11 @@
+             return "현재 로그인할 수 없습니다. 관리자 인증 상태를 확인하세요."
+         try:
+             session = self.auth.login(username, password)
++        except LoginLocked as exc:
++            self.auth.logout()
++            if self.login_frame is not None and self.login_frame.winfo_exists():
++                self.login_frame.start_login_lock(exc.seconds, self._login_lock_remaining)
++            return str(exc)
+         except AuthError as exc:
+             self.auth.logout()
+             return str(exc)
+--- a/app/gui/auth_views.py
++++ b/app/gui/auth_views.py
+@@ -7,7 +7,7 @@
+ from app.gui.components import button, entry, checkbutton, set_invalid
+ from app.gui.styles import DANGER as ERROR
+ from app.models.auth import (AuthError, RegistrationInputError, DuplicateAdminUsername,
+-                             PasswordConfirmationError, PasswordPolicyError, InvalidPassword)
++                             PasswordConfirmationError, PasswordPolicyError, InvalidPassword, LoginLocked)
+ 
+ 
+ def _password_entry(parent, theme):
+@@ -148,6 +148,9 @@
+         self.theme = Theme(root)
+         self.on_submit = on_submit
+         self.ready = ready
++        self._lock_job = None
++        self._lock_reader = None
++        self._lock_notice = ""
+         self.pack(fill="both", expand=True)
+         self.columnconfigure(1, weight=1)
+         self.rowconfigure(0, weight=1)
+@@ -218,7 +221,61 @@
+         self._mask_password()
+         self.password_entry.delete(0, "end")
+ 
++    def _cancel_login_lock(self):
++        job, self._lock_job = self._lock_job, None
++        self._lock_reader = None
++        if job is not None:
++            try:
++                self.after_cancel(job)
++            except tk.TclError:
++                pass
++
++    def _set_login_controls(self, enabled):
++        for widget in (self.username_entry, self.password_entry, self.reveal_button, self.button):
++            widget.state(["!disabled" if enabled else "disabled"])
++
++    def _lock_message(self, message):
++        return message + ("\n" + self._lock_notice if self._lock_notice else "")
++
++    def start_login_lock(self, seconds, remaining, *, notice=""):
++        """Suspend only the login form and refresh against the real DB lock."""
++        self._cancel_login_lock()
++        self._lock_reader = remaining
++        self._lock_notice = notice
++        self.ready = False
++        self._clear_password()
++        self._set_login_controls(False)
++        self._show_error(self._lock_message(str(LoginLocked(seconds))))
++        self._lock_job = self.after(1000, self._refresh_login_lock)
++
++    def _refresh_login_lock(self):
++        self._lock_job = None
++        reader = self._lock_reader
++        if reader is None or not self._is_alive():
++            return
++        try:
++            seconds = reader()
++            if type(seconds) is not int or seconds < 0:
++                raise ValueError("Invalid lock state")
++        except Exception:
++            # Cannot confirm unlock. Fail closed; no DB mutation or retry login.
++            self._lock_reader = None
++            self.status.configure(
++                text=self._lock_message("로그인 제한 상태를 확인할 수 없습니다. 프로그램을 다시 실행하세요."),
++                fg=ERROR)
++            return
++        if seconds > 0:
++            self.status.configure(text=self._lock_message(str(LoginLocked(seconds))), fg=ERROR)
++            self._lock_job = self.after(1000, self._refresh_login_lock)
++            return
++        self._lock_reader = None
++        self.ready = True
++        self._set_login_controls(True)
++        self.status.configure(text=self._lock_message("로그인 제한이 해제되었습니다. 다시 로그인하세요."), fg=MUTED)
++        self.password_entry.focus_set()
++
+     def destroy(self):
++        self._cancel_login_lock()
+         # Wipe the widget value before destruction, not a guarantee of memory zeroization.
+         if self.password_entry.winfo_exists():
+             self._clear_password()
+@@ -262,8 +319,8 @@
+                 error = self.on_submit(username, password)
+             except Exception:
+                 error = "인증 처리 결과를 확인할 수 없습니다. 프로그램을 다시 실행하세요."
+-            if not self._is_alive():
+-                return  # Successful login destroys the form.
++            if not self._is_alive() or not self.ready:
++                return  # Successful login destroys the form; lock owns the controls/message.
+             # A successful callback must remove the form; an unexpected result
+             # must not be interpreted as an authenticated UI.
+             if not isinstance(error, str) or not error:
+@@ -274,7 +331,7 @@
+             self.password_entry.focus_set()
+         finally:
+             password = None
+-            if self._is_alive():
++            if self._is_alive() and self.ready:
+                 self.button.state(["!disabled"])
+                 self.reveal_button.state(["!disabled"])
+ 
+--- /dev/null
++++ b/app/services/login_lock_status.py
+@@ -0,0 +1,28 @@
++"""Read-only projection of the persisted login limiter for the login UI.
++
++This never attempts authentication, clears the limiter, extends a lock, or
++writes an audit event. AuthService.login remains the authority at submission.
++"""
++from contextlib import closing
++import sqlite3
++import time
++
++from app.database.connection import get_connection
++from app.database.schema_versions import supports_attendance_schema
++from app.models.auth import AuthError, AuthUnavailable
++from app.repositories.admin_repository import AdminRepository
++
++
++def remaining_login_lock_seconds(db_path, *, now=time.time):
++    # Use the same Unix-second comparison as AuthService._attempt_state.
++    # Never derive the lock from a hard-coded local countdown.
++    try:
++        with closing(get_connection(db_path, read_only=True)) as conn:
++            if not supports_attendance_schema(conn):
++                raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
++            state = AdminRepository(conn).throttle()
++            return max(0, state.locked_until - int(now()))
++    except AuthError:
++        raise
++    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, OverflowError):
++        raise AuthUnavailable("로그인 제한 상태를 확인할 수 없습니다. DB 상태를 확인하세요.") from None
+--- /dev/null
++++ b/tests/test_admin_login_countdown.py
+@@ -0,0 +1,298 @@
++"""STEP 18.11 update: countdown is read-only, actual lock stays authoritative."""
++from contextlib import closing
++from pathlib import Path
++import sqlite3
++import tempfile
++import unittest
++from unittest.mock import Mock, patch
++
++from app.database.connection import get_connection
++from app.models.auth import AuthUnavailable, InvalidPassword, LoginLocked, LOCK_SECONDS, MAX_FAILURES
++from app.repositories.admin_repository import THROTTLE_KEY
++from app.services.auth_service import AuthService
++from app.services.login_lock_status import remaining_login_lock_seconds
++from test_admin_roles_v2 import create_db
++from test_admin_login import PASSWORD, WRONG, FrameStub, tk
++
++if tk is not None:
++    from app.gui.auth_controller import AuthController
++    from app.gui.auth_views import LoginFrame
++
++
++class LockFixture(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory(prefix="rfid-lock-countdown-")
++        self.addCleanup(temp.cleanup)
++        self.db = Path(temp.name) / "fixture.db"
++        create_db(self.db, 2)
++        self.now = 1800000000
++        self.auth = self.service()
++        self.auth.register_first_admin("owner", "Owner", PASSWORD, PASSWORD)
++
++    def service(self):
++        return AuthService(self.db, "BR", now=lambda: self.now, require_role_schema=True)
++
++    def remaining(self, db=None):
++        return remaining_login_lock_seconds(db or self.db, now=lambda: self.now)
++
++    def lock(self):
++        for i in range(MAX_FAILURES):
++            with self.assertRaises(LoginLocked if i == MAX_FAILURES - 1 else InvalidPassword):
++                self.auth.login("owner", WRONG)
++
++    def snapshot(self):
++        with closing(get_connection(self.db, read_only=True)) as c:
++            return (
++                [tuple(r) for r in c.execute("SELECT value_json FROM app_settings WHERE setting_key=?", (THROTTLE_KEY,))],
++                [tuple(r) for r in c.execute("SELECT * FROM audit_logs ORDER BY rowid")],
++            )
++
++
++class LockStatusTests(LockFixture):
++    def test_countdown_exact_and_read_only_including_expiry(self):
++        self.assertEqual(self.remaining(), 0)
++        self.lock()
++        before = self.snapshot()
++        self.assertEqual(self.remaining(), 300)
++        self.now += 1
++        self.assertEqual(self.remaining(), 299)
++        self.now += 1
++        self.assertEqual(self.remaining(), 298)
++        self.now += 297
++        self.assertEqual(self.remaining(), 1)
++        self.now += 1
++        self.assertEqual(self.remaining(), 0)
++        self.now += 50
++        self.assertEqual(self.remaining(), 0)
++        self.assertEqual(self.snapshot(), before)
++
++    def test_restart_and_authoritative_login_gate(self):
++        self.lock()
++        self.now += 65
++        self.assertEqual(self.remaining(), LOCK_SECONDS - 65)
++        restarted = self.service()
++        with self.assertRaises(LoginLocked) as cm:
++            restarted.login("owner", PASSWORD)
++        self.assertEqual(cm.exception.seconds, 235)
++        self.now += 235
++        self.assertEqual(self.remaining(), 0)
++        self.assertEqual(restarted.login("owner", PASSWORD).username, "owner")
++
++    def test_missing_or_corrupt_limiter_fails_closed(self):
++        with self.assertRaises(AuthUnavailable):
++            self.remaining(self.db.with_name("missing.db"))
++        with closing(get_connection(self.db)) as c:
++            c.execute("INSERT INTO app_settings(setting_key,value_json) VALUES(?,?)",
++                      (THROTTLE_KEY,'{"failures":5,"locked_until":0}'))
++        with self.assertRaises(AuthUnavailable):
++            self.remaining()
++
++
++class CountdownFrameStub(FrameStub):
++    def start_login_lock(self, seconds, reader, *, notice=""):
++        self.ready = False
++        self.seconds = seconds
++        self.reader = reader
++        self.notice = notice
++
++
++@unittest.skipIf(tk is None, "Tkinter unavailable")
++class ControllerTests(LockFixture):
++    def setUp(self):
++        super().setUp()
++        self.root = Mock()
++        self.root.winfo_children.return_value = []
++        for target, obj in (
++            ("LoginFrame", CountdownFrameStub),
++            ("remaining_login_lock_seconds", self.remaining),
++            ("AdminApplication", Mock()),
++        ):
++            context = patch("app.gui.auth_controller." + target, obj)
++            context.start()
++            self.addCleanup(context.stop)
++
++    def test_fifth_failed_login_enters_countdown_and_blocks_submission(self):
++        controller = AuthController(self.root, self.auth)
++        frame = controller.login_frame
++        for _ in range(MAX_FAILURES - 1):
++            self.assertIn("올바르지", controller.submit_login("owner", WRONG))
++            self.assertTrue(frame.ready)
++        self.assertIn("300초", controller.submit_login("owner", WRONG))
++        self.assertFalse(frame.ready)
++        self.assertEqual(frame.seconds, 300)
++        self.now += 1
++        self.assertEqual(frame.reader(), 299)
++        before = self.snapshot()
++        with patch.object(self.auth, "login") as login:
++            controller.submit_login("owner", PASSWORD)
++            login.assert_not_called()
++        self.assertEqual(self.snapshot(), before)
++        self.assertIsNone(controller.app)
++
++    def test_restart_recovers_remaining_countdown_without_auth_attempt(self):
++        self.lock()
++        self.now += 29
++        before = self.snapshot()
++        controller = AuthController(self.root, self.service())
++        frame = controller.login_frame
++        self.assertEqual(frame.seconds, 271)
++        self.assertFalse(frame.ready)
++        self.assertEqual(self.snapshot(), before)
++        self.now += 271
++        self.assertEqual(frame.reader(), 0)
++        self.assertEqual(self.snapshot(), before)
++
++    def test_unverified_readiness_at_expiry_cannot_unlock(self):
++        self.lock()
++        controller = AuthController(self.root, self.service())
++        self.now += LOCK_SECONDS
++        with patch.object(controller.auth, "check_ready", side_effect=AuthUnavailable("fixture")):
++            with self.assertRaises(AuthUnavailable):
++                controller.login_frame.reader()
++
++
++@unittest.skipIf(tk is None, "Tkinter unavailable")
++class ViewTests(unittest.TestCase):
++    def setUp(self):
++        self.form = Mock()
++        self.form.ready = True
++        self.form._lock_job = None
++        self.form._lock_reader = None
++        self.form._lock_notice = ""
++        self.form._is_alive.return_value = True
++        self.form.button.instate.return_value = False
++        self.form.username_entry.get.return_value = "owner"
++        self.form.password_entry.get.return_value = PASSWORD
++        # Mock the widgets, run the real production handlers.
++        for name in ("_cancel_login_lock", "_set_login_controls", "_lock_message",
++                     "start_login_lock", "_refresh_login_lock"):
++            setattr(self.form, name, getattr(LoginFrame, name).__get__(self.form, LoginFrame))
++        self.form.after.side_effect = ["tick1", "tick2", "tick3", "tick4"]
++
++    def test_countdown_disables_then_updates_and_unlocks(self):
++        reader = Mock(side_effect=[299, 298, 1, 0])
++        self.form.start_login_lock(300, reader)
++        self.assertFalse(self.form.ready)
++        self.form._clear_password.assert_called_once()
++        self.form._show_error.assert_called_with(str(LoginLocked(300)))
++        self.form.after.assert_called_with(1000, self.form._refresh_login_lock)
++        self.form.button.state.assert_called_with(["disabled"])
++        for n in (299, 298, 1):
++            self.form._refresh_login_lock()
++            self.assertIn(f"{n}초", self.form.status.configure.call_args.kwargs["text"])
++            self.assertFalse(self.form.ready)
++        self.form._refresh_login_lock()
++        self.assertTrue(self.form.ready)
++        self.assertIn("해제", self.form.status.configure.call_args.kwargs["text"])
++        self.form.button.state.assert_called_with(["!disabled"])
++        self.assertIsNone(self.form._lock_job)
++        self.assertIsNone(self.form._lock_reader)
++
++    def test_submit_finally_does_not_reenable_during_lock(self):
++        def attempt(*args):
++            self.form.start_login_lock(300, lambda: 299)
++            return str(LoginLocked(300))
++        self.form.on_submit.side_effect = attempt
++        LoginFrame.submit(self.form)
++        self.assertFalse(self.form.ready)
++        self.assertNotIn((["!disabled"],), [c.args for c in self.form.button.state.call_args_list])
++        LoginFrame.submit(self.form)
++        self.form.on_submit.assert_called_once()
++
++    def test_timer_cancel_and_stale_refresh(self):
++        reader = Mock(return_value=299)
++        self.form.start_login_lock(300, reader)
++        self.form._cancel_login_lock()
++        self.form.after_cancel.assert_called_once_with("tick1")
++        self.form._refresh_login_lock()
++        reader.assert_not_called()
++        self.assertIsNone(self.form._lock_job)
++
++    def test_db_failure_keeps_controls_disabled(self):
++        self.form.start_login_lock(300, Mock(side_effect=AuthUnavailable("secret fixture")))
++        self.form._refresh_login_lock()
++        self.assertFalse(self.form.ready)
++        self.assertIn("확인할 수 없습니다", self.form.status.configure.call_args.kwargs["text"])
++        self.assertNotIn("secret fixture", self.form.status.configure.call_args.kwargs["text"])
++        self.assertIsNone(self.form._lock_job)
++        self.form.button.state.assert_called_with(["disabled"])
++
++    def test_existing_critical_notice_preserved(self):
++        self.form.start_login_lock(300, lambda: 299, notice="감사 로그 저장 실패")
++        self.form._refresh_login_lock()
++        self.assertIn("299초", self.form.status.configure.call_args.kwargs["text"])
++        self.assertIn("감사 로그 저장 실패", self.form.status.configure.call_args.kwargs["text"])
++
++
++@unittest.skipIf(tk is None, "Tkinter unavailable")
++class RealGuiTests(LockFixture):
++    def setUp(self):
++        super().setUp()
++        try:
++            self.root = tk.Tk()
++        except tk.TclError:
++            self.skipTest("No graphical display")
++        self.controller = None
++        self.addCleanup(self.closing)
++        p = patch("app.gui.auth_controller.remaining_login_lock_seconds", self.remaining)
++        p.start()
++        self.addCleanup(p.stop)
++        self.controller = AuthController(self.root, self.auth)
++        self.root.update()
++
++    def closing(self):
++        try:
++            if self.controller is not None:
++                self.controller.close()
++            else:
++                self.root.destroy()
++        except tk.TclError:
++            pass
++
++    def submit(self, password):
++        frame = self.controller.login_frame
++        frame.username_entry.delete(0, "end")
++        frame.username_entry.insert(0, "owner")
++        frame.password_entry.delete(0, "end")
++        frame.password_entry.insert(0, password)
++        frame.button.invoke()
++        self.root.update()
++
++    def wait_tick(self):
++        self.root.after(1150, self.root.quit)
++        self.root.mainloop()
++
++    def test_real_timer_and_login_after_expiry(self):
++        for _ in range(MAX_FAILURES):
++            self.submit(WRONG)
++        frame = self.controller.login_frame
++        self.assertIn("300초", frame.status.cget("text"))
++        self.assertTrue(frame.button.instate(["disabled"]))
++        self.assertEqual(frame.password_entry.get(), "")
++        before = self.snapshot()
++        self.now += 1
++        self.wait_tick()
++        self.assertIn("299초", frame.status.cget("text"))
++        self.now += LOCK_SECONDS - 1
++        self.wait_tick()
++        self.assertTrue(frame.button.instate(["!disabled"]))
++        self.assertIn("해제", frame.status.cget("text"))
++        self.assertEqual(self.snapshot(), before)
++        self.submit(PASSWORD)
++        self.assertIsNotNone(self.controller.app)
++        self.assertFalse(frame.winfo_exists())
++
++    def test_destroy_cancels_scheduled_callback(self):
++        self.lock()
++        self.controller.show_login()
++        frame = self.controller.login_frame
++        job = frame._lock_job
++        self.assertIsNotNone(job)
++        frame.destroy()
++        self.controller.login_frame = None
++        self.assertIsNone(frame._lock_job)
++        self.assertNotIn(job, self.root.tk.splitlist(self.root.tk.call("after", "info")))
++
++
++if __name__ == "__main__":
++    unittest.main()
