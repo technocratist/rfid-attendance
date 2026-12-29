@@ -1,4 +1,4 @@
-"""Local admin registration and legacy singleton authentication/session lifecycle.
+"""Local administrator registration and username-based authentication/session lifecycle.
 
 Auth writes are serialized briefly with BEGIN IMMEDIATE so parallel GUI
 instances cannot bypass the failed-attempt counter. No secret in logs.
@@ -10,17 +10,26 @@ from uuid import uuid4
 
 from app.database.connection import get_connection
 from app.infrastructure.password_hasher import (hash_password, verify_password,
-                                                 validate_new_password, check_hash_format)
+                                                 validate_new_password, check_hash_format,
+                                                 PREFIX, SALT_BYTES, DIGEST_BYTES)
 from app.models.audit import AuditActor
-from app.models.auth import (MAX_FAILURES, LOCK_SECONDS, AuthError, AuthUnavailable,
+from app.models.auth import (ADMIN_USERNAME, MAX_FAILURES, LOCK_SECONDS, AuthError, AuthUnavailable,
                              AuthSetupRequired, InvalidPassword, LoginLocked,
                              SessionRequired, PasswordPolicyError, AdminSession, AuthThrottle,
-                             AdminAccount, DuplicateAdminUsername, RegistrationClosed)
+                             AdminAccount, DuplicateAdminUsername, RegistrationClosed,
+                             RegistrationInputError, AdminAccountConflict)
 from app.repositories.admin_repository import AdminRepository
 from app.services.audit_service import AuditService
 from app.services.admin_registration_policy import (
     normalize_username, normalize_display_name, validate_registration_password,
 )
+
+
+_MISSING = object()
+# Synthetic, format-valid credential for unknown/disabled IDs. Its comparison
+# result is NEVER authorization; it only runs the same KDF for valid inputs.
+_DUMMY_HASH = f"{PREFIX}$" + "00" * SALT_BYTES + "$" + "00" * DIGEST_BYTES
+_INVALID_LOGIN = "아이디 또는 비밀번호가 올바르지 않습니다."
 
 
 class AuthService:
@@ -57,23 +66,38 @@ class AuthService:
         if repo.conn.execute("SELECT 1 FROM branches WHERE branch_id=?", (self.branch_id,)).fetchone() is None:
             raise AuthUnavailable("인증 작업 지점이 존재하지 않습니다.")
 
-    def _active_credential(self, repo):
+    def _legacy_login_credential(self, repo):
+        """Compatibility path for old Python callers supplying only a password."""
         self._require_branch(repo)
-        admin = repo.get_admin()
-        if admin is None:
-            # Don't offer the old bootstrap prompt for a DB with a real
-            # non-admin account. Username login is implemented in STEP 18.5.
+        credential = repo.get_credential_by_username(ADMIN_USERNAME)
+        if credential is None:
             self._assert_legacy_initializable(repo)
             raise AuthSetupRequired("최초 관리자 비밀번호 설정이 필요합니다.")
-        if not admin.is_active:
+        if not credential.account.is_active:
             raise AuthUnavailable("관리자 계정이 비활성 상태입니다.")
-        check_hash_format(admin.password_hash)
-        return admin
+        check_hash_format(credential.password_hash)
+        return credential
 
     def check_ready(self):
+        """UI readiness: at least one active account with a supported credential."""
         with self._connection() as repo:
-            self._active_credential(repo)
+            self._require_branch(repo)
             repo.throttle()
+            if repo.count_accounts() == 0:
+                raise AuthSetupRequired("최초 관리자 계정 설정이 필요합니다.")
+            for account in repo.list_accounts(active_only=True):
+                try:
+                    # Only canonicalizable IDs are usable for named login.
+                    if normalize_username(account.username) != account.username.lower():
+                        continue
+                    credential = repo.get_credential_by_id(account.admin_id)
+                    if credential is None or not credential.account.is_active:
+                        continue
+                    check_hash_format(credential.password_hash)
+                except (RegistrationInputError, AuthUnavailable):
+                    continue
+                return
+            raise AuthUnavailable("로그인 가능한 활성 관리자 계정이 없습니다. 운영자 확인이 필요합니다.")
 
     def _assert_legacy_initializable(self, repo):
         # Legacy operator-only CLI may still initialize alongside old inactive
@@ -190,7 +214,7 @@ class AuthService:
                 actor = self._assert_current(repo)
                 account = self._create_registered_account(
                     repo, username, display_name, encoded,
-                    AuditActor.admin(actor.admin_id), "추가 관리자 계정 등록")
+                    AuditActor.admin(actor.account.admin_id), "추가 관리자 계정 등록")
             return account
         except AuthUnavailable:
             # A failed or uncertain DB/commit invalidates the in-memory session.
@@ -206,30 +230,65 @@ class AuthService:
             state = AuthThrottle()
         return state
 
-    def _record_failure(self, repo, state):
+    def _record_failure(self, repo, state, *, message="비밀번호가 올바르지 않습니다."):
         count = state.failures + 1
         if count >= MAX_FAILURES:
             until = int(self._now()) + LOCK_SECONDS
             repo.set_throttle(AuthThrottle(MAX_FAILURES, until))
             return LoginLocked(LOCK_SECONDS)
         repo.set_throttle(AuthThrottle(count, 0))
-        return InvalidPassword("비밀번호가 올바르지 않습니다.")
+        return InvalidPassword(message)
 
-    def login(self, password):
+    def login(self, username=_MISSING, password=_MISSING):
+        """Authenticate an explicit ID/password pair; retain old login(password).
+
+        Only the old fixed-admin compatibility call may omit the username.
+        The GUI always supplies both arguments and cannot fall back to admin.
+        """
         self.logout()
+        legacy = username is _MISSING or password is _MISSING
+        if username is _MISSING and password is _MISSING:
+            raise TypeError("login requires credentials")
+        if legacy:
+            password = username if password is _MISSING else password
+            username = ADMIN_USERNAME
+        else:
+            try:
+                username = normalize_username(username)
+            except RegistrationInputError:
+                # Treat invalid syntax exactly like an unknown account; do not
+                # give a different authentication result or bypass the limiter.
+                username = None
         error = None
+        credential = None
         with self._connection(write=True) as repo:
-            admin = self._active_credential(repo)
+            self._require_branch(repo)
+            if legacy:
+                credential = self._legacy_login_credential(repo)
+            else:
+                if repo.count_accounts() == 0:
+                    raise AuthSetupRequired("최초 관리자 계정 설정이 필요합니다.")
+                if username is not None:
+                    credential = repo.get_credential_by_username(username)
             state = self._attempt_state(repo)
-            if verify_password(password, admin.password_hash):
+            if credential is None or not credential.account.is_active:
+                # No real account is verified. Even if a dummy digest matched,
+                # the result is discarded and the attempt must fail.
+                verify_password(password, _DUMMY_HASH)
+                error = self._record_failure(repo, state, message=_INVALID_LOGIN)
+            elif verify_password(password, credential.password_hash):
                 repo.set_throttle(AuthThrottle())
             else:
-                error = self._record_failure(repo, state)
+                if legacy:
+                    error = self._record_failure(repo, state)
+                else:
+                    error = self._record_failure(repo, state, message=_INVALID_LOGIN)
         # Failures are raised AFTER commit so the limiter cannot roll back.
         if error is not None:
             raise error
-        self._session = AdminSession(admin.admin_id, admin.display_name, self.branch_id)
-        self._session_hash = admin.password_hash
+        account = credential.account
+        self._session = AdminSession(account.admin_id, account.display_name, self.branch_id)
+        self._session_hash = credential.password_hash
         return self._session
 
     def logout(self):
@@ -239,10 +298,10 @@ class AuthService:
     def _assert_current(self, repo):
         if self._session is None:
             raise SessionRequired("관리자 로그인이 필요합니다.")
-        admin = repo.get_admin()
+        admin = repo.get_credential_by_id(self._session.admin_id)
         branch = repo.conn.execute("SELECT 1 FROM branches WHERE branch_id=?", (self.branch_id,)).fetchone()
-        if (admin is None or not admin.is_active or branch is None
-                or admin.admin_id != self._session.admin_id or admin.password_hash != self._session_hash):
+        if (admin is None or not admin.account.is_active or branch is None
+                or admin.account.admin_id != self._session.admin_id or admin.password_hash != self._session_hash):
             self.logout()
             raise SessionRequired("계정 정보가 변경되었습니다. 다시 로그인하세요.")
         return admin
@@ -257,13 +316,15 @@ class AuthService:
         return self._session
 
     def change_password(self, current, new):
-        self.require_session()
+        original_session = self.require_session()
         normalized_new = validate_new_password(new)
         # Expensive derivation of the new password happens before the write lock.
         encoded = hash_password(normalized_new)
         error = None
         try:
             with self._connection(write=True) as repo:
+                if self._session is not original_session:
+                    raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
                 admin = self._assert_current(repo)
                 state = self._attempt_state(repo)
                 if not verify_password(current, admin.password_hash):
@@ -272,10 +333,14 @@ class AuthService:
                     repo.set_throttle(AuthThrottle())
                     error = PasswordPolicyError("현재 비밀번호와 다른 비밀번호를 사용하세요.")
                 else:
-                    audit = AuditService(repo.conn, self.branch_id, AuditActor.admin(admin.admin_id))
-                    with audit.track("admin_users", admin.admin_id, "UPDATE", "관리자 비밀번호 변경"):
-                        repo.update_password(admin.admin_id, admin.password_hash, encoded)
+                    admin_id = admin.account.admin_id
+                    audit = AuditService(repo.conn, self.branch_id, AuditActor.admin(admin_id))
+                    with audit.track("admin_users", admin_id, "UPDATE", "관리자 비밀번호 변경"):
+                        repo.replace_password_hash(admin_id, admin.password_hash, encoded)
                     repo.set_throttle(AuthThrottle())
+        except AdminAccountConflict:
+            self.logout()
+            raise AuthUnavailable("계정 상태가 변경되었습니다. 다시 로그인하세요.") from None
         except AuthUnavailable:
             # When commit status is uncertain, do not keep a potentially stale session.
             self.logout()

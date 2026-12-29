@@ -2,7 +2,7 @@
 from app.gui.application import AdminApplication
 from app.gui.page_navigator import PageTransitionError
 from app.gui.auth_views import LoginFrame, PasswordChangeDialog, RegistrationFrame
-from app.models.auth import (ADMIN_USERNAME, AuthError, AuthSetupRequired, AuthUnavailable,
+from app.models.auth import (AuthError, AuthSetupRequired, AuthUnavailable,
                              RegistrationClosed, SessionRequired)
 
 
@@ -61,7 +61,7 @@ class AuthController:
         if self.registration_frame is None or not self.registration_frame.winfo_exists():
             return RegistrationClosed()
         try:
-            account = self.auth.register_first_admin(username, display_name, password, confirmation)
+            self.auth.register_first_admin(username, display_name, password, confirmation)
         except RegistrationClosed as exc:
             # A second running GUI may have committed while this form was open.
             self.show_login(str(exc))
@@ -82,20 +82,15 @@ class AuthController:
             return exc
         # A successful registration does not grant a session. This also removes
         # all registration widgets; a fresh startup will see the existing row.
-        message = "최초 관리자 계정 등록이 완료되었습니다."
-        if account.username == ADMIN_USERNAME:
-            message += " 비밀번호로 로그인하세요."
-        else:
-            message += " 등록한 아이디로 로그인하려면 STEP 18.5를 적용하세요."
-        self.show_login(message)
+        self.show_login("최초 관리자 계정 등록이 완료되었습니다. 등록한 아이디와 비밀번호로 로그인하세요.")
         return None
 
     def show_login(self, message="", *, blocked=False):
         self.auth.logout()
         self._destroy_views()
         self.root.title("RFID 출퇴근 관리 | 관리자 로그인")
-        self.root.minsize(720, 440)
-        self.root.geometry("820x500")
+        self.root.minsize(760, 500)
+        self.root.geometry("860x560")
         ready = not blocked
         if ready:
             try:
@@ -107,19 +102,44 @@ class AuthController:
                 ready = False
                 message = (message + "\n" if message else "") + str(exc)
         self.login_frame = LoginFrame(self.root, self.submit_login, ready=ready, message=message)
-        self._size_for(self.login_frame, 720, 440)
+        self._size_for(self.login_frame, 760, 500)
 
-    def submit_login(self, password):
+    def submit_login(self, username, password):
         if self.login_frame is None or not self.login_frame.ready:
             return "현재 로그인할 수 없습니다. 관리자 인증 상태를 확인하세요."
         try:
-            self.auth.login(password)
+            self.auth.login(username, password)
+        except AuthError as exc:
+            self.auth.logout()
+            return str(exc)
+        except Exception:
+            self.auth.logout()
+            return "인증 처리 중 오류가 발생했습니다. 프로그램을 다시 실행하세요."
+        # Construction is allowed only after identity authentication succeeds.
+        # A failed constructor may have created partial protected widgets.
+        before = None
+        try:
+            before = set(self.root.winfo_children())
             self.app = AdminApplication(self.root, authorize=self.auth.require_session,
                                         on_logout=self.show_login, on_change_password=self.open_change,
                                         initial=self.initial, context=self.context)
-        except (AuthError, PageTransitionError) as exc:
+        except Exception as exc:
             self.auth.logout()
-            return str(exc)
+            self.app = None
+            try:
+                if before is None:
+                    raise RuntimeError("Cannot verify protected view cleanup")
+                for child in self.root.winfo_children():
+                    if child not in before:
+                        child.destroy()
+            except Exception:
+                # If cleanup cannot be confirmed, close rather than leave
+                # partially initialized protected screens visible.
+                self.close()
+                return None
+            if isinstance(exc, (AuthError, PageTransitionError)):
+                return str(exc)
+            return "관리자 화면을 열 수 없습니다. 다시 시도하거나 프로그램을 재실행하세요."
         if self.login_frame is not None:
             self.login_frame.destroy()
             self.login_frame = None

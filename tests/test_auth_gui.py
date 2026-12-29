@@ -45,6 +45,8 @@ class AuthGuiTests(unittest.TestCase):
 
     def enter(self,password):
         frame=self.controller.login_frame
+        frame.username_entry.delete(0, "end")
+        frame.username_entry.insert(0, "admin")
         frame.entry.insert(0,password)
         frame.button.invoke()
         self.root.update()

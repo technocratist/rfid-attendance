@@ -183,6 +183,8 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertIsNone(self.controller.app)
         frame = self.controller.login_frame
         self.assertIsNotNone(frame)
+        frame.username_entry.delete(0, "end")
+        frame.username_entry.insert(0, "admin")
         frame.entry.insert(0,PASSWORD)
         frame.button.invoke()
         self.root.update()

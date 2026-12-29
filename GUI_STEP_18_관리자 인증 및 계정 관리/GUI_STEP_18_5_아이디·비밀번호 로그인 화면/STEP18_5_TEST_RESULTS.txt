@@ -1,0 +1,39 @@
+test_disabled_login_view_cannot_trigger_service (test_admin_login.LoginControllerTests.test_disabled_login_view_cannot_trigger_service) ... ok
+test_failure_keeps_login_no_protected_constructor (test_admin_login.LoginControllerTests.test_failure_keeps_login_no_protected_constructor) ... ok
+test_logout_then_login_requests_fresh_credentials (test_admin_login.LoginControllerTests.test_logout_then_login_requests_fresh_credentials) ... ok
+test_named_login_builds_default_dashboard_only_after_auth (test_admin_login.LoginControllerTests.test_named_login_builds_default_dashboard_only_after_auth) ... ok
+test_partial_shell_error_cleans_widgets_and_session (test_admin_login.LoginControllerTests.test_partial_shell_error_cleans_widgets_and_session) ... ok
+test_disabled_or_busy_does_not_submit (test_admin_login.LoginFormTests.test_disabled_or_busy_does_not_submit) ... ok
+test_empty_id_or_password_local_validation (test_admin_login.LoginFormTests.test_empty_id_or_password_local_validation) ... ok
+test_enter_routes_to_submit_and_blocks_default_binding (test_admin_login.LoginFormTests.test_enter_routes_to_submit_and_blocks_default_binding) ... ok
+test_submit_re_masks_and_clears_before_call (test_admin_login.LoginFormTests.test_submit_re_masks_and_clears_before_call) ... ok
+test_successful_callback_destroys_form_without_reenabling (test_admin_login.LoginFormTests.test_successful_callback_destroys_form_without_reenabling) ... ok
+test_toggle_reveal_and_hide_without_changing_value (test_admin_login.LoginFormTests.test_toggle_reveal_and_hide_without_changing_value) ... ok
+test_unexpected_callback_error_not_shown_raw (test_admin_login.LoginFormTests.test_unexpected_callback_error_not_shown_raw) ... ok
+test_all_inactive_not_ready_and_named_login_fails (test_admin_login.NamedLoginTests.test_all_inactive_not_ready_and_named_login_fails) ... ok
+test_corrupt_account_does_not_block_other_valid_account (test_admin_login.NamedLoginTests.test_corrupt_account_does_not_block_other_valid_account) ... ok
+test_custom_authenticated_admin_adds_other_account_with_correct_audit_actor (test_admin_login.NamedLoginTests.test_custom_authenticated_admin_adds_other_account_with_correct_audit_actor) ... ok
+test_custom_password_change_only_updates_logged_in_id_and_audits_actor (test_admin_login.NamedLoginTests.test_custom_password_change_only_updates_logged_in_id_and_audits_actor) ... ok
+test_database_error_revokes_preexisting_session (test_admin_login.NamedLoginTests.test_database_error_revokes_preexisting_session) ... ok
+test_distinct_accounts_use_matching_password_and_identity (test_admin_login.NamedLoginTests.test_distinct_accounts_use_matching_password_and_identity) ... ok
+test_dummy_true_cannot_authenticate_missing_or_inactive (test_admin_login.NamedLoginTests.test_dummy_true_cannot_authenticate_missing_or_inactive) ... ok
+test_empty_database_requires_registration_not_login (test_admin_login.NamedLoginTests.test_empty_database_requires_registration_not_login) ... ok
+test_empty_id_never_falls_back_to_admin (test_admin_login.NamedLoginTests.test_empty_id_never_falls_back_to_admin) ... ok
+test_failed_commit_does_not_grant_session (test_admin_login.NamedLoginTests.test_failed_commit_does_not_grant_session) ... ok
+test_invalid_limiter_blocks_named_login_without_kdf (test_admin_login.NamedLoginTests.test_invalid_limiter_blocks_named_login_without_kdf) ... ok
+test_legacy_admin_password_only_and_explicit_pair_compatible (test_admin_login.NamedLoginTests.test_legacy_admin_password_only_and_explicit_pair_compatible) ... ok
+test_limiter_shared_across_named_accounts_and_restarts (test_admin_login.NamedLoginTests.test_limiter_shared_across_named_accounts_and_restarts) ... ok
+test_password_exact_case_and_spaces_preserved (test_admin_login.NamedLoginTests.test_password_exact_case_and_spaces_preserved) ... ok
+test_registered_non_admin_can_login_with_canonical_id (test_admin_login.NamedLoginTests.test_registered_non_admin_can_login_with_canonical_id) ... ok
+test_same_password_accounts_not_confused (test_admin_login.NamedLoginTests.test_same_password_accounts_not_confused) ... ok
+test_session_revalidates_exact_custom_account (test_admin_login.NamedLoginTests.test_session_revalidates_exact_custom_account) ... ok
+test_unknown_invalid_and_wrong_credentials_same_error_and_throttle (test_admin_login.NamedLoginTests.test_unknown_invalid_and_wrong_credentials_same_error_and_throttle) ... ok
+test_custom_login_dashboard_logout_and_new_masked_form (test_admin_login.RealLoginGuiTests.test_custom_login_dashboard_logout_and_new_masked_form) ... skipped 'No graphical DISPLAY available'
+test_empty_fields_and_resize_keep_form_visible (test_admin_login.RealLoginGuiTests.test_empty_fields_and_resize_keep_form_visible) ... skipped 'No graphical DISPLAY available'
+test_inactive_account_form_disabled (test_admin_login.RealLoginGuiTests.test_inactive_account_form_disabled) ... skipped 'No graphical DISPLAY available'
+test_reveal_toggle_and_failed_login_remask_clear (test_admin_login.RealLoginGuiTests.test_reveal_toggle_and_failed_login_remask_clear) ... skipped 'No graphical DISPLAY available'
+
+----------------------------------------------------------------------
+Ran 34 tests in 24.676s
+
+OK (skipped=4)

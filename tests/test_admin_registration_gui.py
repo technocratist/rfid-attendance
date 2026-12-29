@@ -71,6 +71,7 @@ class ControllerTests(DbCase):
     def setUp(self):
         super().setUp()
         self.root = Mock()
+        self.root.winfo_children.return_value = []
         for name in ("RegistrationFrame", "LoginFrame"):
             patcher = patch("app.gui.auth_controller." + name, ViewStub)
             patcher.start()
@@ -106,7 +107,7 @@ class ControllerTests(DbCase):
         self.assert_signup_only()
         self.assertEqual(self.query("SELECT count(*) FROM admin_users"), [(0,)])
         self.root.protocol.assert_called_once_with("WM_DELETE_WINDOW", self.controller.close)
-        self.assertIn("로그인할 수 없습니다", self.controller.submit_login(PASSWORD))
+        self.assertIn("로그인할 수 없습니다", self.controller.submit_login("admin", PASSWORD))
 
     def test_success_commits_active_account_hash_audit_and_shows_login(self):
         self.launch()
@@ -128,21 +129,25 @@ class ControllerTests(DbCase):
     def test_admin_login_after_signup_still_requires_password(self):
         self.launch()
         self.submit()
-        self.assertIsNotNone(self.controller.submit_login(WRONG))
+        self.assertIsNotNone(self.controller.submit_login("admin", WRONG))
         self.assert_login_only(True)
-        self.assertIsNone(self.controller.submit_login(PASSWORD))
+        self.assertIsNone(self.controller.submit_login("admin", PASSWORD))
         self.app_factory.assert_called_once()
         self.assertIsNone(self.controller.login_frame)
         self.assertIsNotNone(self.auth.require_session())
         self.assertEqual(self.app_factory.call_args.kwargs["initial"], "employees")
 
-    def test_custom_id_saved_but_login_deferred_to_step18_5(self):
+    def test_custom_id_saved_and_login_available(self):
         self.launch()
         self.assertIsNone(self.submit("First.Owner"))
-        self.assert_login_only(False)
-        self.assertIn("STEP 18.5", self.controller.login_frame.message)
+        self.assert_login_only(True)
+        self.assertIn("등록한 아이디", self.controller.login_frame.message)
         self.assertEqual(self.query("SELECT username,is_active FROM admin_users"), [("first.owner",1)])
-        self.assertIsNotNone(self.controller.submit_login(PASSWORD))
+        self.assertIsNotNone(self.controller.submit_login("admin", PASSWORD))
+        self.assert_login_only(True)
+        self.assertIsNone(self.controller.submit_login("first.owner", PASSWORD))
+        self.assertEqual(self.auth.require_session().admin_id,
+                         self.query("SELECT admin_id FROM admin_users")[0][0])
 
     def test_relaunch_existing_account_no_signup(self):
         self.launch()
@@ -154,7 +159,7 @@ class ControllerTests(DbCase):
     def test_custom_account_relaunch_no_signup(self):
         self.auth.register_first_admin("owner", "Owner", PASSWORD, PASSWORD)
         self.launch()
-        self.assert_login_only(False)
+        self.assert_login_only(True)
 
     def test_inactive_and_unsupported_rows_close_signup(self):
         for username in ("admin", "custom"):
@@ -407,6 +412,7 @@ class RealSignupGuiTests(DbCase):
         self.assert_unauthenticated()
         self.assertTrue(self.controller.login_frame.winfo_ismapped())
         self.assertIn("등록이 완료",self.controller.login_frame.status.cget("text"))
+        self.controller.login_frame.username_entry.insert(0,"admin")
         self.controller.login_frame.entry.insert(0,PASSWORD)
         self.controller.login_frame.button.invoke()
         self.root.update()

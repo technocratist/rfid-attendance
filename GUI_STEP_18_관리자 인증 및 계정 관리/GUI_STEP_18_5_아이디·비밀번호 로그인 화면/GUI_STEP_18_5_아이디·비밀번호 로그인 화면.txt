@@ -1,0 +1,83 @@
+STEP 18.5. 아이디·비밀번호 로그인 화면 작성 완료
+
+3. 주요 개발 내용
+개발 항목	구현 내용
+관리자 로그인 UI	아이디·비밀번호 입력창 및 로그인 버튼
+아이디 검증	등록된 관리자 계정 조회
+비밀번호 검증	기존 scrypt 해싱 모듈 연동
+비밀번호 표시·숨김	체크박스를 통한 마스킹 전환
+필수 입력값 검증	아이디 및 비밀번호 누락 차단
+키보드 입력	Enter 키로 로그인
+인증 실패 처리	오류 메시지 출력 및 비밀번호 입력창 초기화
+비활성 계정	로그인 차단
+중복 요청 방지	인증 처리 중 로그인 버튼 비활성화
+로그인 성공 처리	관리자 세션 생성
+화면 전환	관리자 대시보드 이동
+로그아웃 연동	세션 해제 후 로그인 화면 복귀
+시스템 오류 처리	DB 장애 또는 화면 생성 실패 시 관리자 접근 차단
+
+4. 기존 인증 Service 개선
+STEP 18.4까지는 고정된 admin 아이디를 기반으로 로그인했지만, 이번 단계부터는 실제 등록한 아이디로 로그인할 수 있습니다.
+
+기존 방식
+auth.login(password)
+
+신규 방식
+auth.login(username, password)
+
+예를 들어 STEP 18.4에서 manager01이라는 아이디를 등록했다면, 이제 해당 아이디로 정상적으로 로그인할 수 있습니다.
+
+기존 Python 호출 방식은 호환성을 위해 유지하되, 새 GUI에서는 반드시 아이디와 비밀번호를 모두 전달합니다.
+
+또한 세션 검증 및 기존 비밀번호 변경 Service가 고정 admin 계정이 아닌 실제 로그인한 관리자의 admin_id를 참조하도록 개선했습니다.
+
+5. 로그인 처리 흐름
+기존의 5회 로그인 실패 시 300초 잠금 정책도 유지했습니다. 로그인 감사 로그 보강 및 상세 실패 제한 정책은 STEP 18.10에서 진행합니다.
+
+6. 프로젝트 구조 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── gui/
+│   │   ├── auth_controller.py            # 수정
+│   │   └── auth_views.py                 # 수정
+│   └── services/
+│       └── auth_service.py               # 수정
+├── tests/
+│   ├── test_admin_login.py               # 신규
+│   ├── test_admin_registration.py         # 수정
+│   ├── test_admin_registration_gui.py     # 수정
+│   ├── test_auth_gui.py                    # 수정
+│   └── test_admin_integration.py          # 수정
+├── STEP18_5_README.md
+├── STEP18_5_TEST_RESULTS.txt
+└── STEP18_5_COMPATIBILITY_RESULTS.txt
+
+Repository, 비밀번호 해싱 모듈, DB 스키마는 수정하지 않았습니다.
+
+7. 프로그램 실행 및 수동 테스트
+// STEP 18.4에서 생성한 임시 테스트 DB가 있다면 그대로 사용하시면 됩니다.
+python admin_gui.py --db "$testDb" --branch-code BR
+// 기존 설정 파일을 이용한 실행 방식도 유지됩니다.
+python admin_gui.py --config .\cli_config.json
+
+수동 테스트 항목
+테스트	기대 결과
+정상 아이디·비밀번호 입력	대시보드 이동
+admin 이외의 등록 아이디 입력	정상 로그인
+잘못된 아이디 입력	로그인 실패
+잘못된 비밀번호 입력	로그인 실패
+입력값 누락	입력 안내 출력
+비밀번호 표시 체크	비밀번호 원문 표시
+비밀번호 표시 체크 해제	마스킹 처리
+로그인 실패 후	비밀번호 초기화 및 마스킹
+로그아웃	로그인 화면으로 복귀
+프로그램 재실행	로그인 화면 표시
+
+
+8. 자동 테스트
+// 18.5 테스트
+python -m unittest discover -s tests -p "test_admin_login.py" -v
+// 기존 인증 서비스 호환성 테스트
+python -m unittest discover -s tests -p "test_auth_service.py" -v
+
+feat(auth): implement username-password login and secure dashboard transition

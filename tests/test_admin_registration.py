@@ -127,9 +127,9 @@ class RegistrationServiceTests(unittest.TestCase):
         self.assertFalse(self.auth.can_register_first_admin())
         with self.assertRaises(SessionRequired):
             self.auth.require_session()
-        # The current GUI still supports only the old 'admin' ID.
-        with self.assertRaises(AuthUnavailable):
-            self.auth.check_ready()
+        # STEP 18.5: a registered custom ID is now ready for named login.
+        self.auth.check_ready()
+        self.assertEqual(self.auth.login("first.admin", PASSWORD).admin_id, result.admin_id)
 
     def test_first_registration_does_not_sign_in_implicitly_even_admin_id(self):
         account=self.first()

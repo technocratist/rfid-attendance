@@ -1,10 +1,10 @@
-"""First-admin signup, legacy login, and authenticated password-change views."""
+"""First-admin signup, username/password login, and authenticated password-change views."""
 import tkinter as tk
 
 from app.gui.theme import (BG, WHITE, NAV, NAV_MUTED, INK, MUTED, BORDER,
                            Theme, label, panel)
 
-from app.gui.components import button, entry, set_invalid
+from app.gui.components import button, entry, checkbutton, set_invalid
 from app.gui.styles import DANGER as ERROR
 from app.models.auth import (AuthError, RegistrationInputError, DuplicateAdminUsername,
                              PasswordConfirmationError, PasswordPolicyError)
@@ -69,14 +69,10 @@ class RegistrationFrame(tk.Frame):
             "비밀번호: 15~128자, 비밀번호 확인과 동일하게 입력",
             font="small", fg=MUTED, bg=WHITE, wraplength=380)
         self.policy_note.grid(row=10, column=0, sticky="ew", padx=24, pady=(0, 6))
-        self.transition_note = label(card, self.theme,
-            "STEP 18.4 테스트: admin 이외의 아이디는 STEP 18.5부터 로그인할 수 있습니다.",
-            font="small", fg=MUTED, bg=WHITE, wraplength=380)
-        self.transition_note.grid(row=11, column=0, sticky="ew", padx=24, pady=(0, 8))
         self.status = label(card, self.theme, "", fg=ERROR, bg=WHITE, wraplength=380)
-        self.status.grid(row=12, column=0, sticky="ew", padx=24, pady=(0, 8))
+        self.status.grid(row=11, column=0, sticky="ew", padx=24, pady=(0, 8))
         self.submit_button = button(card, "관리자 계정 생성", self.submit)
-        self.submit_button.grid(row=13, column=0, sticky="ew", padx=24, pady=(0, 18))
+        self.submit_button.grid(row=12, column=0, sticky="ew", padx=24, pady=(0, 18))
         self.entries["username"].focus_set()
 
     def _enter(self, event):
@@ -140,6 +136,8 @@ class RegistrationFrame(tk.Frame):
 
 
 class LoginFrame(tk.Frame):
+    """Explicit ID/password form with temporary reveal; no credential persistence."""
+
     def __init__(self, root, on_submit, *, ready=True, message=""):
         super().__init__(root, bg=BG)
         self.theme = Theme(root)
@@ -157,7 +155,7 @@ class LoginFrame(tk.Frame):
             row=1, column=0, sticky="w", padx=30)
 
         area = tk.Frame(self, bg=BG)
-        area.grid(row=0, column=1, sticky="nsew", padx=36, pady=32)
+        area.grid(row=0, column=1, sticky="nsew", padx=36, pady=24)
         area.columnconfigure(0, weight=1)
         area.rowconfigure(0, weight=1)
         area.rowconfigure(2, weight=1)
@@ -165,44 +163,115 @@ class LoginFrame(tk.Frame):
         card.grid(row=1, column=0, sticky="ew")
         card.columnconfigure(0, weight=1)
         label(card, self.theme, "관리자 로그인", font="title", bg=WHITE).grid(
-            row=0, column=0, sticky="w", padx=24, pady=(25, 8))
-        label(card, self.theme, "관리자 비밀번호를 입력하세요.", fg=MUTED, bg=WHITE).grid(
-            row=1, column=0, sticky="w", padx=24, pady=(0, 23))
-        label(card, self.theme, "비밀번호", font="section", bg=WHITE).grid(
+            row=0, column=0, sticky="w", padx=24, pady=(22, 8))
+        label(card, self.theme, "등록한 아이디와 비밀번호를 입력하세요.", fg=MUTED, bg=WHITE,
+              wraplength=350).grid(row=1, column=0, sticky="w", padx=24, pady=(0, 16))
+        label(card, self.theme, "아이디", font="section", bg=WHITE).grid(
             row=2, column=0, sticky="w", padx=24, pady=(0, 6))
-        self.entry = _password_entry(card, self.theme)
-        self.entry.grid(row=3, column=0, sticky="ew", padx=24)
-        self.entry.bind("<Return>", self._enter)
+        self.username_entry = entry(card, self.theme, exportselection=False, width=30)
+        self.username_entry.grid(row=3, column=0, sticky="ew", padx=24, pady=(0, 13))
+        label(card, self.theme, "비밀번호", font="section", bg=WHITE).grid(
+            row=4, column=0, sticky="w", padx=24, pady=(0, 6))
+        self.password_entry = entry(card, self.theme, password=True, exportselection=False, width=30)
+        self.entry = self.password_entry  # Legacy widget reference; not a login fallback.
+        self.password_entry.grid(row=5, column=0, sticky="ew", padx=24)
+        self._mask = self.password_entry.cget("show")
+        self.show_password = tk.BooleanVar(master=self, value=False)
+        self.reveal_button = checkbutton(card, "비밀번호 표시", variable=self.show_password,
+                                         command=self._toggle_password)
+        self.reveal_button.grid(row=6, column=0, sticky="w", padx=24, pady=(8, 0))
+        for field in (self.username_entry, self.password_entry):
+            field.bind("<Return>", self._enter)
+            field.bind("<KP_Enter>", self._enter)
+        # Masking isn't memory protection. Prevent normal copy/cut actions
+        # from exporting a temporarily revealed password; paste remains usable.
+        for sequence in ("<<Copy>>", "<<Cut>>"):
+            self.password_entry.bind(sequence, lambda event: "break")
+
         self.status = label(card, self.theme, message, fg=MUTED if ready else ERROR,
-                            bg=WHITE, wraplength=320)
-        self.status.grid(row=4, column=0, sticky="ew", padx=24, pady=(10, 12))
-        self.status.bind("<Configure>", lambda event: self.status.configure(wraplength=max(1, event.width-2)))
-        self.button = button(card, "관리자 모드 입장", self.submit)
-        self.button.grid(row=5, column=0, sticky="ew", padx=24, pady=(0, 25))
+                            bg=WHITE, wraplength=350)
+        self.status.grid(row=7, column=0, sticky="ew", padx=24, pady=(9, 12))
+        self.button = button(card, "관리자 로그인", self.submit)
+        self.button.grid(row=8, column=0, sticky="ew", padx=24, pady=(0, 22))
         if ready:
-            self.entry.focus_set()
+            self.username_entry.focus_set()
         else:
-            self.entry.state(["disabled"])
-            self.button.state(["disabled"])
+            for widget in (self.username_entry, self.password_entry, self.reveal_button, self.button):
+                widget.state(["disabled"])
+
+    def _toggle_password(self):
+        visible = self.ready and not self.button.instate(["disabled"]) and self.show_password.get()
+        self.password_entry.configure(show="" if visible else self._mask)
+        if not visible:
+            self.show_password.set(False)
+
+    def _mask_password(self):
+        self.show_password.set(False)
+        self.password_entry.configure(show=self._mask)
+
+    def _clear_password(self):
+        self._mask_password()
+        self.password_entry.delete(0, "end")
+
+    def destroy(self):
+        # Wipe the widget value before destruction, not a guarantee of memory zeroization.
+        if self.password_entry.winfo_exists():
+            self._clear_password()
+        super().destroy()
+
+    def _is_alive(self):
+        try:
+            return bool(self.winfo_exists())
+        except tk.TclError:
+            return False
 
     def _enter(self, event):
         self.submit()
         return "break"
 
+    def _show_error(self, message):
+        self.status.configure(text=message, fg=ERROR)
+        self.update_idletasks()
+        root = self.winfo_toplevel()
+        width, height = root.minsize()
+        root.minsize(max(width, self.winfo_reqwidth()), max(height, self.winfo_reqheight()))
+
     def submit(self):
         if not self.ready or self.button.instate(["disabled"]):
             return
-        password = self.entry.get()
-        self.entry.delete(0, "end")
+        for field in (self.username_entry, self.password_entry):
+            set_invalid(field, False)
+        username = self.username_entry.get()
+        password = self.password_entry.get()
         self.button.state(["disabled"])
+        self.reveal_button.state(["disabled"])
+        self._clear_password()  # Immediately re-mask and remove the visible secret.
         try:
-            error = self.on_submit(password)
+            if not username.strip() or not password:
+                field = self.username_entry if not username.strip() else self.password_entry
+                self._show_error("아이디와 비밀번호를 모두 입력하세요.")
+                set_invalid(field)
+                field.focus_set()
+                return
+            try:
+                error = self.on_submit(username, password)
+            except Exception:
+                error = "인증 처리 결과를 확인할 수 없습니다. 프로그램을 다시 실행하세요."
+            if not self._is_alive():
+                return  # Successful login destroys the form.
+            # A successful callback must remove the form; an unexpected result
+            # must not be interpreted as an authenticated UI.
+            if not isinstance(error, str) or not error:
+                error = "인증 처리 결과를 확인할 수 없습니다. 프로그램을 다시 실행하세요."
+            self._show_error(error)
+            set_invalid(self.username_entry)
+            set_invalid(self.password_entry)
+            self.password_entry.focus_set()
         finally:
             password = None
-        if error is not None and self.winfo_exists():
-            self.status.configure(text=error, fg=ERROR)
-            self.button.state(["!disabled"])
-            self.entry.focus_set()
+            if self._is_alive():
+                self.button.state(["!disabled"])
+                self.reveal_button.state(["!disabled"])
 
 
 class PasswordChangeDialog(tk.Toplevel):
