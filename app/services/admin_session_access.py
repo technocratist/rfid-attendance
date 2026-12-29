@@ -19,6 +19,10 @@ class AdminSessionAccess:
     def require_session(self):
         return self.auth.require_session(expected_session=self.session)
 
+    def authorized_connection(self, *, write=False):
+        """Internal Service transaction bound to this specific login and DB."""
+        return self.auth.authorized_connection(expected_session=self.session, write=write)
+
     def require_manager(self):
         return self.auth.require_manager(expected_session=self.session)
 

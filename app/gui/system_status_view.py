@@ -5,6 +5,7 @@ import time
 from app.infrastructure.system_clock import KST, local_datetime
 from app.gui.styles import SUCCESS, DANGER, NOTE_INK
 from app.services.system_status_service import SystemStatus, SCHEMA_VERSION
+from app.database.schema_versions import SUPPORTED_SCHEMA_VERSIONS
 
 
 def clock_text(epoch):
@@ -20,7 +21,7 @@ def db_display(status):
 
 
 def schema_text(status):
-    return "확인 불가" if status.schema_version is None else f"v{status.schema_version} (지원 v1/v{SCHEMA_VERSION})"
+    return "확인 불가" if status.schema_version is None else f"v{status.schema_version} (지원 " + "/".join(f"v{v}" for v in sorted(SUPPORTED_SCHEMA_VERSIONS)) + ")"
 
 
 def backup_display(status):

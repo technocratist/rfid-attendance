@@ -10,7 +10,7 @@ import sqlite3
 import tempfile
 
 from app.database.connection import get_connection
-from app.database.schema_versions import schema_version, role_schema_complete
+from app.database.schema_versions import schema_version, role_schema_complete, employee_schema_complete
 from app.database.admin_roles_schema import ROLE_COLUMNS_SQL, ROLE_GUARDS_SQL
 from app.infrastructure.password_hasher import check_hash_format
 from app.models.audit import AuditActor
@@ -38,13 +38,13 @@ def integrity(conn, *, version):
         r"^CREATE\s+(?:UNIQUE\s+)?(TABLE|VIEW|INDEX|TRIGGER)\s+([a-zA-Z_][a-zA-Z_0-9]*)",
         source, re.MULTILINE)}
     actual = {tuple(row) for row in conn.execute("SELECT type,name FROM sqlite_schema")}
-    if not required <= actual or (version == 2 and not role_schema_complete(conn)):
+    if not required <= actual or (version in (2, 3) and not role_schema_complete(conn)) or (version == 3 and not employee_schema_complete(conn)):
         raise MigrationError("필수 DB 스키마가 누락되었습니다.")
     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"]:
         raise MigrationError("DB 무결성 검사 실패.")
     if conn.execute("PRAGMA foreign_key_check").fetchone():
         raise MigrationError("DB 외래키 검사 실패.")
-    if version == 2:
+    if version in (2, 3):
         count, supers, invalid = conn.execute("""SELECT count(*),
            coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0),
            coalesce(sum((deleted_at IS NULL)<>(deleted_by IS NULL) OR
@@ -77,12 +77,12 @@ def _choose(conn, username, branch_code):
     return count, row["admin_id"], branches[0][0]
 
 
-def _backup(db, target):
+def _backup(db, target, *, version=1):
     """Caller holds the source write reservation and attendance launcher lock."""
     if target.suffix.lower() != ".db" or target.resolve() == db or target.exists() or target.is_symlink():
         raise MigrationError("백업 경로가 이미 존재하거나 원본 DB와 같습니다.")
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, raw = tempfile.mkstemp(prefix=".pre-v2-", suffix=".db", dir=target.parent)
+    fd, raw = tempfile.mkstemp(prefix=f".pre-v{version + 1}-", suffix=".db", dir=target.parent)
     os.close(fd)
     temp = Path(raw)
     try:
@@ -90,7 +90,7 @@ def _backup(db, target):
             src.backup(dst, pages=128)
             if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
                 raise MigrationError("독립 백업 생성 실패.")
-            integrity(dst, version=1)
+            integrity(dst, version=version)
         with temp.open("r+b") as f:
             f.flush()
             os.fsync(f.fileno())

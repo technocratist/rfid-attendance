@@ -203,7 +203,7 @@ RFID_Attendance_Agent/
 그러나 운영용 DB를 바로 변경하지 않고 기존 관리자 테스트 DB에서 먼저 검증하는 것을 권장합니다.
 
 DB	마이그레이션 방침
-attendance.db	현재 유지
+attendance.db		현재 유지
 attendance_hardware_test.db	현재 유지
 $testDb	v3 마이그레이션 진행
 

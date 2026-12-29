@@ -11,7 +11,7 @@ from threading import local
 from uuid import uuid4
 
 from app.database.connection import get_connection
-from app.database.schema_versions import schema_version, role_schema_complete, SUPPORTED_SCHEMA_VERSIONS
+from app.database.schema_versions import schema_version, supports_attendance_schema, ROLE_SCHEMA_VERSIONS
 from app.infrastructure.password_hasher import (hash_password, verify_password,
                                                  validate_new_password, check_hash_format,
                                                  PREFIX, SALT_BYTES, DIGEST_BYTES)
@@ -88,14 +88,12 @@ class AuthService:
                 if write:
                     conn.execute("BEGIN IMMEDIATE")
                 version = schema_version(conn)
-                if version not in SUPPORTED_SCHEMA_VERSIONS:
+                if not supports_attendance_schema(conn):
                     raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
-                if self._require_roles and version != 2:
+                if self._require_roles and version not in ROLE_SCHEMA_VERSIONS:
                     raise AuthUnavailable("관리자 권한 DB 마이그레이션(v2)이 필요합니다.")
-                if version == 2 and not role_schema_complete(conn):
-                    raise AuthUnavailable("관리자 권한 DB 스키마가 불완전합니다.")
                 try:
-                    if version == 2:
+                    if version in ROLE_SCHEMA_VERSIONS:
                         counts = conn.execute("""SELECT count(*),
                             coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0)
                             FROM admin_users""").fetchone()
@@ -620,6 +618,31 @@ class AuthService:
         except Exception:
             self.logout(expected_session=session, reason="AUTH_ERROR")
             raise AuthUnavailable("관리자 세션을 확인할 수 없습니다. 다시 로그인하세요.") from None
+
+    @contextmanager
+    def authorized_connection(self, *, expected_session, write=False):
+        """Trusted domain Services only: validate a bound login on the SAME connection.
+
+        For writes the active account, branch and idle deadline are checked
+        inside BEGIN IMMEDIATE before and after business/audit mutations.
+        No second writer is opened for session-end auditing.
+        For reads use a consistent snapshot and revalidate after closing it.
+        """
+        session = self._local_session(expected_session)
+        try:
+            with self._connection(write=write) as repo:
+                if not write:
+                    repo.conn.execute("BEGIN")
+                self._assert_current(repo, expected_session=session)
+                yield repo.conn, session
+                self._assert_current(repo, expected_session=session)
+                if not write:
+                    repo.conn.rollback()
+            if not write:
+                self.require_session(expected_session=session)
+        except AuthError:
+            self.logout(expected_session=session, reason="AUTH_ERROR")
+            raise
 
     def change_password(self, current, new, confirmation=_MISSING, *, expected_session=None):
         """Change only the current admin's credential, with atomic audit.

@@ -8,7 +8,7 @@ import json
 import sqlite3
 
 from app.infrastructure.password_hasher import check_hash_format
-from app.database.schema_versions import schema_version
+from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 from app.models.auth import (
     ADMIN_USERNAME, MAX_FAILURES, AdminAccount, AdminAccountCredential,
     AdminCredential, AuthThrottle, AuthUnavailable, DuplicateAdminUsername,
@@ -59,7 +59,7 @@ class AdminRepository:
 
     @property
     def role_schema(self):
-        return schema_version(self.conn) == 2
+        return schema_version(self.conn) in ROLE_SCHEMA_VERSIONS
 
     @property
     def _columns(self):

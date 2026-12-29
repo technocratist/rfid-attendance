@@ -11,7 +11,7 @@ import sqlite3
 from uuid import UUID
 
 from app.database.connection import get_connection
-from app.database.schema_versions import schema_version
+from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 from app.infrastructure.system_clock import KST, local_datetime, today_kst
 from app.models.audit import AuditActor
 from app.models.auth import AdminPermissionDenied, SessionRequired, SUPER_ADMIN
@@ -241,7 +241,7 @@ class AdminAuditQueryService:
             with closing(get_connection(self._access.auth.db_path, read_only=True)) as conn:
                 conn.execute("BEGIN")
                 try:
-                    if schema_version(conn) != 2:
+                    if schema_version(conn) not in ROLE_SCHEMA_VERSIONS:
                         raise RuntimeError("v2 required")
                     audit = AuditService(conn, session.branch_id, AuditActor.admin(session.admin_id))
                     logs = audit.list_logs(**filters)

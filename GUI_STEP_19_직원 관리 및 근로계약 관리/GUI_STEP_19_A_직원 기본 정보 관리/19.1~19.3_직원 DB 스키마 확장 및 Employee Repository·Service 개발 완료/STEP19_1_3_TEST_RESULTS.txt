@@ -1,0 +1,47 @@
+STEP 19.1~19.3 — 직원 DB/Repository/Service 통합 테스트 결과
+
+검증 환경: Linux, Python 3.12.16, SQLite 3.55.0, Rich 13.9.4.
+실제 GUI 디스플레이 및 Windows 장치/EXE 환경은 없음.
+실제 운영 DB 및 관리자 테스트 DB를 수정하지 않았습니다.
+테스트는 각 테스트에서 생성하는 임시 SQLite DB에서 진행했습니다.
+
+1. 전용 테스트 명령:
+PYTHONPATH=/usr/lib/python3/dist-packages python -m unittest discover -s tests -p "test_admin_employee_management.py" -v
+
+Ran 21 tests in 10.041s
+OK
+전체 21 / 성공 21 / 실패 0 / 오류 0 / Skip 0
+
+2. 전체 회귀 테스트:
+PYTHONPATH=/usr/lib/python3/dist-packages python -m unittest discover -s tests -v
+
+Ran 1046 tests in 346.564s
+OK (skipped=106)
+전체 1046 / 성공 940 / 실패 0 / 오류 0 / Skip 106
+
+Skip 이유: 그래픽 디스플레이 없음 104, Windows GUI EXE 미빌드 1, Windows PowerShell 필요 1.
+관리자 GUI 전용 실행기가 수집하는 범위(전체 실행 로그에서 집계, 별도 실행 아님):
+전체 556 / 성공 463 / 실패 0 / 오류 0 / Skip 93.
+
+기존 Rich 패키지는 환경에 설치된 요구 버전(13.9.4)을 개발 환경의 임시 PYTHONPATH로 참조했습니다.
+프로젝트에 추가 의존성을 넣지 않았습니다. Windows의 기존 가상환경에서는 일반 명령을 실행하면 됩니다.
+
+3. 주요 신규 검증 항목:
+- v2 -> v3 마이그레이션 및 독립 v2 backup, 모든 기존 테이블의 원본 컬럼 데이터 비교, 기존 관리자 권한·RFID 배정·출퇴근 기록 보존
+- v1, 존재하지 않는 DB, 출퇴근 실행 잠금, 중복 사번, 부분 스키마, DDL 실패 처리, 무결성·FK, 반복 실행 및 새 v3 스키마 일치
+- v3 DB에서 기존 AuthService 로그인/역할/감사 로그 조회/대시보드/시스템 상태/Windows launcher 사전 검사, 자동 백업과 복구
+- v3 DB 제약 조건, INSERT OR REPLACE로 직원 대체 방지, Repository caller-owned 트랜잭션, revision 충돌
+- UUID, 사번·이름·전화번호·직책·날짜·상태 유효성 검사, 지점별 동일 사번, 검색/페이지, 중복 사번 및 동시 등록 차단
+- 일반/최고 관리자 직원 관리, 다른 지점 접근 차단, 세션 만료·비활성·이전 세션 거부
+- 감사 로그 저장 실패 및 처리 도중 세션 만료 시 업무 DB 트랜잭션 롤백
+- 실제 AttendanceService의 출근/퇴근, 미종료 근무 및 활성 카드 할당이 있는 직원의 상태/입·퇴사일 변경 차단
+- 직원 이름/전화번호 값의 감사 로그 미노출 및 변경 필드 기록
+- v2 로그인 유지, 직원 관리 Service는 v3 요구
+
+4. Windows 재검증:
+python -m unittest discover -s tests -p "test_admin_employee_management.py" -v
+python -m scripts.run_admin_gui_tests --require-gui
+python -m unittest discover -s tests -v
+
+마이그레이션은 사용자에게 제공된 스크립트로 명시적으로 실행해야 합니다.
+Windows EXE 빌드/실제 장치 테스트와 데스크톱 GUI 검증은 해당 환경에서 진행하십시오.

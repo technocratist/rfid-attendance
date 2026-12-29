@@ -1,0 +1,1977 @@
+--- a/app/database/admin_roles_migration.py
++++ b/app/database/admin_roles_migration.py
+@@ -10,7 +10,7 @@
+ import tempfile
+ 
+ from app.database.connection import get_connection
+-from app.database.schema_versions import schema_version, role_schema_complete
++from app.database.schema_versions import schema_version, role_schema_complete, employee_schema_complete
+ from app.database.admin_roles_schema import ROLE_COLUMNS_SQL, ROLE_GUARDS_SQL
+ from app.infrastructure.password_hasher import check_hash_format
+ from app.models.audit import AuditActor
+@@ -38,13 +38,13 @@
+         r"^CREATE\s+(?:UNIQUE\s+)?(TABLE|VIEW|INDEX|TRIGGER)\s+([a-zA-Z_][a-zA-Z_0-9]*)",
+         source, re.MULTILINE)}
+     actual = {tuple(row) for row in conn.execute("SELECT type,name FROM sqlite_schema")}
+-    if not required <= actual or (version == 2 and not role_schema_complete(conn)):
++    if not required <= actual or (version in (2, 3) and not role_schema_complete(conn)) or (version == 3 and not employee_schema_complete(conn)):
+         raise MigrationError("필수 DB 스키마가 누락되었습니다.")
+     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"]:
+         raise MigrationError("DB 무결성 검사 실패.")
+     if conn.execute("PRAGMA foreign_key_check").fetchone():
+         raise MigrationError("DB 외래키 검사 실패.")
+-    if version == 2:
++    if version in (2, 3):
+         count, supers, invalid = conn.execute("""SELECT count(*),
+            coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0),
+            coalesce(sum((deleted_at IS NULL)<>(deleted_by IS NULL) OR
+@@ -77,12 +77,12 @@
+     return count, row["admin_id"], branches[0][0]
+ 
+ 
+-def _backup(db, target):
++def _backup(db, target, *, version=1):
+     """Caller holds the source write reservation and attendance launcher lock."""
+     if target.suffix.lower() != ".db" or target.resolve() == db or target.exists() or target.is_symlink():
+         raise MigrationError("백업 경로가 이미 존재하거나 원본 DB와 같습니다.")
+     target.parent.mkdir(parents=True, exist_ok=True)
+-    fd, raw = tempfile.mkstemp(prefix=".pre-v2-", suffix=".db", dir=target.parent)
++    fd, raw = tempfile.mkstemp(prefix=f".pre-v{version + 1}-", suffix=".db", dir=target.parent)
+     os.close(fd)
+     temp = Path(raw)
+     try:
+@@ -90,7 +90,7 @@
+             src.backup(dst, pages=128)
+             if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
+                 raise MigrationError("독립 백업 생성 실패.")
+-            integrity(dst, version=1)
++            integrity(dst, version=version)
+         with temp.open("r+b") as f:
+             f.flush()
+             os.fsync(f.fileno())
+--- /dev/null
++++ b/app/database/employee_migration.py
+@@ -0,0 +1,80 @@
++"""Explicit offline v2 -> v3 employee migration with independent backup."""
++from contextlib import closing
++from dataclasses import dataclass
++from datetime import datetime, timezone
++from pathlib import Path
++from uuid import uuid4
++
++from app.database.admin_roles_migration import MigrationError, integrity, _backup
++from app.database.connection import get_connection
++from app.database.employee_schema import EMPLOYEE_COLUMNS_SQL, EMPLOYEE_GUARDS_SQL
++from app.database.schema_versions import schema_version, EMPLOYEE_COLUMNS, EMPLOYEE_OBJECTS
++from scripts.windows_autostart import instance_lock
++
++
++@dataclass(frozen=True)
++class EmployeeMigrationResult:
++    migrated: bool
++    backup: Path | None
++    employee_count: int
++
++
++def _existing_file(db):
++    db = Path(db).expanduser().resolve()
++    if not db.is_file():
++        raise MigrationError("기존 DB 파일을 지정하세요.")
++    return db
++
++
++def _inspect(conn):
++    version = schema_version(conn)
++    if version not in (2, 3):
++        raise MigrationError("v2 DB가 필요합니다. v1은 먼저 관리자 권한 마이그레이션을 수행하세요.")
++    integrity(conn, version=version)
++    if version == 2:
++        columns = {r[1] for r in conn.execute("PRAGMA table_info(employees)")}
++        objects = {tuple(r) for r in conn.execute("SELECT type,name FROM sqlite_schema")}
++        if columns & EMPLOYEE_COLUMNS or objects & EMPLOYEE_OBJECTS:
++            raise MigrationError("v2 DB에 일부 v3 객체가 있습니다. 수동 덮어쓰기를 하지 말고 DB를 확인하세요.")
++        # Do not choose between two existing people or change their codes.
++        if conn.execute("""SELECT 1 FROM employees
++            GROUP BY branch_id, employee_code COLLATE NOCASE
++            HAVING count(*) > 1 LIMIT 1""").fetchone():
++            raise MigrationError("같은 지점에 대소문자만 다른 사번이 있습니다. 기존 데이터 확인이 필요합니다.")
++    return version, conn.execute("SELECT count(*) FROM employees").fetchone()[0]
++
++
++def check_migration(db):
++    """Read-only inspection; no backup or migration."""
++    with closing(get_connection(_existing_file(db), read_only=True)) as conn:
++        conn.execute("BEGIN")
++        return _inspect(conn)
++
++
++def migrate(db, *, backup=None):
++    """All programs must be stopped. Repeat preflight under a writer reservation."""
++    db = _existing_file(db)
++    with instance_lock(db.with_name(db.name + ".rfid-launcher.lock")), closing(get_connection(db)) as conn:
++        conn.execute("BEGIN IMMEDIATE")
++        try:
++            version, count = _inspect(conn)
++            if version == 3:
++                conn.rollback()
++                return EmployeeMigrationResult(False, None, count)
++            target = (Path(backup).expanduser().absolute() if backup else
++                      db.with_name(db.stem + ".pre_v3_" +
++                                   datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") +
++                                   "_" + uuid4().hex[:8] + ".db"))
++            _backup(db, target, version=2)
++            for sql in EMPLOYEE_COLUMNS_SQL + EMPLOYEE_GUARDS_SQL:
++                conn.execute(sql)
++            conn.execute("PRAGMA user_version=3")
++            integrity(conn, version=3)
++            if conn.execute("SELECT count(*) FROM employees").fetchone()[0] != count:
++                raise MigrationError("직원 수 보존 검증 실패.")
++            conn.commit()
++            return EmployeeMigrationResult(True, target, count)
++        except BaseException:
++            if conn.in_transaction:
++                conn.rollback()
++            raise
+--- /dev/null
++++ b/app/database/employee_schema.py
+@@ -0,0 +1,41 @@
++"""Additive v2 -> v3 employee schema. Existing rows are never rewritten."""
++
++EMPLOYEE_COLUMNS_SQL = (
++    """ALTER TABLE employees ADD COLUMN position TEXT
++       CHECK(position IS NULL OR (length(trim(position)) BETWEEN 1 AND 80))""",
++    """ALTER TABLE employees ADD COLUMN revision INTEGER NOT NULL DEFAULT 1
++       CHECK(revision >= 1)""",
++)
++
++# SQLite date() alone historically accepted overflow days. The +0 days
++# modifier normalizes them, and IS NOT also catches NULL invalid results.
++INVALID_EMPLOYEE_INPUT = """(
++    length(trim(NEW.employee_code)) NOT BETWEEN 1 AND 64
++    OR NEW.employee_code <> trim(NEW.employee_code)
++    OR length(trim(NEW.name)) NOT BETWEEN 1 AND 100
++    OR length(NEW.hired_on) <> 10 OR NEW.hired_on < '0001-01-01'
++    OR date(NEW.hired_on, '+0 days') IS NOT NEW.hired_on
++    OR (NEW.resigned_on IS NOT NULL AND (
++        length(NEW.resigned_on) <> 10 OR NEW.resigned_on < '0001-01-01'
++        OR date(NEW.resigned_on, '+0 days') IS NOT NEW.resigned_on
++        OR NEW.resigned_on < NEW.hired_on))
++)"""
++
++EMPLOYEE_GUARDS_SQL = (
++    """CREATE UNIQUE INDEX ux_employee_branch_code_nocase
++       ON employees(branch_id, employee_code COLLATE NOCASE)""",
++    """CREATE INDEX ix_employee_branch_status_name
++       ON employees(branch_id, status, name, employee_id)""",
++    f"""CREATE TRIGGER tr_employee_v3_validate_insert BEFORE INSERT ON employees
++        WHEN {INVALID_EMPLOYEE_INPUT} OR NEW.revision <> 1
++        OR EXISTS(SELECT 1 FROM employees WHERE employee_id=NEW.employee_id
++           OR (branch_id=NEW.branch_id AND employee_code=NEW.employee_code COLLATE NOCASE))
++        BEGIN SELECT RAISE(ABORT,'Invalid employee data'); END""",
++    f"""CREATE TRIGGER tr_employee_v3_validate_update BEFORE UPDATE ON employees
++        WHEN {INVALID_EMPLOYEE_INPUT}
++        BEGIN SELECT RAISE(ABORT,'Invalid employee data'); END""",
++    """CREATE TRIGGER tr_employee_v3_identity_revision BEFORE UPDATE ON employees
++       WHEN NEW.employee_id IS NOT OLD.employee_id OR NEW.branch_id IS NOT OLD.branch_id
++         OR NEW.created_at IS NOT OLD.created_at OR NEW.revision <> OLD.revision + 1
++       BEGIN SELECT RAISE(ABORT,'Employee identity is immutable; increment revision'); END""",
++)
+--- /dev/null
++++ b/app/database/schema_v3.sql
+@@ -0,0 +1,702 @@
++-- RFID Attendance / SQLite schema v3 (STEP 19.1)
++-- New EMPTY database only. SQLite >= 3.38.0. Runtime sets these per connection.
++PRAGMA foreign_keys = ON;
++PRAGMA journal_mode = WAL;
++PRAGMA synchronous = FULL;
++PRAGMA busy_timeout = 5000;
++BEGIN IMMEDIATE;
++
++CREATE TABLE branches (
++    branch_id TEXT PRIMARY KEY,
++    branch_code TEXT NOT NULL UNIQUE,
++    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
++    timezone TEXT NOT NULL DEFAULT 'Asia/Seoul',
++    currency TEXT NOT NULL DEFAULT 'KRW' CHECK(currency = 'KRW'),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++CREATE TABLE devices (
++    device_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    device_code TEXT NOT NULL,
++    name TEXT NOT NULL,
++    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, device_code), UNIQUE(device_id, branch_id)
++) STRICT;
++
++CREATE TABLE admin_users (
++    admin_id TEXT PRIMARY KEY,
++    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
++    password_hash TEXT NOT NULL,
++    display_name TEXT NOT NULL,
++    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++CREATE TABLE employees (
++    employee_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    employee_code TEXT NOT NULL,
++    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
++    phone TEXT,
++    hired_on TEXT NOT NULL,
++    resigned_on TEXT,
++    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','INACTIVE','RESIGNED')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, employee_code), UNIQUE(employee_id, branch_id),
++    CHECK(resigned_on IS NULL OR resigned_on >= hired_on),
++    CHECK(status <> 'RESIGNED' OR resigned_on IS NOT NULL)
++) STRICT;
++
++CREATE TABLE rfid_cards (
++    card_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    uid TEXT NOT NULL CHECK(length(uid) BETWEEN 1 AND 128),
++    card_number TEXT NOT NULL CHECK(length(trim(card_number)) > 0),
++    status TEXT NOT NULL DEFAULT 'ENABLED' CHECK(status IN ('ENABLED','DISABLED','LOST','RETIRED')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, uid), UNIQUE(card_id, branch_id)
++) STRICT;
++-- Retired/lost physical cards remain in history; a replacement can reuse sticker number.
++CREATE UNIQUE INDEX uq_card_live_number ON rfid_cards(branch_id, card_number)
++    WHERE status IN ('ENABLED','DISABLED');
++
++CREATE TABLE card_assignments (
++    assignment_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    card_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    assigned_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    returned_at INTEGER,
++    assigned_by TEXT NOT NULL REFERENCES admin_users(admin_id),
++    returned_by TEXT REFERENCES admin_users(admin_id),
++    return_reason TEXT,
++    UNIQUE(assignment_id, branch_id),
++    FOREIGN KEY(card_id, branch_id) REFERENCES rfid_cards(card_id, branch_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    CHECK(returned_at IS NULL OR returned_at >= assigned_at),
++    CHECK((returned_at IS NULL AND returned_by IS NULL AND return_reason IS NULL)
++       OR (returned_at IS NOT NULL AND returned_by IS NOT NULL AND length(trim(coalesce(return_reason,''))) > 0))
++) STRICT;
++CREATE UNIQUE INDEX uq_assignment_active_card ON card_assignments(card_id) WHERE returned_at IS NULL;
++CREATE UNIQUE INDEX uq_assignment_active_employee ON card_assignments(employee_id) WHERE returned_at IS NULL;
++CREATE INDEX ix_assignment_employee_history ON card_assignments(employee_id, assigned_at);
++
++CREATE TABLE attendance_events (
++    event_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    device_id TEXT NOT NULL,
++    assignment_id TEXT,
++    raw_uid TEXT NOT NULL,
++    normalized_uid TEXT,
++    tagged_at INTEGER NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    clock_quality TEXT NOT NULL DEFAULT 'LOCAL' CHECK(clock_quality IN ('LOCAL','SUSPECT','VERIFIED')),
++    input_source TEXT NOT NULL DEFAULT 'HID' CHECK(input_source IN ('HID','MANUAL_TEST')),
++    outcome TEXT NOT NULL CHECK(outcome IN ('CHECK_IN','CHECK_OUT','DUPLICATE','UNREGISTERED','INACTIVE','REVIEW','INVALID')),
++    reason TEXT,
++    UNIQUE(event_id, branch_id),
++    FOREIGN KEY(device_id, branch_id) REFERENCES devices(device_id, branch_id),
++    FOREIGN KEY(assignment_id, branch_id) REFERENCES card_assignments(assignment_id, branch_id),
++    CHECK(outcome NOT IN ('CHECK_IN','CHECK_OUT') OR assignment_id IS NOT NULL),
++    CHECK(input_source <> 'MANUAL_TEST' OR outcome IN ('REVIEW','INVALID'))
++) STRICT;
++CREATE INDEX ix_event_device_uid_time ON attendance_events(device_id, normalized_uid, tagged_at);
++CREATE INDEX ix_event_branch_time ON attendance_events(branch_id, tagged_at);
++CREATE INDEX ix_event_assignment ON attendance_events(assignment_id, tagged_at);
++
++CREATE TABLE attendance_records (
++    record_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    work_date TEXT NOT NULL,
++    check_in_at INTEGER NOT NULL,
++    check_out_at INTEGER,
++    check_in_event_id TEXT UNIQUE,
++    check_out_event_id TEXT UNIQUE,
++    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','COMPLETED','REVIEW','VOID')),
++    review_reason TEXT,
++    confirmed_at INTEGER,
++    confirmed_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    UNIQUE(record_id, branch_id, employee_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    FOREIGN KEY(check_in_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
++    FOREIGN KEY(check_out_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
++    CHECK(check_out_at IS NULL OR check_out_at > check_in_at),
++    CHECK(check_out_event_id IS NULL OR check_out_at IS NOT NULL),
++    CHECK(status <> 'OPEN' OR check_out_at IS NULL),
++    CHECK(status <> 'COMPLETED' OR check_out_at IS NOT NULL),
++    CHECK(status NOT IN ('REVIEW','VOID') OR length(trim(coalesce(review_reason,''))) > 0),
++    CHECK(check_in_event_id IS NULL OR check_out_event_id IS NULL OR check_in_event_id <> check_out_event_id),
++    CHECK((confirmed_at IS NULL AND confirmed_by IS NULL) OR
++      (confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL AND status = 'COMPLETED'))
++) STRICT;
++CREATE UNIQUE INDEX uq_employee_open_session ON attendance_records(employee_id)
++    WHERE check_out_at IS NULL AND status <> 'VOID';
++CREATE INDEX ix_records_employee_date ON attendance_records(employee_id, work_date, check_in_at);
++CREATE INDEX ix_records_branch_date ON attendance_records(branch_id, work_date);
++CREATE INDEX ix_records_review ON attendance_records(branch_id, status) WHERE status IN ('OPEN','REVIEW');
++
++CREATE TABLE attendance_event_reviews (
++    review_id TEXT PRIMARY KEY,
++    event_id TEXT NOT NULL REFERENCES attendance_events(event_id),
++    record_id TEXT REFERENCES attendance_records(record_id),
++    admin_id TEXT NOT NULL REFERENCES admin_users(admin_id),
++    resolution TEXT NOT NULL CHECK(resolution IN ('LINKED','IGNORED','REOPENED','NOTE')),
++    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++CREATE INDEX ix_event_reviews ON attendance_event_reviews(event_id, created_at);
++
++CREATE TABLE break_records (
++    break_id TEXT PRIMARY KEY,
++    record_id TEXT NOT NULL REFERENCES attendance_records(record_id),
++    start_at INTEGER,
++    end_at INTEGER,
++    duration_seconds INTEGER NOT NULL CHECK(duration_seconds > 0),
++    source TEXT NOT NULL CHECK(source IN ('MANUAL','TAG','CONFIRMED_SCHEDULE')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK((start_at IS NULL AND end_at IS NULL) OR
++      (start_at IS NOT NULL AND end_at IS NOT NULL AND end_at > start_at
++       AND duration_seconds = end_at - start_at))
++) STRICT;
++CREATE INDEX ix_break_record ON break_records(record_id, start_at);
++
++CREATE TABLE employment_terms (
++    term_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    effective_from TEXT NOT NULL,
++    effective_to TEXT,
++    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
++    schedule_type TEXT NOT NULL CHECK(schedule_type IN ('FIXED','VARIABLE')),
++    weekly_contract_seconds INTEGER CHECK(weekly_contract_seconds IS NULL OR weekly_contract_seconds BETWEEN 0 AND 144000),
++    weekly_contract_days INTEGER CHECK(weekly_contract_days IS NULL OR weekly_contract_days BETWEEN 1 AND 7),
++    normal_worker_days_per_week INTEGER CHECK(normal_worker_days_per_week IS NULL OR normal_worker_days_per_week BETWEEN 1 AND 7),
++    week_start_weekday INTEGER NOT NULL DEFAULT 0 CHECK(week_start_weekday BETWEEN 0 AND 6),
++    weekly_rest_weekday INTEGER CHECK(weekly_rest_weekday IS NULL OR weekly_rest_weekday BETWEEN 0 AND 6),
++    note TEXT,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, effective_from),
++    CHECK(effective_to IS NULL OR effective_to > effective_from),
++    CHECK(schedule_type <> 'FIXED' OR (weekly_contract_seconds IS NOT NULL AND weekly_contract_days IS NOT NULL))
++) STRICT;
++
++CREATE TABLE work_schedules (
++    schedule_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    work_date TEXT NOT NULL,
++    start_at INTEGER NOT NULL,
++    end_at INTEGER NOT NULL,
++    planned_break_seconds INTEGER NOT NULL DEFAULT 0 CHECK(planned_break_seconds >= 0),
++    contracted_seconds INTEGER NOT NULL CHECK(contracted_seconds >= 0),
++    schedule_kind TEXT NOT NULL DEFAULT 'CONTRACTED' CHECK(schedule_kind IN ('CONTRACTED','EXTRA')),
++    status TEXT NOT NULL DEFAULT 'PLANNED' CHECK(status IN ('PLANNED','CANCELLED')),
++    note TEXT,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK(end_at > start_at),
++    CHECK(planned_break_seconds <= end_at - start_at),
++    CHECK(contracted_seconds <= end_at - start_at - planned_break_seconds),
++    CHECK(schedule_kind <> 'EXTRA' OR contracted_seconds = 0)
++) STRICT;
++CREATE INDEX ix_schedule_employee_date ON work_schedules(employee_id, work_date);
++
++-- Explicit daily assessment for absence/leave; no tag alone is not a confirmed absence.
++CREATE TABLE work_day_status (
++    day_status_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    work_date TEXT NOT NULL,
++    day_type TEXT NOT NULL CHECK(day_type IN ('CONTRACTED','EXTRA','OFF','WEEKLY_REST','HOLIDAY')),
++    attendance_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(attendance_status IN
++        ('PENDING','WORKED','ABSENT','APPROVED_LEAVE','PAID_LEAVE','NOT_REQUIRED','REVIEW')),
++    counts_as_attended INTEGER CHECK(counts_as_attended IN (0,1)),
++    reason TEXT,
++    reviewed_at INTEGER,
++    reviewed_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, work_date),
++    CHECK((reviewed_at IS NULL AND reviewed_by IS NULL) OR
++       (reviewed_at IS NOT NULL AND reviewed_by IS NOT NULL)),
++    CHECK(attendance_status NOT IN ('PENDING','REVIEW') OR counts_as_attended IS NULL)
++) STRICT;
++
++CREATE TABLE minimum_wages (
++    wage_rule_id TEXT PRIMARY KEY,
++    effective_from TEXT NOT NULL UNIQUE,
++    effective_to TEXT NOT NULL,
++    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
++    source_url TEXT NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK(effective_to > effective_from)
++) STRICT;
++
++CREATE TABLE weekly_allowances (
++    allowance_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    week_start TEXT NOT NULL,
++    week_end TEXT NOT NULL,
++    rest_date TEXT,
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    avg_contract_seconds INTEGER CHECK(avg_contract_seconds >= 0),
++    contracted_days INTEGER CHECK(contracted_days >= 0),
++    attended_days INTEGER CHECK(attended_days >= 0),
++    eligibility TEXT NOT NULL CHECK(eligibility IN ('ELIGIBLE','INELIGIBLE','REVIEW')),
++    paid_seconds INTEGER CHECK(paid_seconds >= 0),
++    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
++    amount_krw INTEGER CHECK(amount_krw >= 0),
++    rule_version TEXT NOT NULL,
++    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
++    reason TEXT NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, week_start, revision),
++    CHECK(week_end = date(week_start,'+7 days')),
++    CHECK(rest_date IS NULL OR (rest_date >= week_start AND rest_date < week_end)),
++    CHECK(attended_days IS NULL OR contracted_days IS NULL OR attended_days <= contracted_days),
++    CHECK(eligibility <> 'ELIGIBLE' OR (paid_seconds IS NOT NULL AND hourly_wage_krw IS NOT NULL AND amount_krw IS NOT NULL)),
++    CHECK(eligibility <> 'INELIGIBLE' OR (paid_seconds IS 0 AND amount_krw IS 0)),
++    CHECK(eligibility <> 'REVIEW' OR amount_krw IS NULL)
++) STRICT;
++
++CREATE TABLE payroll (
++    payroll_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    period_start TEXT NOT NULL,
++    period_end TEXT NOT NULL,
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    supersedes_payroll_id TEXT REFERENCES payroll(payroll_id),
++    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK(status IN ('DRAFT','FINAL')),
++    calc_rule_version TEXT NOT NULL,
++    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
++    gross_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(gross_amount_krw >= 0),
++    deduction_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(deduction_amount_krw >= 0),
++    net_amount_krw INTEGER NOT NULL DEFAULT 0,
++    finalized_at INTEGER,
++    finalized_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, period_start, period_end, revision),
++    UNIQUE(payroll_id, branch_id, employee_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    CHECK(period_end > period_start),
++    CHECK(net_amount_krw = gross_amount_krw - deduction_amount_krw),
++    CHECK(net_amount_krw >= 0),
++    CHECK((status = 'DRAFT' AND finalized_at IS NULL AND finalized_by IS NULL)
++       OR (status = 'FINAL' AND finalized_at IS NOT NULL AND finalized_by IS NOT NULL)),
++    CHECK((revision = 1 AND supersedes_payroll_id IS NULL) OR
++       (revision > 1 AND supersedes_payroll_id IS NOT NULL))
++) STRICT;
++CREATE INDEX ix_payroll_employee_period ON payroll(employee_id, period_start, period_end);
++
++CREATE TABLE payroll_items (
++    item_id TEXT PRIMARY KEY,
++    payroll_id TEXT NOT NULL REFERENCES payroll(payroll_id),
++    item_type TEXT NOT NULL CHECK(item_type IN
++       ('BASE','WEEKLY_HOLIDAY','NIGHT_PREMIUM','OVERTIME_PREMIUM','HOLIDAY_PREMIUM','PAID_LEAVE','OTHER_EARNING','DEDUCTION','EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT')),
++    category TEXT NOT NULL CHECK(category IN ('EARNING','DEDUCTION')),
++    description TEXT NOT NULL,
++    source_record_id TEXT REFERENCES attendance_records(record_id),
++    source_allowance_id TEXT REFERENCES weekly_allowances(allowance_id),
++    units_seconds INTEGER CHECK(units_seconds >= 0),
++    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
++    rate_basis_points INTEGER CHECK(rate_basis_points >= 0),
++    amount_krw INTEGER NOT NULL,
++    calculation_json TEXT NOT NULL CHECK(json_valid(calculation_json)),
++    CHECK((item_type IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'DEDUCTION')
++       OR (item_type NOT IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'EARNING')),
++    CHECK(item_type IN ('EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT') OR amount_krw >= 0),
++    CHECK(source_record_id IS NULL OR source_allowance_id IS NULL)
++) STRICT;
++CREATE INDEX ix_item_payroll ON payroll_items(payroll_id);
++
++CREATE TABLE audit_logs (
++    audit_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    admin_id TEXT REFERENCES admin_users(admin_id),
++    actor_type TEXT NOT NULL CHECK(actor_type IN ('ADMIN','SYSTEM')),
++    action TEXT NOT NULL,
++    target_table TEXT NOT NULL,
++    target_id TEXT NOT NULL,
++    before_json TEXT CHECK(before_json IS NULL OR json_valid(before_json)),
++    after_json TEXT CHECK(after_json IS NULL OR json_valid(after_json)),
++    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK((actor_type = 'ADMIN' AND admin_id IS NOT NULL) OR (actor_type = 'SYSTEM' AND admin_id IS NULL))
++) STRICT;
++CREATE INDEX ix_audit_target ON audit_logs(target_table, target_id, created_at);
++
++CREATE TABLE app_settings (
++    setting_key TEXT PRIMARY KEY,
++    value_json TEXT NOT NULL CHECK(json_valid(value_json)),
++    note TEXT,
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++-- Reserved for Project B. No automatic enqueue or network activity in local-only v1.
++CREATE TABLE sync_outbox (
++    outbox_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    entity_type TEXT NOT NULL,
++    entity_id TEXT NOT NULL,
++    entity_revision INTEGER NOT NULL CHECK(entity_revision >= 1),
++    operation TEXT NOT NULL CHECK(operation IN ('UPSERT','VOID')),
++    payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
++    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','SYNCED','FAILED','CONFLICT')),
++    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    next_attempt_at INTEGER,
++    synced_at INTEGER,
++    last_error TEXT,
++    UNIQUE(branch_id, entity_type, entity_id, entity_revision),
++    CHECK(status <> 'SYNCED' OR synced_at IS NOT NULL)
++) STRICT;
++CREATE INDEX ix_outbox_pending ON sync_outbox(status, next_attempt_at);
++
++-- Original event, review and audit records are append-only under normal SQL access.
++CREATE TRIGGER attendance_events_no_update BEFORE UPDATE ON attendance_events
++BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
++CREATE TRIGGER attendance_events_no_delete BEFORE DELETE ON attendance_events
++BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
++CREATE TRIGGER event_reviews_no_update BEFORE UPDATE ON attendance_event_reviews
++BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
++CREATE TRIGGER event_reviews_no_delete BEFORE DELETE ON attendance_event_reviews
++BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
++CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_logs
++BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
++CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_logs
++BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
++
++-- Keep payroll inputs and final snapshots. Corrections use a new payroll revision.
++CREATE TRIGGER payroll_final_no_update BEFORE UPDATE ON payroll WHEN OLD.status = 'FINAL'
++BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
++CREATE TRIGGER payroll_final_no_delete BEFORE DELETE ON payroll WHEN OLD.status = 'FINAL'
++BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
++CREATE TRIGGER payroll_draft_insert BEFORE INSERT ON payroll WHEN NEW.status <> 'DRAFT'
++BEGIN SELECT RAISE(ABORT,'create payroll as DRAFT first'); END;
++CREATE TRIGGER payroll_item_no_insert BEFORE INSERT ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = NEW.payroll_id AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_item_no_update BEFORE UPDATE ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id IN (OLD.payroll_id,NEW.payroll_id) AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_item_no_delete BEFORE DELETE ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = OLD.payroll_id AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_validate_final BEFORE UPDATE OF status ON payroll
++WHEN NEW.status = 'FINAL'
++BEGIN
++  SELECT CASE WHEN NEW.gross_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'EARNING'),0)
++       OR NEW.deduction_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'DEDUCTION'),0)
++    THEN RAISE(ABORT,'payroll totals do not match items') END;
++  SELECT CASE WHEN NEW.revision > 1 AND NOT EXISTS(
++    SELECT 1 FROM payroll p WHERE p.payroll_id = NEW.supersedes_payroll_id AND p.employee_id = NEW.employee_id
++      AND p.branch_id = NEW.branch_id AND p.period_start = NEW.period_start AND p.period_end = NEW.period_end
++      AND p.revision = NEW.revision-1 AND p.status = 'FINAL')
++    THEN RAISE(ABORT,'invalid prior final payroll revision') END;
++END;
++
++-- Stable identity and non-overlapping effective date intervals.
++CREATE TRIGGER cards_identity_no_update BEFORE UPDATE ON rfid_cards
++WHEN OLD.uid <> NEW.uid OR OLD.branch_id <> NEW.branch_id
++BEGIN SELECT RAISE(ABORT,'create a new physical card for a different UID'); END;
++CREATE TRIGGER assignment_identity_no_update BEFORE UPDATE ON card_assignments
++WHEN OLD.card_id <> NEW.card_id OR OLD.employee_id <> NEW.employee_id OR OLD.branch_id <> NEW.branch_id
++  OR OLD.assigned_at <> NEW.assigned_at OR OLD.returned_at IS NOT NULL
++BEGIN SELECT RAISE(ABORT,'card assignment history is immutable after return'); END;
++CREATE TRIGGER assignment_valid_insert BEFORE INSERT ON card_assignments
++BEGIN
++  SELECT CASE WHEN NEW.returned_at IS NULL AND NOT EXISTS(
++    SELECT 1 FROM rfid_cards c JOIN employees e ON e.branch_id=c.branch_id
++       WHERE c.card_id=NEW.card_id AND e.employee_id=NEW.employee_id
++       AND c.status='ENABLED' AND e.status='ACTIVE')
++    THEN RAISE(ABORT,'active employee and enabled card required') END;
++  SELECT CASE WHEN EXISTS(SELECT 1 FROM card_assignments a
++    WHERE (a.card_id=NEW.card_id OR a.employee_id=NEW.employee_id)
++      AND NEW.assigned_at < coalesce(a.returned_at,9223372036854775807)
++      AND a.assigned_at < coalesce(NEW.returned_at,9223372036854775807))
++    THEN RAISE(ABORT,'assignment periods overlap') END;
++END;
++CREATE TRIGGER cards_close_assignment_first BEFORE UPDATE OF status ON rfid_cards
++WHEN NEW.status IN ('LOST','RETIRED') AND EXISTS(SELECT 1 FROM card_assignments WHERE card_id=OLD.card_id AND returned_at IS NULL)
++BEGIN SELECT RAISE(ABORT,'return assignment before retiring or losing card'); END;
++CREATE TRIGGER employee_close_assignment_first BEFORE UPDATE OF status ON employees
++WHEN NEW.status='RESIGNED' AND EXISTS(SELECT 1 FROM card_assignments WHERE employee_id=OLD.employee_id AND returned_at IS NULL)
++BEGIN SELECT RAISE(ABORT,'return assignment before resignation'); END;
++
++CREATE TRIGGER employment_terms_overlap_insert BEFORE INSERT ON employment_terms
++WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id
++  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
++  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
++BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
++CREATE TRIGGER employment_terms_overlap_update BEFORE UPDATE ON employment_terms
++WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id AND t.term_id<>OLD.term_id
++  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
++  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
++BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
++CREATE TRIGGER minimum_wage_overlap_insert BEFORE INSERT ON minimum_wages
++WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
++BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
++CREATE TRIGGER minimum_wage_overlap_update BEFORE UPDATE ON minimum_wages
++WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE w.wage_rule_id<>OLD.wage_rule_id
++  AND NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
++BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
++
++-- Sessions may cross midnight, but cannot overlap for the same employee.
++CREATE TRIGGER attendance_no_overlap_insert BEFORE INSERT ON attendance_records
++WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
++  WHERE r.employee_id=NEW.employee_id AND r.status<>'VOID'
++  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
++  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
++BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
++CREATE TRIGGER attendance_no_overlap_update BEFORE UPDATE ON attendance_records
++WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
++  WHERE r.employee_id=NEW.employee_id AND r.record_id<>OLD.record_id AND r.status<>'VOID'
++  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
++  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
++BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
++CREATE TRIGGER attendance_no_delete BEFORE DELETE ON attendance_records
++BEGIN SELECT RAISE(ABORT,'void attendance rather than deleting'); END;
++CREATE TRIGGER attendance_identity_guard BEFORE UPDATE ON attendance_records
++WHEN OLD.employee_id<>NEW.employee_id OR OLD.branch_id<>NEW.branch_id
++BEGIN SELECT RAISE(ABORT,'void incorrect employee record and create replacement'); END;
++CREATE TRIGGER attendance_confirmed_edit_guard BEFORE UPDATE ON attendance_records
++WHEN OLD.confirmed_at IS NOT NULL AND (
++  NEW.work_date<>OLD.work_date OR NEW.check_in_at<>OLD.check_in_at OR NEW.check_out_at IS NOT OLD.check_out_at
++  OR NEW.check_in_event_id IS NOT OLD.check_in_event_id OR NEW.check_out_event_id IS NOT OLD.check_out_event_id
++  OR NEW.status<>OLD.status)
++BEGIN SELECT RAISE(ABORT,'unconfirm before changing confirmed attendance'); END;
++
++-- Breaks must fit within their closed session and cannot overlap when timed.
++CREATE TRIGGER break_validate_insert BEFORE INSERT ON break_records
++BEGIN
++  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
++    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
++    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
++    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id),0)<=r.check_out_at-r.check_in_at)
++    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
++  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
++    WHERE b.record_id=NEW.record_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
++    THEN RAISE(ABORT,'timed breaks overlap') END;
++END;
++CREATE TRIGGER break_validate_update BEFORE UPDATE ON break_records
++BEGIN
++  SELECT CASE WHEN OLD.record_id<>NEW.record_id THEN RAISE(ABORT,'break record cannot change session') END;
++  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
++    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
++    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
++    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id AND break_id<>OLD.break_id),0)<=r.check_out_at-r.check_in_at)
++    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
++  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
++    WHERE b.record_id=NEW.record_id AND b.break_id<>OLD.break_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
++    THEN RAISE(ABORT,'timed breaks overlap') END;
++END;
++CREATE TRIGGER break_validate_delete BEFORE DELETE ON break_records
++WHEN EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=OLD.record_id AND r.confirmed_at IS NOT NULL)
++BEGIN SELECT RAISE(ABORT,'unconfirm before changing breaks'); END;
++CREATE TRIGGER attendance_break_bounds_update BEFORE UPDATE OF check_in_at,check_out_at ON attendance_records
++WHEN EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id)
++BEGIN
++  SELECT CASE WHEN NEW.check_out_at IS NULL
++     OR NEW.check_out_at-NEW.check_in_at < (SELECT sum(duration_seconds) FROM break_records WHERE record_id=OLD.record_id)
++     OR EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id AND b.start_at IS NOT NULL
++          AND (b.start_at<NEW.check_in_at OR b.end_at>NEW.check_out_at))
++  THEN RAISE(ABORT,'existing breaks no longer fit revised session') END;
++END;
++
++CREATE TRIGGER attendance_event_link_insert BEFORE INSERT ON attendance_records
++BEGIN
++  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
++    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
++  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
++    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
++END;
++CREATE TRIGGER payroll_item_source_insert BEFORE INSERT ON payroll_items
++BEGIN
++  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
++    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
++  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
++    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
++END;
++
++CREATE TRIGGER attendance_event_link_update BEFORE UPDATE ON attendance_records
++BEGIN
++  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
++    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
++  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
++    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
++END;
++CREATE TRIGGER payroll_item_source_update BEFORE UPDATE ON payroll_items
++BEGIN
++  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
++    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
++  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
++    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
++END;
++
++-- Net time is derived; no duplicate stored duration that could become stale.
++CREATE VIEW v_attendance_summary AS
++SELECT r.record_id, r.branch_id, r.employee_id, e.employee_code, e.name AS employee_name,
++ r.work_date, r.check_in_at, r.check_out_at, r.status, r.confirmed_at,
++ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at END AS gross_seconds,
++ coalesce(b.break_seconds,0) AS break_seconds,
++ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at-coalesce(b.break_seconds,0) END AS worked_seconds,
++ coalesce(b.untimed_breaks,0) AS untimed_breaks,
++ r.revision
++FROM attendance_records r JOIN employees e ON e.employee_id=r.employee_id
++LEFT JOIN (SELECT record_id, sum(duration_seconds) AS break_seconds,
++ sum(CASE WHEN start_at IS NULL THEN 1 ELSE 0 END) AS untimed_breaks FROM break_records GROUP BY record_id) b
++ ON b.record_id=r.record_id;
++
++CREATE VIEW v_card_registry AS
++SELECT c.card_id,c.branch_id,c.uid,c.card_number,c.status AS card_status,
++ a.assignment_id,e.employee_id,e.name,e.phone,e.status AS employee_status,
++ CASE WHEN c.status<>'ENABLED' THEN c.status
++      WHEN a.assignment_id IS NULL THEN 'AVAILABLE'
++      WHEN e.status<>'ACTIVE' THEN 'EMPLOYEE_INACTIVE'
++      ELSE 'ASSIGNED' END AS display_status
++FROM rfid_cards c LEFT JOIN card_assignments a ON a.card_id=c.card_id AND a.returned_at IS NULL
++LEFT JOIN employees e ON e.employee_id=a.employee_id;
++
++CREATE VIEW v_latest_final_payroll AS
++SELECT p.* FROM payroll p WHERE p.status='FINAL'
++AND NOT EXISTS(SELECT 1 FROM payroll q WHERE q.employee_id=p.employee_id
++ AND q.period_start=p.period_start AND q.period_end=p.period_end
++ AND q.status='FINAL' AND q.revision>p.revision);
++
++INSERT INTO minimum_wages(wage_rule_id,effective_from,effective_to,hourly_wage_krw,source_url) VALUES
++ ('b93cf0ef-7891-47ee-a301-2e115b754160','2026-01-01','2027-01-01',10320,'https://www.law.go.kr/flDownload.do?flSeq=155278071'),
++ ('b93cf0ef-7891-47ee-a301-2e115b754161','2027-01-01','2028-01-01',10700,'https://www.law.go.kr/LSW/flDownload.do?flSeq=167847381');
++
++INSERT INTO app_settings(setting_key,value_json,note) VALUES
++ ('duplicate_window_seconds','3','Per UID, initial default'),
++ ('review_session_max_seconds','57600','16-hour anomaly threshold, not a legal limit'),
++ ('backup_retention_days','30','Backup rotation only; not legal data retention'),
++ ('timezone','"Asia/Seoul"','Local display and work date'),
++ ('sync_enabled','false','Project B not connected');
++
++
++-- Administrator role extension (fresh EMPTY DB).
++ALTER TABLE admin_users ADD COLUMN role TEXT NOT NULL DEFAULT 'ADMIN' CHECK(role IN ('SUPER_ADMIN','ADMIN'));
++
++ALTER TABLE admin_users ADD COLUMN deleted_at INTEGER CHECK(deleted_at IS NULL OR deleted_at>=0);
++
++ALTER TABLE admin_users ADD COLUMN deleted_by TEXT REFERENCES admin_users(admin_id);
++
++CREATE UNIQUE INDEX ux_single_super_admin ON admin_users(role)
++       WHERE role='SUPER_ADMIN';
++
++CREATE TRIGGER tr_admin_role_insert BEFORE INSERT ON admin_users
++       BEGIN
++         SELECT CASE WHEN EXISTS(SELECT 1 FROM admin_users
++           WHERE admin_id=NEW.admin_id OR username=NEW.username COLLATE NOCASE)
++           THEN RAISE(ABORT,'Administrator identity is reserved') END;
++         SELECT CASE WHEN NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL
++           THEN RAISE(ABORT,'New administrator cannot be deleted') END;
++         SELECT CASE WHEN NEW.role='SUPER_ADMIN' AND (NEW.is_active<>1 OR
++           EXISTS(SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN'))
++           THEN RAISE(ABORT,'Single active super administrator required') END;
++         SELECT CASE WHEN NEW.role='ADMIN' AND NOT EXISTS(
++           SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN' AND is_active=1)
++           THEN RAISE(ABORT,'Register super administrator first') END;
++       END;
++
++CREATE TRIGGER tr_admin_role_update BEFORE UPDATE ON admin_users
++       BEGIN
++         SELECT CASE WHEN NEW.role<>OLD.role
++           THEN RAISE(ABORT,'Administrator role is immutable') END;
++         SELECT CASE WHEN NEW.admin_id<>OLD.admin_id
++           THEN RAISE(ABORT,'Administrator identity is immutable') END;
++         SELECT CASE WHEN OLD.role='SUPER_ADMIN' AND
++           (NEW.is_active<>1 OR NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL)
++           THEN RAISE(ABORT,'Super administrator is protected') END;
++         SELECT CASE WHEN OLD.deleted_at IS NOT NULL AND (
++           NEW.deleted_at IS NOT OLD.deleted_at OR NEW.deleted_by IS NOT OLD.deleted_by
++           OR NEW.is_active<>0 OR NEW.username IS NOT OLD.username
++           OR NEW.password_hash IS NOT OLD.password_hash OR NEW.display_name IS NOT OLD.display_name)
++           THEN RAISE(ABORT,'Deleted administrator is immutable') END;
++         SELECT CASE WHEN (NEW.deleted_at IS NULL)<>(NEW.deleted_by IS NULL)
++           OR (NEW.deleted_at IS NOT NULL AND (NEW.is_active<>0 OR NOT EXISTS(
++               SELECT 1 FROM admin_users WHERE admin_id=NEW.deleted_by
++                AND role='SUPER_ADMIN' AND is_active=1)))
++           THEN RAISE(ABORT,'Invalid administrator deletion state') END;
++       END;
++
++CREATE TRIGGER tr_admin_no_delete BEFORE DELETE ON admin_users
++       BEGIN
++         SELECT RAISE(ABORT,'Physical administrator deletion is prohibited');
++       END;
++
++-- Employee extension (fresh EMPTY DB).
++ALTER TABLE employees ADD COLUMN position TEXT
++       CHECK(position IS NULL OR (length(trim(position)) BETWEEN 1 AND 80));
++
++ALTER TABLE employees ADD COLUMN revision INTEGER NOT NULL DEFAULT 1
++       CHECK(revision >= 1);
++
++CREATE UNIQUE INDEX ux_employee_branch_code_nocase
++       ON employees(branch_id, employee_code COLLATE NOCASE);
++
++CREATE INDEX ix_employee_branch_status_name
++       ON employees(branch_id, status, name, employee_id);
++
++CREATE TRIGGER tr_employee_v3_validate_insert BEFORE INSERT ON employees
++        WHEN (
++    length(trim(NEW.employee_code)) NOT BETWEEN 1 AND 64
++    OR NEW.employee_code <> trim(NEW.employee_code)
++    OR length(trim(NEW.name)) NOT BETWEEN 1 AND 100
++    OR length(NEW.hired_on) <> 10 OR NEW.hired_on < '0001-01-01'
++    OR date(NEW.hired_on, '+0 days') IS NOT NEW.hired_on
++    OR (NEW.resigned_on IS NOT NULL AND (
++        length(NEW.resigned_on) <> 10 OR NEW.resigned_on < '0001-01-01'
++        OR date(NEW.resigned_on, '+0 days') IS NOT NEW.resigned_on
++        OR NEW.resigned_on < NEW.hired_on))
++) OR NEW.revision <> 1
++        OR EXISTS(SELECT 1 FROM employees WHERE employee_id=NEW.employee_id
++           OR (branch_id=NEW.branch_id AND employee_code=NEW.employee_code COLLATE NOCASE))
++        BEGIN SELECT RAISE(ABORT,'Invalid employee data'); END;
++
++CREATE TRIGGER tr_employee_v3_validate_update BEFORE UPDATE ON employees
++        WHEN (
++    length(trim(NEW.employee_code)) NOT BETWEEN 1 AND 64
++    OR NEW.employee_code <> trim(NEW.employee_code)
++    OR length(trim(NEW.name)) NOT BETWEEN 1 AND 100
++    OR length(NEW.hired_on) <> 10 OR NEW.hired_on < '0001-01-01'
++    OR date(NEW.hired_on, '+0 days') IS NOT NEW.hired_on
++    OR (NEW.resigned_on IS NOT NULL AND (
++        length(NEW.resigned_on) <> 10 OR NEW.resigned_on < '0001-01-01'
++        OR date(NEW.resigned_on, '+0 days') IS NOT NEW.resigned_on
++        OR NEW.resigned_on < NEW.hired_on))
++)
++        BEGIN SELECT RAISE(ABORT,'Invalid employee data'); END;
++
++CREATE TRIGGER tr_employee_v3_identity_revision BEFORE UPDATE ON employees
++       WHEN NEW.employee_id IS NOT OLD.employee_id OR NEW.branch_id IS NOT OLD.branch_id
++         OR NEW.created_at IS NOT OLD.created_at OR NEW.revision <> OLD.revision + 1
++       BEGIN SELECT RAISE(ABORT,'Employee identity is immutable; increment revision'); END;
++
++PRAGMA user_version = 3;
++COMMIT;
+--- a/app/database/schema_versions.py
++++ b/app/database/schema_versions.py
+@@ -1,7 +1,9 @@
+-"""Attendance schema compatibility and administrator security version."""
++"""Attendance schema compatibility and administrator security versions."""
+ LEGACY_SCHEMA_VERSION = 1
+-CURRENT_SCHEMA_VERSION = 2
+-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2})
++ADMIN_ROLE_SCHEMA_VERSION = 2
++CURRENT_SCHEMA_VERSION = 3
++SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3})
++ROLE_SCHEMA_VERSIONS = frozenset({2, 3})
+ ADMIN_ROLE_COLUMNS = frozenset({"role", "deleted_at", "deleted_by"})
+ ROLE_OBJECTS = frozenset({
+     ("index", "ux_single_super_admin"),
+@@ -9,18 +11,37 @@
+     ("trigger", "tr_admin_role_update"),
+     ("trigger", "tr_admin_no_delete"),
+ })
++EMPLOYEE_COLUMNS = frozenset({"position", "revision"})
++EMPLOYEE_OBJECTS = frozenset({
++    ("index", "ux_employee_branch_code_nocase"),
++    ("index", "ix_employee_branch_status_name"),
++    ("trigger", "tr_employee_v3_validate_insert"),
++    ("trigger", "tr_employee_v3_validate_update"),
++    ("trigger", "tr_employee_v3_identity_revision"),
++})
+ 
+ 
+ def schema_version(conn):
+     return conn.execute("PRAGMA user_version").fetchone()[0]
+ 
+ 
++def _complete(conn, table, columns, objects):
++    # table names are exclusively internal literals.
++    actual_columns = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
++    actual_objects = {tuple(r) for r in conn.execute("SELECT type,name FROM sqlite_schema")}
++    return columns <= actual_columns and objects <= actual_objects
++
++
+ def role_schema_complete(conn):
+-    columns = {r[1] for r in conn.execute("PRAGMA table_info(admin_users)")}
+-    objects = {tuple(r) for r in conn.execute("SELECT type,name FROM sqlite_schema")}
+-    return ADMIN_ROLE_COLUMNS <= columns and ROLE_OBJECTS <= objects
++    return _complete(conn, "admin_users", ADMIN_ROLE_COLUMNS, ROLE_OBJECTS)
++
++
++def employee_schema_complete(conn):
++    return _complete(conn, "employees", EMPLOYEE_COLUMNS, EMPLOYEE_OBJECTS)
+ 
+ 
+ def supports_attendance_schema(conn):
+     version = schema_version(conn)
+-    return version == 1 or (version == 2 and role_schema_complete(conn))
++    return (version == 1 or
++            (version in ROLE_SCHEMA_VERSIONS and role_schema_complete(conn)
++             and (version != 3 or employee_schema_complete(conn))))
+--- a/app/gui/system_status_view.py
++++ b/app/gui/system_status_view.py
+@@ -5,6 +5,7 @@
+ from app.infrastructure.system_clock import KST, local_datetime
+ from app.gui.styles import SUCCESS, DANGER, NOTE_INK
+ from app.services.system_status_service import SystemStatus, SCHEMA_VERSION
++from app.database.schema_versions import SUPPORTED_SCHEMA_VERSIONS
+ 
+ 
+ def clock_text(epoch):
+@@ -20,7 +21,7 @@
+ 
+ 
+ def schema_text(status):
+-    return "확인 불가" if status.schema_version is None else f"v{status.schema_version} (지원 v1/v{SCHEMA_VERSION})"
++    return "확인 불가" if status.schema_version is None else f"v{status.schema_version} (지원 " + "/".join(f"v{v}" for v in sorted(SUPPORTED_SCHEMA_VERSIONS)) + ")"
+ 
+ 
+ def backup_display(status):
+--- /dev/null
++++ b/app/models/employee.py
+@@ -0,0 +1,77 @@
++"""Employee records and validated service inputs, independent of Tkinter."""
++from dataclasses import dataclass
++
++EMPLOYEE_STATUSES = frozenset({"ACTIVE", "INACTIVE", "RESIGNED"})
++
++
++@dataclass(frozen=True)
++class EmployeeInput:
++    employee_code: str
++    name: str
++    hired_on: str                 # ISO YYYY-MM-DD
++    phone: str | None = None
++    position: str | None = None
++    status: str = "ACTIVE"
++    resigned_on: str | None = None
++
++
++@dataclass(frozen=True)
++class Employee:
++    employee_id: str
++    branch_id: str
++    branch_code: str
++    employee_code: str
++    name: str
++    phone: str | None
++    position: str | None
++    hired_on: str
++    resigned_on: str | None
++    status: str
++    created_at: int
++    updated_at: int
++    revision: int
++
++    def as_input(self):
++        return EmployeeInput(self.employee_code, self.name, self.hired_on,
++                             self.phone, self.position, self.status, self.resigned_on)
++
++
++@dataclass(frozen=True)
++class EmployeePage:
++    items: tuple[Employee, ...]
++    total: int
++    limit: int
++    offset: int
++
++
++class EmployeeError(Exception):
++    """Safe domain error; no submitted personal values or raw SQL errors."""
++
++
++class EmployeeValidationError(EmployeeError):
++    def __init__(self, field, message):
++        self.field = field
++        super().__init__(message)
++
++
++class DuplicateEmployeeCode(EmployeeError):
++    def __init__(self):
++        super().__init__("이미 등록된 직원 사번입니다.")
++
++
++class EmployeeNotFound(EmployeeError):
++    def __init__(self):
++        super().__init__("직원을 찾을 수 없습니다.")
++
++
++class EmployeeConflict(EmployeeError):
++    def __init__(self):
++        super().__init__("직원 정보가 변경되었습니다. 다시 조회한 후 수정하세요.")
++
++
++class EmployeeStateError(EmployeeError):
++    pass
++
++
++class EmployeeUnavailable(EmployeeError):
++    pass
+--- a/app/repositories/admin_repository.py
++++ b/app/repositories/admin_repository.py
+@@ -8,7 +8,7 @@
+ import sqlite3
+ 
+ from app.infrastructure.password_hasher import check_hash_format
+-from app.database.schema_versions import schema_version
++from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
+ from app.models.auth import (
+     ADMIN_USERNAME, MAX_FAILURES, AdminAccount, AdminAccountCredential,
+     AdminCredential, AuthThrottle, AuthUnavailable, DuplicateAdminUsername,
+@@ -59,7 +59,7 @@
+ 
+     @property
+     def role_schema(self):
+-        return schema_version(self.conn) == 2
++        return schema_version(self.conn) in ROLE_SCHEMA_VERSIONS
+ 
+     @property
+     def _columns(self):
+--- a/app/repositories/audit_repository.py
++++ b/app/repositories/audit_repository.py
+@@ -8,7 +8,7 @@
+ from uuid import uuid4
+ 
+ from app.models.audit import AuditActor, AuditLog
+-from app.database.schema_versions import schema_version
++from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
+ 
+ 
+ @dataclass(frozen=True)
+@@ -78,9 +78,11 @@
+         rule = TARGETS.get(table)
+         if rule is None:
+             raise ValueError("Unsupported audit target table")
+-        if table == "admin_users" and schema_version(self.conn) == 2:
++        if table == "admin_users" and schema_version(self.conn) in ROLE_SCHEMA_VERSIONS:
+             rule = spec("admin_id", "is_active role deleted_at deleted_by",
+                         "username display_name password_hash", scope="NULL")
++        if table == "employees" and schema_version(self.conn) == 3:
++            rule = spec("employee_id", "employee_code hired_on resigned_on status position", "name phone")
+         cols = rule.fields + rule.private
+         select = ", ".join("t." + field for field in cols)
+         # rule, table and field names are all from the static registry above.
+--- a/app/repositories/employee_repository.py
++++ b/app/repositories/employee_repository.py
+@@ -1,6 +1,7 @@
+ """직원 조회 Repository."""
+ 
+ import sqlite3
++import re
+ 
+ 
+ class EmployeeRepository:
+@@ -39,3 +40,88 @@
+             (branch_id, employee_code),
+         )
+         return cursor.fetchone()
++
++    # ---- STEP 19.2: v3 administrative persistence ----
++
++    _ADMIN_SELECT = """SELECT e.employee_id, e.branch_id, b.branch_code,
++        e.employee_code, e.name, e.phone, e.position, e.hired_on, e.resigned_on,
++        e.status, e.created_at, e.updated_at, e.revision
++        FROM employees e JOIN branches b ON b.branch_id=e.branch_id"""
++
++    @staticmethod
++    def _record(row):
++        from app.models.employee import Employee
++        return None if row is None else Employee(**dict(row))
++
++    def get(self, branch_id, employee_id):
++        return self._record(self.conn.execute(
++            self._ADMIN_SELECT + " WHERE e.branch_id=? AND e.employee_id=?",
++            (branch_id, employee_id)).fetchone())
++
++    def get_by_code(self, branch_id, code):
++        return self._record(self.conn.execute(
++            self._ADMIN_SELECT + " WHERE e.branch_id=? AND e.employee_code=? COLLATE NOCASE",
++            (branch_id, code)).fetchone())
++
++    def search(self, branch_id, *, keyword="", status=None, limit=100, offset=0):
++        from app.models.employee import EmployeePage
++        if (type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int
++                or not 0 <= offset <= 2**31-1):
++            raise ValueError("Invalid pagination")
++        # instr() performs literal matching rather than accepting LIKE wildcards.
++        phone_keyword = (re.sub(r"[ ()-]", "", keyword)
++                         if re.fullmatch(r"\+?[0-9 ()-]+", keyword) else keyword)
++        # Empty punctuation alone is not a phone search for every employee.
++        phone_keyword = phone_keyword or keyword
++        where = """ WHERE e.branch_id=? AND (? IS NULL OR e.status=?)
++            AND (instr(lower(e.name),lower(?))>0
++              OR instr(lower(e.employee_code),lower(?))>0
++              OR instr(replace(replace(replace(replace(coalesce(e.phone,''),' ',''),'-',''),'(',''),')',''),?)>0
++              OR instr(lower(coalesce(e.position,'')),lower(?))>0)"""
++        params = (branch_id, status, status, keyword, keyword, phone_keyword, keyword)
++        count = self.conn.execute("SELECT count(*) FROM employees e" + where, params).fetchone()[0]
++        rows = self.conn.execute(self._ADMIN_SELECT + where +
++            " ORDER BY e.employee_code COLLATE NOCASE,e.employee_id LIMIT ? OFFSET ?",
++            (*params, limit, offset))
++        return EmployeePage(tuple(self._record(row) for row in rows), count, limit, offset)
++
++    def _require_write(self):
++        if not self.conn.in_transaction or self.conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
++            raise RuntimeError("Employee writes require a caller-owned transaction with foreign keys")
++
++    def insert(self, branch_id, employee_id, data):
++        self._require_write()
++        self.conn.execute("""INSERT INTO employees(employee_id,branch_id,employee_code,
++            name,phone,position,hired_on,resigned_on,status)
++            VALUES (?,?,?,?,?,?,?,?,?)""",
++            (employee_id, branch_id, data.employee_code, data.name, data.phone,
++             data.position, data.hired_on, data.resigned_on, data.status))
++        return self.get(branch_id, employee_id)
++
++    def update(self, branch_id, employee_id, data, *, expected_revision):
++        self._require_write()
++        cursor = self.conn.execute("""UPDATE employees SET employee_code=?,name=?,
++            phone=?,position=?,hired_on=?,resigned_on=?,status=?,
++            updated_at=unixepoch(),revision=revision+1
++            WHERE branch_id=? AND employee_id=? AND revision=?""",
++            (data.employee_code, data.name, data.phone, data.position, data.hired_on,
++             data.resigned_on, data.status, branch_id, employee_id, expected_revision))
++        if cursor.rowcount != 1:
++            from app.models.employee import EmployeeConflict
++            raise EmployeeConflict()
++        return self.get(branch_id, employee_id)
++
++    def has_open_attendance(self, branch_id, employee_id):
++        return self.conn.execute("""SELECT 1 FROM attendance_records
++            WHERE branch_id=? AND employee_id=? AND check_out_at IS NULL AND status<>'VOID' LIMIT 1""",
++            (branch_id, employee_id)).fetchone() is not None
++
++    def has_active_assignment(self, branch_id, employee_id):
++        return self.conn.execute("""SELECT 1 FROM card_assignments
++            WHERE branch_id=? AND employee_id=? AND returned_at IS NULL LIMIT 1""",
++            (branch_id, employee_id)).fetchone() is not None
++
++    def attendance_date_range(self, branch_id, employee_id):
++        return tuple(self.conn.execute("""SELECT min(work_date),max(work_date)
++            FROM attendance_records WHERE branch_id=? AND employee_id=?""",
++            (branch_id, employee_id)).fetchone())
+--- a/app/services/admin_audit_query.py
++++ b/app/services/admin_audit_query.py
+@@ -11,7 +11,7 @@
+ from uuid import UUID
+ 
+ from app.database.connection import get_connection
+-from app.database.schema_versions import schema_version
++from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
+ from app.infrastructure.system_clock import KST, local_datetime, today_kst
+ from app.models.audit import AuditActor
+ from app.models.auth import AdminPermissionDenied, SessionRequired, SUPER_ADMIN
+@@ -241,7 +241,7 @@
+             with closing(get_connection(self._access.auth.db_path, read_only=True)) as conn:
+                 conn.execute("BEGIN")
+                 try:
+-                    if schema_version(conn) != 2:
++                    if schema_version(conn) not in ROLE_SCHEMA_VERSIONS:
+                         raise RuntimeError("v2 required")
+                     audit = AuditService(conn, session.branch_id, AuditActor.admin(session.admin_id))
+                     logs = audit.list_logs(**filters)
+--- a/app/services/admin_session_access.py
++++ b/app/services/admin_session_access.py
+@@ -18,6 +18,10 @@
+ 
+     def require_session(self):
+         return self.auth.require_session(expected_session=self.session)
++
++    def authorized_connection(self, *, write=False):
++        """Internal Service transaction bound to this specific login and DB."""
++        return self.auth.authorized_connection(expected_session=self.session, write=write)
+ 
+     def require_manager(self):
+         return self.auth.require_manager(expected_session=self.session)
+--- a/app/services/auth_audit.py
++++ b/app/services/auth_audit.py
+@@ -8,7 +8,7 @@
+ import logging
+ 
+ from app.database.connection import get_connection
+-from app.database.schema_versions import schema_version
++from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
+ from app.models.audit import AuditActor
+ from app.repositories.audit_repository import AuditRepository
+ 
+@@ -72,8 +72,8 @@
+             # may still perform its existing Windows connection retry.
+             conn.execute("PRAGMA busy_timeout = 1000")
+             conn.execute("BEGIN IMMEDIATE")
+-            if schema_version(conn) != 2:
+-                raise RuntimeError("Authentication audit requires schema v2")
++            if schema_version(conn) not in ROLE_SCHEMA_VERSIONS:
++                raise RuntimeError("Authentication audit requires role schema")
+             repo = AuditRepository(conn)
+             # Only an explicit/manual or normal close of an active account
+             # is attributed to ADMIN. Forced termination is SYSTEM.
+--- a/app/services/auth_service.py
++++ b/app/services/auth_service.py
+@@ -11,7 +11,7 @@
+ from uuid import uuid4
+ 
+ from app.database.connection import get_connection
+-from app.database.schema_versions import schema_version, role_schema_complete, SUPPORTED_SCHEMA_VERSIONS
++from app.database.schema_versions import schema_version, supports_attendance_schema, ROLE_SCHEMA_VERSIONS
+ from app.infrastructure.password_hasher import (hash_password, verify_password,
+                                                  validate_new_password, check_hash_format,
+                                                  PREFIX, SALT_BYTES, DIGEST_BYTES)
+@@ -88,14 +88,12 @@
+                 if write:
+                     conn.execute("BEGIN IMMEDIATE")
+                 version = schema_version(conn)
+-                if version not in SUPPORTED_SCHEMA_VERSIONS:
++                if not supports_attendance_schema(conn):
+                     raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
+-                if self._require_roles and version != 2:
++                if self._require_roles and version not in ROLE_SCHEMA_VERSIONS:
+                     raise AuthUnavailable("관리자 권한 DB 마이그레이션(v2)이 필요합니다.")
+-                if version == 2 and not role_schema_complete(conn):
+-                    raise AuthUnavailable("관리자 권한 DB 스키마가 불완전합니다.")
+                 try:
+-                    if version == 2:
++                    if version in ROLE_SCHEMA_VERSIONS:
+                         counts = conn.execute("""SELECT count(*),
+                             coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0)
+                             FROM admin_users""").fetchone()
+@@ -621,6 +619,31 @@
+             self.logout(expected_session=session, reason="AUTH_ERROR")
+             raise AuthUnavailable("관리자 세션을 확인할 수 없습니다. 다시 로그인하세요.") from None
+ 
++    @contextmanager
++    def authorized_connection(self, *, expected_session, write=False):
++        """Trusted domain Services only: validate a bound login on the SAME connection.
++
++        For writes the active account, branch and idle deadline are checked
++        inside BEGIN IMMEDIATE before and after business/audit mutations.
++        No second writer is opened for session-end auditing.
++        For reads use a consistent snapshot and revalidate after closing it.
++        """
++        session = self._local_session(expected_session)
++        try:
++            with self._connection(write=write) as repo:
++                if not write:
++                    repo.conn.execute("BEGIN")
++                self._assert_current(repo, expected_session=session)
++                yield repo.conn, session
++                self._assert_current(repo, expected_session=session)
++                if not write:
++                    repo.conn.rollback()
++            if not write:
++                self.require_session(expected_session=session)
++        except AuthError:
++            self.logout(expected_session=session, reason="AUTH_ERROR")
++            raise
++
+     def change_password(self, current, new, confirmation=_MISSING, *, expected_session=None):
+         """Change only the current admin's credential, with atomic audit.
+ 
+--- /dev/null
++++ b/app/services/employee_policy.py
+@@ -0,0 +1,79 @@
++"""Pure validation for new or edited employee information."""
++from datetime import date
++import re
++import unicodedata
++
++from app.models.employee import EMPLOYEE_STATUSES, EmployeeInput, EmployeeValidationError
++
++
++def text(value, field, max_length, *, optional=False):
++    if value is None and optional:
++        return None
++    if not isinstance(value, str) or any(unicodedata.category(ch).startswith("C") for ch in value):
++        raise EmployeeValidationError(field, "올바른 텍스트를 입력하세요.")
++    value = value.strip()
++    if not value and optional:
++        return None
++    if not 1 <= len(value) <= max_length:
++        raise EmployeeValidationError(field, f"1~{max_length}자로 입력하세요.")
++    return value
++
++
++def iso_date(value, field, *, optional=False):
++    value = text(value, field, 10, optional=optional)
++    if value is None:
++        return None
++    try:
++        parsed = date.fromisoformat(value)
++        if parsed.isoformat() != value:
++            raise ValueError
++    except ValueError:
++        raise EmployeeValidationError(field, "날짜는 YYYY-MM-DD 형식의 실제 날짜를 입력하세요.") from None
++    return value
++
++
++def normalize_phone(value):
++    value = text(value, "phone", 40, optional=True)
++    if value is None:
++        return None
++    # Store a canonical searchable text representation; never cast to int.
++    # Accept domestic and international numbers with spaces/hyphens/parentheses.
++    unwrapped = re.sub(r"\(([0-9]+)\)", r"\1", value)
++    if not re.fullmatch(r"\+?[0-9]+(?:[ -][0-9]+)*", unwrapped):
++        raise EmployeeValidationError("phone", "전화번호는 숫자와 전화번호 구분 기호를 사용하세요.")
++    digits = "".join(c for c in value if c in "0123456789")
++    if not 7 <= len(digits) <= 15 or (value.startswith("+") and digits.startswith("0")):
++        raise EmployeeValidationError("phone", "전화번호는 7~15자리의 유효한 형식을 입력하세요.")
++    return ("+" if value.startswith("+") else "") + digits
++
++
++def normalize_employee(data):
++    if not isinstance(data, EmployeeInput):
++        raise EmployeeValidationError("employee", "직원 정보 입력값이 필요합니다.")
++    code = text(data.employee_code, "employee_code", 64)
++    name = text(data.name, "name", 100)
++    position = text(data.position, "position", 80, optional=True)
++    phone = normalize_phone(data.phone)
++    hired = iso_date(data.hired_on, "hired_on")
++    resigned = iso_date(data.resigned_on, "resigned_on", optional=True)
++    status = data.status
++    if not isinstance(status, str) or status not in EMPLOYEE_STATUSES:
++        raise EmployeeValidationError("status", "유효한 재직 상태를 선택하세요.")
++    if resigned is not None and resigned < hired:
++        raise EmployeeValidationError("resigned_on", "퇴직일은 입사일보다 이전일 수 없습니다.")
++    if status == "RESIGNED" and resigned is None:
++        raise EmployeeValidationError("resigned_on", "퇴직 상태에는 퇴직일이 필요합니다.")
++    # Retain the existing attendance policy: a planned resignation date may
++    # coexist with ACTIVE/INACTIVE; tags after that date are already denied.
++    return EmployeeInput(code, name, hired, phone, position, status, resigned)
++
++
++def validate_search(keyword, status, limit, offset):
++    keyword = text(keyword, "keyword", 100, optional=True) or ""
++    if status is not None and (not isinstance(status, str) or status not in EMPLOYEE_STATUSES):
++        raise EmployeeValidationError("status", "유효한 재직 상태를 선택하세요.")
++    if type(limit) is not int or not 1 <= limit <= 500:
++        raise EmployeeValidationError("limit", "조회 수는 1~500이어야 합니다.")
++    if type(offset) is not int or not 0 <= offset <= 2**31-1:
++        raise EmployeeValidationError("offset", "조회 시작 위치가 올바르지 않습니다.")
++    return keyword
+--- /dev/null
++++ b/app/services/employee_service.py
+@@ -0,0 +1,108 @@
++"""STEP 19.3: branch-scoped employee administration, independent of GUI."""
++from contextlib import contextmanager
++import sqlite3
++from uuid import uuid4
++
++from app.database.schema_versions import schema_version, employee_schema_complete
++from app.models.audit import AuditActor
++from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
++from app.models.employee import (
++    DuplicateEmployeeCode, EmployeeConflict, EmployeeNotFound,
++    EmployeeStateError, EmployeeUnavailable, EmployeeValidationError,
++)
++from app.repositories.employee_repository import EmployeeRepository
++from app.services.admin_session_access import AdminSessionAccess
++from app.services.audit_service import AuditService
++from app.services.employee_policy import normalize_employee, text, validate_search
++
++
++class EmployeeService:
++    """Only authenticated admins may access the branch bound to their session.
++
++    DB path/branch/admin ID are not user-supplied operation arguments. The
++    repository has legacy RFID reads, but administrative operations use v3.
++    """
++
++    def __init__(self, access: AdminSessionAccess):
++        if not isinstance(access, AdminSessionAccess):
++            raise SessionRequired("관리자 로그인이 필요합니다.")
++        self._access = access
++
++    @contextmanager
++    def _scope(self, *, write=False):
++        with self._access.authorized_connection(write=write) as (conn, session):
++            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) != 3 or not employee_schema_complete(conn):
++                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v3)이 필요합니다.")
++            try:
++                yield EmployeeRepository(conn), session
++            except sqlite3.Error:
++                # Constraint failures / storage failures do not leak SQL or PII.
++                raise EmployeeUnavailable("직원 DB 처리 실패. 데이터와 시스템 상태를 확인하세요.") from None
++
++    def get(self, employee_id):
++        with self._scope() as (repo, session):
++            employee = repo.get(session.branch_id, text(employee_id, "employee_id", 128))
++            if employee is None:
++                raise EmployeeNotFound()
++            return employee
++
++    def get_by_code(self, employee_code):
++        with self._scope() as (repo, session):
++            code = text(employee_code, "employee_code", 64)
++            employee = repo.get_by_code(session.branch_id, code)
++            if employee is None:
++                raise EmployeeNotFound()
++            return employee
++
++    def search(self, *, keyword="", status=None, limit=100, offset=0):
++        with self._scope() as (repo, session):
++            keyword = validate_search(keyword, status, limit, offset)
++            return repo.search(session.branch_id, keyword=keyword, status=status,
++                               limit=limit, offset=offset)
++
++    def register(self, data):
++        with self._scope(write=True) as (repo, session):
++            data = normalize_employee(data)
++            branch = session.branch_id
++            if repo.get_by_code(branch, data.employee_code) is not None:
++                raise DuplicateEmployeeCode()
++            employee_id = str(uuid4())
++            audit = AuditService(repo.conn, branch, AuditActor.admin(session.admin_id))
++            # Only safe fixed reasons. Name/phone values are private in snapshots;
++            # detailed reason input and viewer expansion belong to STEP 19.7.
++            with audit.track("employees", employee_id, "CREATE", "직원 신규 등록"):
++                result = repo.insert(branch, employee_id, data)
++            return result
++
++    def update(self, employee_id, data, *, expected_revision):
++        with self._scope(write=True) as (repo, session):
++            employee_id = text(employee_id, "employee_id", 128)
++            if type(expected_revision) is not int or expected_revision < 1:
++                raise EmployeeValidationError("revision", "직원 정보의 버전을 확인하세요.")
++            data = normalize_employee(data)
++            branch = session.branch_id
++            before = repo.get(branch, employee_id)
++            if before is None:
++                raise EmployeeNotFound()
++            if before.revision != expected_revision:
++                raise EmployeeConflict()
++            duplicate = repo.get_by_code(branch, data.employee_code)
++            if duplicate is not None and duplicate.employee_id != employee_id:
++                raise DuplicateEmployeeCode()
++            if before.as_input() == data:
++                return before
++            if ((data.status != "ACTIVE" and data.status != before.status)
++                    or data.hired_on != before.hired_on or data.resigned_on != before.resigned_on):
++                if repo.has_open_attendance(branch, employee_id):
++                    raise EmployeeStateError("미종료 근무 기록을 먼저 처리하세요.")
++            if data.status == "RESIGNED" and repo.has_active_assignment(branch, employee_id):
++                raise EmployeeStateError("퇴직 처리 전 RFID 카드 할당을 회수하세요.")
++            if data.hired_on != before.hired_on or data.resigned_on != before.resigned_on:
++                earliest, latest = repo.attendance_date_range(branch, employee_id)
++                if ((earliest is not None and data.hired_on > earliest) or
++                        (latest is not None and data.resigned_on is not None and data.resigned_on < latest)):
++                    raise EmployeeStateError("기존 출퇴근 기록을 제외하는 입사일·퇴직일로 변경할 수 없습니다.")
++            audit = AuditService(repo.conn, branch, AuditActor.admin(session.admin_id))
++            with audit.track("employees", employee_id, "UPDATE", "직원 기본 정보 수정"):
++                result = repo.update(branch, employee_id, data, expected_revision=expected_revision)
++            return result
+--- /dev/null
++++ b/scripts/migrate_employees.py
+@@ -0,0 +1,38 @@
++"""STEP 19.1: migrate an existing offline v2 SQLite database to v3."""
++import argparse
++import sqlite3
++import sys
++
++from app.database.admin_roles_migration import MigrationError
++from app.database.employee_migration import check_migration, migrate
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--db", required=True, help="Existing database file")
++    parser.add_argument("--backup", help="New, non-existing .db backup path")
++    mode = parser.add_mutually_exclusive_group(required=True)
++    mode.add_argument("--check", action="store_true", help="Read-only preflight")
++    mode.add_argument("--apply", action="store_true",
++                      help="Confirm CLI, employee GUI and admin GUI are stopped")
++    args = parser.parse_args(argv)
++    if args.check and args.backup:
++        parser.error("--backup is available only with --apply")
++    try:
++        if args.check:
++            version, count = check_migration(args.db)
++            print(f"MIGRATION_CHECK_OK schema={version} employees={count} (no migration)")
++        else:
++            result = migrate(args.db, backup=args.backup)
++            print(f"{'MIGRATION_OK' if result.migrated else 'ALREADY_MIGRATED'} schema=3 employees={result.employee_count}")
++            if result.backup:
++                print(f"PRE_MIGRATION_BACKUP={result.backup}")
++        return 0
++    except (MigrationError, sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
++        print("MIGRATION_ERROR: " + (str(exc) if isinstance(exc, MigrationError) else
++              "DB 상태·잠금·파일 권한을 확인하세요. 생성된 백업은 보존됩니다."), file=sys.stderr)
++        return 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+--- /dev/null
++++ b/tests/test_admin_employee_management.py
+@@ -0,0 +1,431 @@
++"""STEP 19.1-19.3: real v2 -> v3 migration, repository and authenticated service."""
++from concurrent.futures import ThreadPoolExecutor
++from contextlib import closing
++from dataclasses import replace
++from pathlib import Path
++import json
++import sqlite3
++import tempfile
++import unittest
++from unittest.mock import patch
++from uuid import UUID
++
++from app.database.admin_roles_migration import MigrationError
++from app.database.connection import get_connection
++from app.database.employee_migration import check_migration, migrate
++from app.database.schema_versions import supports_attendance_schema
++from app.infrastructure.system_clock import ClockMonitor
++from app.models.auth import ADMIN, SUPER_ADMIN, AuthUnavailable, SessionRequired
++from app.models.employee import (
++    DuplicateEmployeeCode, EmployeeConflict, EmployeeInput, EmployeeNotFound,
++    EmployeeStateError, EmployeeUnavailable, EmployeeValidationError,
++)
++from app.models.rfid_input import RFIDInput
++from app.repositories.employee_repository import EmployeeRepository
++from app.services.admin_audit_query import AdminAuditQueryService, AuditQuery
++from app.services.admin_session_access import AdminSessionAccess
++from app.services.attendance_service import AttendanceService
++from app.services.auth_service import AuthService
++from app.services.backup_service import create_snapshot, restore_snapshot, verify_snapshot
++from app.services.dashboard_service import DashboardService
++from app.services.employee_policy import normalize_employee
++from app.services.employee_service import EmployeeService
++from app.services.system_status_service import SystemStatusService
++from scripts.windows_autostart import instance_lock, AlreadyRunning, check_config
++from scripts.migrate_employees import main as migration_cli
++from test_admin_roles_v2 import create_db
++from test_admin_login import PASSWORD, NEW_PASSWORD
++
++DATA = EmployeeInput("E001", "Fixture 직원", "2026-01-01", "010-1234-0000", "직원")
++NOW = 1798500000
++
++
++class Fixture(unittest.TestCase):
++    VERSION = 2
++
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory(prefix="rfid-step19-")
++        self.addCleanup(temp.cleanup)
++        self.folder = Path(temp.name)
++        self.db = self.folder / "fixture.db"
++        create_db(self.db, self.VERSION)
++        self.elapsed = 100
++
++    def query(self, sql, args=(), *, db=None):
++        with closing(get_connection(db or self.db, read_only=True)) as conn:
++            return [tuple(r) for r in conn.execute(sql, args)]
++
++    def write(self, sql, args=()):
++        with closing(get_connection(self.db)) as conn:
++            conn.execute(sql, args)
++
++    def auth(self, branch="BR"):
++        return AuthService(self.db, branch, now=lambda: NOW,
++                           monotonic=lambda: self.elapsed, idle_timeout_seconds=10,
++                           require_role_schema=True)
++
++    def setup_admin(self):
++        auth = self.auth()
++        owner = auth.register_first_admin("owner", "Owner", PASSWORD, PASSWORD)
++        access = AdminSessionAccess(auth, auth.login("owner", PASSWORD))
++        return owner, access
++
++    def tag(self, at, mono, action):
++        with closing(get_connection(self.db)) as conn:
++            service = AttendanceService(conn, "b", "d",
++                                       clock_monitor=ClockMonitor(at, mono))
++            return service.process(RFIDInput("0001234567", "0001234567", at, mono, "HID"), action=action)
++
++    def assign(self, employee_id, admin_id):
++        self.write("""INSERT INTO rfid_cards(card_id,branch_id,uid,card_number,status)
++            VALUES('c','b','0001234567','001','ENABLED')""")
++        self.write("""INSERT INTO card_assignments(assignment_id,branch_id,card_id,employee_id,
++            assigned_at,assigned_by) VALUES('as','b','c',?,100,?)""", (employee_id, admin_id))
++
++    def integrity(self):
++        self.assertEqual(self.query("PRAGMA integrity_check"), [("ok",)])
++        self.assertEqual(self.query("PRAGMA foreign_key_check"), [])
++
++
++class MigrationTests(Fixture):
++    def test_backup_preserves_all_existing_rows_and_roles_rfid_history(self):
++        owner, access = self.setup_admin()
++        member = access.register_additional_admin("manager", "Manager", NEW_PASSWORD, NEW_PASSWORD)
++        access.delete_admin_account(member.admin_id)
++        self.write("""INSERT INTO employees(employee_id,branch_id,employee_code,name,phone,hired_on)
++            VALUES('legacy','b','A001','Legacy','010-0000-1111','2020-01-01')""")
++        self.assign("legacy", owner.admin_id)
++        self.assertEqual(self.tag(NOW,100,"CHECK_IN").outcome,"CHECK_IN")
++        self.assertEqual(self.tag(NOW+600,700,"CHECK_OUT").outcome,"CHECK_OUT")
++        access.auth.logout()
++        # Capture every original table (including secrets, only in test memory).
++        tables = [r[0] for r in self.query("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
++                  if not r[0].startswith("sqlite_")]
++        cols = {t: [r[1] for r in self.query(f"PRAGMA table_info({t})")] for t in tables}
++        before = {t: self.query(f"SELECT {','.join(cols[t])} FROM {t} ORDER BY rowid") for t in tables}
++        self.assertEqual(check_migration(self.db), (2, 1))
++        self.assertEqual(self.query("PRAGMA user_version"),[(2,)])
++        result = migrate(self.db)
++        self.assertTrue(result.migrated)
++        self.assertEqual(result.employee_count,1)
++        self.assertEqual(self.query("PRAGMA user_version",db=result.backup),[(2,)])
++        self.assertEqual(self.query("PRAGMA journal_mode",db=result.backup),[("delete",)])
++        self.assertEqual(self.query("PRAGMA user_version"),[(3,)])
++        for t in tables:
++            sql=f"SELECT {','.join(cols[t])} FROM {t} ORDER BY rowid"
++            self.assertEqual(self.query(sql),before[t],t)
++            self.assertEqual(self.query(sql,db=result.backup),before[t],t)
++        self.assertEqual(self.query("SELECT position,revision FROM employees"),[(None,1)])
++        self.assertFalse(migrate(self.db).migrated)
++        self.integrity()
++        auth=self.auth()
++        sup=AdminSessionAccess(auth,auth.login("owner",PASSWORD))
++        self.assertEqual(sup.session.role,SUPER_ADMIN)
++        self.assertEqual(EmployeeService(sup).get("legacy").phone,"010-0000-1111")
++        self.assertEqual([a.username for a in sup.list_admin_accounts()],["owner"])
++        self.assertTrue(AdminAuditQueryService(sup).load(AuditQuery()).rows)
++        self.assertEqual(DashboardService(self.db,sup).load().branch_code,"BR")
++        self.assertEqual(SystemStatusService(self.db,self.folder/"backups").load().schema_version,3)
++        self.assertEqual(check_config(self.db,"BR","DEV"),self.db)
++
++    def test_case_duplicate_preflight_refuses_without_touching_rows(self):
++        for ident,code in (("e1","Code"),("e2","CODE")):
++            self.write("""INSERT INTO employees(employee_id,branch_id,employee_code,name,hired_on)
++                VALUES(?,'b',?,'Fixture','2020-01-01')""",(ident,code))
++        before=self.query("SELECT * FROM employees ORDER BY employee_id")
++        for run in (check_migration,migrate):
++            with self.assertRaises(MigrationError):
++                run(self.db)
++        self.assertEqual(self.query("SELECT * FROM employees ORDER BY employee_id"),before)
++        self.assertEqual(self.query("PRAGMA user_version"),[(2,)])
++        self.assertFalse(list(self.folder.glob("*.pre_v3_*.db")))
++
++    def test_failed_ddl_rolls_back_and_keeps_backup(self):
++        backup=self.folder/"safe.db"
++        with patch("app.database.employee_migration.EMPLOYEE_GUARDS_SQL",("INVALID SQL",)):
++            with self.assertRaises(sqlite3.Error):
++                migrate(self.db,backup=backup)
++        self.assertEqual(self.query("PRAGMA user_version"),[(2,)])
++        self.assertNotIn("position",[r[1] for r in self.query("PRAGMA table_info(employees)")])
++        self.assertEqual(self.query("PRAGMA user_version",db=backup),[(2,)])
++        with self.assertRaises(MigrationError):
++            migrate(self.db,backup=backup)
++        self.integrity()
++
++    def test_v1_missing_and_locked_sources_rejected(self):
++        other=self.folder/"legacy.db"
++        create_db(other,1)
++        with self.assertRaises(MigrationError):
++            migrate(other)
++        self.assertEqual(self.query("PRAGMA user_version",db=other),[(1,)])
++        with self.assertRaises(MigrationError):
++            migrate(self.folder/"absent.db")
++        with instance_lock(self.db.with_name(self.db.name+".rfid-launcher.lock")):
++            with self.assertRaises(AlreadyRunning):
++                migrate(self.db)
++        self.assertEqual(self.query("PRAGMA user_version"),[(2,)])
++
++    def test_cli_check_apply_and_repeat(self):
++        self.assertEqual(migration_cli(["--db",str(self.db),"--check"]),0)
++        self.assertEqual(self.query("PRAGMA user_version"),[(2,)])
++        self.assertEqual(migration_cli(["--db",str(self.db),"--apply"]),0)
++        self.assertEqual(migration_cli(["--db",str(self.db),"--apply"]),0)
++        self.assertEqual(len(list(self.folder.glob("*.pre_v3_*.db"))),1)
++
++    def test_fresh_v3_schema_matches_migrated_and_backups(self):
++        old=create_snapshot(self.db,self.folder/"snapshots")
++        migrate(self.db)
++        fresh=self.folder/"fresh.db"
++        create_db(fresh,3)
++        self.assertEqual(self.query("PRAGMA table_info(employees)"),
++                         self.query("PRAGMA table_info(employees)",db=fresh))
++        self.assertEqual(self.query("SELECT type,name FROM sqlite_schema ORDER BY type,name"),
++                         self.query("SELECT type,name FROM sqlite_schema ORDER BY type,name",db=fresh))
++        new=create_snapshot(self.db,self.folder/"snapshots",min_age_seconds=3600)
++        self.assertTrue(new.created)
++        self.assertEqual(old.snapshot.schema_version,2)
++        self.assertEqual(verify_snapshot(new.snapshot.folder).schema_version,3)
++        restored=self.folder/"restored.db"
++        restore_snapshot(new.snapshot.folder,restored)
++        self.assertEqual(self.query("PRAGMA user_version",db=restored),[(3,)])
++        self.assertEqual(self.query("PRAGMA journal_mode",db=restored),[("wal",)])
++
++    def test_partial_v2_schema_stops_before_backup(self):
++        self.write("ALTER TABLE employees ADD COLUMN position TEXT")
++        with self.assertRaises(MigrationError):
++            check_migration(self.db)
++        with self.assertRaises(MigrationError):
++            migrate(self.db)
++        self.assertEqual(self.query("PRAGMA user_version"),[(2,)])
++        self.assertFalse(list(self.folder.glob("*.pre_v3_*.db")))
++
++    def test_partial_schema_rejected(self):
++        migrate(self.db)
++        self.write("DROP INDEX ux_employee_branch_code_nocase")
++        with closing(get_connection(self.db,read_only=True)) as conn:
++            self.assertFalse(supports_attendance_schema(conn))
++        with self.assertRaises(MigrationError):
++            check_migration(self.db)
++        with self.assertRaises(AuthUnavailable):
++            self.auth()
++
++
++class RepositoryTests(Fixture):
++    VERSION=3
++
++    def test_transaction_and_scoped_revision(self):
++        with closing(get_connection(self.db)) as conn:
++            repo=EmployeeRepository(conn)
++            with self.assertRaises(RuntimeError):
++                repo.insert("b","e",DATA)
++            conn.execute("BEGIN IMMEDIATE")
++            e=repo.insert("b","e",normalize_employee(DATA))
++            self.assertEqual(e.revision,1)
++            self.assertIsNone(repo.get("other","e"))
++            self.assertEqual(repo.get_by_code("b","e001"),e)
++            self.assertEqual(repo.get_employee("b","e")["name"],e.name)  # old RFID API
++            self.assertEqual(repo.search("b",keyword="직원").total,1)
++            updated=repo.update("b","e",replace(e.as_input(),position="Manager"),expected_revision=1)
++            self.assertEqual(updated.revision,2)
++            with self.assertRaises(EmployeeConflict):
++                repo.update("b","e",DATA,expected_revision=1)
++            conn.rollback()
++        self.assertEqual(self.query("SELECT count(*) FROM employees"),[(0,)])
++
++    def test_db_constraints_duplicate_date_immutable_identity(self):
++        self.write("INSERT INTO employees(employee_id,branch_id,employee_code,name,hired_on) VALUES('e','b','CODE','Fixture','2020-01-01')")
++        invalid=(
++            ("INSERT INTO employees(employee_id,branch_id,employee_code,name,hired_on) VALUES('e2','b','code','Other','2020-01-01')",()),
++            ("INSERT OR REPLACE INTO employees(employee_id,branch_id,employee_code,name,hired_on) VALUES('e','b','CODE','Other','2020-01-01')",()),
++            ("INSERT INTO employees(employee_id,branch_id,employee_code,name,hired_on) VALUES('e2','b','C2','Other','2026-02-30')",()),
++            ("UPDATE employees SET employee_id='new',revision=revision+1 WHERE employee_id='e'",()),
++            ("UPDATE employees SET name='Changed' WHERE employee_id='e'",()),
++            ("UPDATE employees SET hired_on='2026-13-01',revision=revision+1 WHERE employee_id='e'",()),
++            ("UPDATE employees SET status='RESIGNED',revision=revision+1 WHERE employee_id='e'",()),
++            ("UPDATE employees SET position=' ',revision=revision+1 WHERE employee_id='e'",()),
++        )
++        for sql,args in invalid:
++            with self.subTest(sql=sql),self.assertRaises(sqlite3.IntegrityError):
++                self.write(sql,args)
++        self.assertEqual(self.query("SELECT employee_id,revision FROM employees"),[("e",1)])
++        self.integrity()
++
++
++class ValidationTests(unittest.TestCase):
++    def test_validation_normalizes_text_phone_iso_dates(self):
++        result=normalize_employee(EmployeeInput(" 001 ", " 홍길동 ", "2024-02-29",
++                                                  " +82 (10) 1234-5678 ", " 팀장 "))
++        self.assertEqual((result.employee_code,result.name,result.phone,result.position),
++                         ("001","홍길동","+821012345678","팀장"))
++        self.assertIsNone(normalize_employee(replace(DATA,phone="",position="")).phone)
++        self.assertEqual(normalize_employee(replace(DATA,status="ACTIVE",resigned_on="2027-01-01")).resigned_on,"2027-01-01")
++
++    def test_invalid_fields(self):
++        for field,value in (
++            ("employee_code"," "),("employee_code","a"*65),("name","\x00"),("name"," "),
++            ("phone","abc"),("phone","123"),("phone","+"+"0"*10),("phone","010--1234-5678"),("phone","(010-1234-5678"),
++            ("position","a"*81),("hired_on","2026-2-01"),("hired_on","2026-02-29"),
++            ("hired_on","20260201"),("resigned_on","2025-01-01"),("status","UNKNOWN"),
++            ("status",[]),("status","RESIGNED"),
++        ):
++            with self.subTest(field=field,value=value),self.assertRaises(EmployeeValidationError):
++                normalize_employee(replace(DATA,**{field:value}))
++
++
++class ServiceTests(Fixture):
++    VERSION=3
++
++    def setUp(self):
++        super().setUp()
++        self.owner,self.access=self.setup_admin()
++        self.service=EmployeeService(self.access)
++
++    def employee_audits(self):
++        return self.query("SELECT action,admin_id,target_id,before_json,after_json FROM audit_logs WHERE target_table='employees' ORDER BY rowid")
++
++    def test_create_search_update_noop_audit_privacy(self):
++        e=self.service.register(DATA)
++        self.assertEqual(str(UUID(e.employee_id)),e.employee_id)
++        self.assertEqual(e.phone,"01012340000")
++        self.assertEqual(self.service.get_by_code("e001"),e)
++        self.assertEqual(self.service.search(keyword="fixture").items,(e,))
++        self.assertEqual(self.service.search(keyword="010-1234").items,(e,))
++        self.assertEqual(self.service.search(keyword="%").total,0)
++        self.assertEqual(self.service.search(keyword="' OR 1=1 --").total,0)
++        self.assertEqual(self.service.search(status="INACTIVE").total,0)
++        self.assertEqual(self.service.update(e.employee_id,e.as_input(),expected_revision=1),e)
++        changed=self.service.update(e.employee_id,replace(e.as_input(),name="Private Name",position="팀장"),expected_revision=1)
++        self.assertEqual(changed.revision,2)
++        self.assertEqual(changed.employee_id,e.employee_id)
++        self.assertEqual(changed.created_at,e.created_at)
++        rows=self.employee_audits()
++        self.assertEqual([r[:3] for r in rows],[("CREATE",self.owner.admin_id,e.employee_id),("UPDATE",self.owner.admin_id,e.employee_id)])
++        self.assertEqual(json.loads(rows[1][4])["_changed_fields"],["name","position"])
++        for private in (DATA.name,DATA.phone,e.phone,"Private Name"):
++            self.assertNotIn(private,repr(rows))
++        with self.assertRaises(EmployeeConflict):
++            self.service.update(e.employee_id,DATA,expected_revision=1)
++        self.integrity()
++
++    def test_case_duplicate_invalid_and_pagination(self):
++        e=self.service.register(DATA)
++        other=self.service.register(replace(DATA,employee_code="E002",status="INACTIVE"))
++        with self.assertRaises(DuplicateEmployeeCode):
++            self.service.register(replace(DATA,employee_code="e001"))
++        with self.assertRaises(DuplicateEmployeeCode):
++            self.service.update(other.employee_id,replace(other.as_input(),employee_code="e001"),expected_revision=1)
++        with self.assertRaises(EmployeeValidationError):
++            self.service.register(replace(DATA,phone="bad"))
++        page=self.service.search(limit=1,offset=1)
++        self.assertEqual((page.total,page.items),(2,(other,)))
++        self.assertEqual(self.service.search(status="ACTIVE").items,(e,))
++        for filters in ({"limit":True},{"limit":501},{"offset":-1},{"status":"bad"}):
++            with self.assertRaises(EmployeeValidationError):
++                self.service.search(**filters)
++        self.assertEqual(len(self.employee_audits()),2)
++
++    def test_general_admin_branch_scope_and_stale_session(self):
++        self.write("INSERT INTO branches(branch_id,branch_code,name) VALUES('other','OTHER','Other')")
++        self.access.register_additional_admin("manager","Manager",NEW_PASSWORD,NEW_PASSWORD)
++        auth=self.auth("OTHER")
++        ordinary=AdminSessionAccess(auth,auth.login("manager",NEW_PASSWORD))
++        self.assertEqual(ordinary.session.role,ADMIN)
++        service=EmployeeService(ordinary)
++        e=self.service.register(DATA)
++        other=service.register(DATA)  # same code, different branch
++        self.assertEqual(service.search().items,(other,))
++        self.assertEqual(self.service.search().items,(e,))
++        with self.assertRaises(EmployeeNotFound):
++            service.get(e.employee_id)
++        with self.assertRaises(EmployeeNotFound):
++            service.update(e.employee_id,DATA,expected_revision=1)
++        member=next(a for a in self.access.list_admin_accounts() if a.username=="manager")
++        self.access.set_admin_active(member.admin_id,is_active=False)
++        with self.assertRaises(SessionRequired):
++            service.search()
++        self.assertEqual(len(self.employee_audits()),2)
++
++    def test_no_session_expired_or_replaced_fail_closed(self):
++        with self.assertRaises(SessionRequired):
++            EmployeeService(None)
++        self.access.auth.logout()
++        with self.assertRaises(SessionRequired):
++            self.service.register(DATA)
++        new=AdminSessionAccess(self.access.auth,self.access.auth.login("owner",PASSWORD))
++        with self.assertRaises(SessionRequired):
++            self.service.search()
++        self.elapsed += 10
++        with self.assertRaises(SessionRequired):
++            EmployeeService(new).register(DATA)
++        self.assertEqual(self.employee_audits(),[])
++
++    def test_expiry_during_audit_rolls_back_employee_write(self):
++        from app.services.audit_service import AuditService
++        original=AuditService.track
++        from contextlib import contextmanager
++        @contextmanager
++        def advance(audit,*args,**kwargs):
++            with original(audit,*args,**kwargs):
++                yield
++            self.elapsed+=10
++        with patch.object(AuditService,"track",advance):
++            with self.assertRaises(SessionRequired):
++                self.service.register(DATA)
++        self.assertEqual(self.query("SELECT count(*) FROM employees"),[(0,)])
++        self.assertEqual(self.employee_audits(),[])
++
++    def test_audit_failure_rolls_back_employee_write(self):
++        self.write("""CREATE TRIGGER reject_employee_audit BEFORE INSERT ON audit_logs
++            WHEN NEW.target_table='employees' BEGIN SELECT RAISE(ABORT,'fixture'); END""")
++        with self.assertRaises(EmployeeUnavailable):
++            self.service.register(DATA)
++        self.assertEqual(self.query("SELECT count(*) FROM employees"),[(0,)])
++        self.assertEqual(self.employee_audits(),[])
++        self.write("DROP TRIGGER reject_employee_audit")
++        e=self.service.register(DATA)
++        self.assertEqual(e.revision,1)
++
++    def test_concurrent_same_code_single_success(self):
++        other_auth=self.auth()
++        other=EmployeeService(AdminSessionAccess(other_auth,other_auth.login("owner",PASSWORD)))
++        def register(service):
++            try:
++                return service.register(DATA).employee_id
++            except DuplicateEmployeeCode:
++                return "duplicate"
++        with ThreadPoolExecutor(max_workers=2) as pool:
++            results=list(pool.map(register,(self.service,other)))
++        self.assertEqual(results.count("duplicate"),1)
++        self.assertEqual(self.query("SELECT count(*) FROM employees"),[(1,)])
++        self.assertEqual(len(self.employee_audits()),1)
++
++    def test_rfid_open_record_and_resignation_guards(self):
++        e=self.service.register(DATA)
++        self.assign(e.employee_id,self.owner.admin_id)
++        self.assertEqual(self.tag(NOW,100,"CHECK_IN").outcome,"CHECK_IN")
++        with self.assertRaises(EmployeeStateError):
++            self.service.update(e.employee_id,replace(e.as_input(),status="INACTIVE"),expected_revision=1)
++        self.assertEqual(self.tag(NOW+600,700,"CHECK_OUT").outcome,"CHECK_OUT")
++        with self.assertRaises(EmployeeStateError):
++            self.service.update(e.employee_id,replace(e.as_input(),status="RESIGNED",resigned_on="2026-12-29"),expected_revision=1)
++        with self.assertRaises(EmployeeStateError):
++            self.service.update(e.employee_id,replace(e.as_input(),hired_on="2027-01-01"),expected_revision=1)
++        self.write("""UPDATE card_assignments SET returned_at=?,returned_by=?,return_reason='Test return'
++            WHERE assignment_id='as'""",(NOW+800,self.owner.admin_id))
++        updated=self.service.update(e.employee_id,replace(e.as_input(),status="RESIGNED",resigned_on="2026-12-29"),expected_revision=1)
++        self.assertEqual(updated.status,"RESIGNED")
++        self.assertEqual(self.query("SELECT employee_id,status FROM attendance_records"),[(e.employee_id,"COMPLETED")])
++        self.integrity()
++
++
++class LegacyServiceTests(Fixture):
++    def test_v2_admin_still_authenticates_but_employee_management_requires_migration(self):
++        _,access=self.setup_admin()
++        with self.assertRaises(EmployeeUnavailable):
++            EmployeeService(access).search()
++        self.assertEqual(access.require_session().role,SUPER_ADMIN)
++        self.assertEqual(self.query("PRAGMA user_version"),[(2,)])
++
++
++if __name__ == "__main__":
++    unittest.main()
+--- a/tests/test_admin_integration.py
++++ b/tests/test_admin_integration.py
+@@ -220,7 +220,7 @@
+             self.route(app,key)
+         system = app.pages["system"]
+         self.assertEqual(system.snapshot.last_backup_at,datetime.fromisoformat(snap.created_at))
+-        self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1/v2)")
++        self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1/v2/v3)")
+         self.assertIn("KST",system.values["backup_at"].cget("text"))
+         self.assertIs(self.route(app,"home"),home)
+         self.assertIs(self.route(app,"system"),system)

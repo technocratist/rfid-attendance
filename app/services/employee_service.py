@@ -1,0 +1,108 @@
+"""STEP 19.3: branch-scoped employee administration, independent of GUI."""
+from contextlib import contextmanager
+import sqlite3
+from uuid import uuid4
+
+from app.database.schema_versions import schema_version, employee_schema_complete
+from app.models.audit import AuditActor
+from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
+from app.models.employee import (
+    DuplicateEmployeeCode, EmployeeConflict, EmployeeNotFound,
+    EmployeeStateError, EmployeeUnavailable, EmployeeValidationError,
+)
+from app.repositories.employee_repository import EmployeeRepository
+from app.services.admin_session_access import AdminSessionAccess
+from app.services.audit_service import AuditService
+from app.services.employee_policy import normalize_employee, text, validate_search
+
+
+class EmployeeService:
+    """Only authenticated admins may access the branch bound to their session.
+
+    DB path/branch/admin ID are not user-supplied operation arguments. The
+    repository has legacy RFID reads, but administrative operations use v3.
+    """
+
+    def __init__(self, access: AdminSessionAccess):
+        if not isinstance(access, AdminSessionAccess):
+            raise SessionRequired("관리자 로그인이 필요합니다.")
+        self._access = access
+
+    @contextmanager
+    def _scope(self, *, write=False):
+        with self._access.authorized_connection(write=write) as (conn, session):
+            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) != 3 or not employee_schema_complete(conn):
+                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v3)이 필요합니다.")
+            try:
+                yield EmployeeRepository(conn), session
+            except sqlite3.Error:
+                # Constraint failures / storage failures do not leak SQL or PII.
+                raise EmployeeUnavailable("직원 DB 처리 실패. 데이터와 시스템 상태를 확인하세요.") from None
+
+    def get(self, employee_id):
+        with self._scope() as (repo, session):
+            employee = repo.get(session.branch_id, text(employee_id, "employee_id", 128))
+            if employee is None:
+                raise EmployeeNotFound()
+            return employee
+
+    def get_by_code(self, employee_code):
+        with self._scope() as (repo, session):
+            code = text(employee_code, "employee_code", 64)
+            employee = repo.get_by_code(session.branch_id, code)
+            if employee is None:
+                raise EmployeeNotFound()
+            return employee
+
+    def search(self, *, keyword="", status=None, limit=100, offset=0):
+        with self._scope() as (repo, session):
+            keyword = validate_search(keyword, status, limit, offset)
+            return repo.search(session.branch_id, keyword=keyword, status=status,
+                               limit=limit, offset=offset)
+
+    def register(self, data):
+        with self._scope(write=True) as (repo, session):
+            data = normalize_employee(data)
+            branch = session.branch_id
+            if repo.get_by_code(branch, data.employee_code) is not None:
+                raise DuplicateEmployeeCode()
+            employee_id = str(uuid4())
+            audit = AuditService(repo.conn, branch, AuditActor.admin(session.admin_id))
+            # Only safe fixed reasons. Name/phone values are private in snapshots;
+            # detailed reason input and viewer expansion belong to STEP 19.7.
+            with audit.track("employees", employee_id, "CREATE", "직원 신규 등록"):
+                result = repo.insert(branch, employee_id, data)
+            return result
+
+    def update(self, employee_id, data, *, expected_revision):
+        with self._scope(write=True) as (repo, session):
+            employee_id = text(employee_id, "employee_id", 128)
+            if type(expected_revision) is not int or expected_revision < 1:
+                raise EmployeeValidationError("revision", "직원 정보의 버전을 확인하세요.")
+            data = normalize_employee(data)
+            branch = session.branch_id
+            before = repo.get(branch, employee_id)
+            if before is None:
+                raise EmployeeNotFound()
+            if before.revision != expected_revision:
+                raise EmployeeConflict()
+            duplicate = repo.get_by_code(branch, data.employee_code)
+            if duplicate is not None and duplicate.employee_id != employee_id:
+                raise DuplicateEmployeeCode()
+            if before.as_input() == data:
+                return before
+            if ((data.status != "ACTIVE" and data.status != before.status)
+                    or data.hired_on != before.hired_on or data.resigned_on != before.resigned_on):
+                if repo.has_open_attendance(branch, employee_id):
+                    raise EmployeeStateError("미종료 근무 기록을 먼저 처리하세요.")
+            if data.status == "RESIGNED" and repo.has_active_assignment(branch, employee_id):
+                raise EmployeeStateError("퇴직 처리 전 RFID 카드 할당을 회수하세요.")
+            if data.hired_on != before.hired_on or data.resigned_on != before.resigned_on:
+                earliest, latest = repo.attendance_date_range(branch, employee_id)
+                if ((earliest is not None and data.hired_on > earliest) or
+                        (latest is not None and data.resigned_on is not None and data.resigned_on < latest)):
+                    raise EmployeeStateError("기존 출퇴근 기록을 제외하는 입사일·퇴직일로 변경할 수 없습니다.")
+            audit = AuditService(repo.conn, branch, AuditActor.admin(session.admin_id))
+            with audit.track("employees", employee_id, "UPDATE", "직원 기본 정보 수정"):
+                result = repo.update(branch, employee_id, data, expected_revision=expected_revision)
+            return result

@@ -8,7 +8,7 @@ from contextlib import closing
 import logging
 
 from app.database.connection import get_connection
-from app.database.schema_versions import schema_version
+from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 from app.models.audit import AuditActor
 from app.repositories.audit_repository import AuditRepository
 
@@ -72,8 +72,8 @@ def record_session_end(db_path, session, reason):
             # may still perform its existing Windows connection retry.
             conn.execute("PRAGMA busy_timeout = 1000")
             conn.execute("BEGIN IMMEDIATE")
-            if schema_version(conn) != 2:
-                raise RuntimeError("Authentication audit requires schema v2")
+            if schema_version(conn) not in ROLE_SCHEMA_VERSIONS:
+                raise RuntimeError("Authentication audit requires role schema")
             repo = AuditRepository(conn)
             # Only an explicit/manual or normal close of an active account
             # is attributed to ADMIN. Forced termination is SYSTEM.
