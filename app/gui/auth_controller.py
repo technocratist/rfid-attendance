@@ -46,10 +46,10 @@ class AuthController:
                 pass
             self._session_check_job = None
 
-    def _logout_bound(self, access, message=""):
+    def _logout_bound(self, access, message="", *, reason="AUTH_ERROR"):
         # A delayed callback from a previous login must not affect a new one.
         if self._session_access is access:
-            self.show_login(message)
+            self.show_login(message, reason=reason)
 
     def _schedule_session_check(self, access):
         if self._session_access is access and self.app is not None:
@@ -148,8 +148,10 @@ class AuthController:
         self.show_login("최초 관리자 계정 등록이 완료되었습니다. 등록한 아이디와 비밀번호로 로그인하세요.")
         return None
 
-    def show_login(self, message="", *, blocked=False):
-        self.auth.logout()
+    def show_login(self, message="", *, blocked=False, reason="MANUAL"):
+        self.auth.logout(reason=reason)
+        if self.auth.last_logout_audit_failed is True:
+            message = (message + "\n" if message else "") + "세션은 종료되었으나 감사 로그 저장에 실패했습니다. DB 상태를 확인하세요."
         self._destroy_views()
         self.root.title("RFID 출퇴근 관리 | 관리자 로그인")
         self.root.minsize(760, 500)
@@ -187,7 +189,9 @@ class AuthController:
             self._session_access = access
             self.app = AdminApplication(
                 self.root, authorize=access.require_session,
-                on_logout=lambda message="로그아웃되었습니다. 다시 로그인하세요.": self._logout_bound(access, message),
+                on_logout=lambda message=None: self._logout_bound(
+                    access, message or "로그아웃되었습니다. 다시 로그인하세요.",
+                    reason="MANUAL" if message is None else "AUTH_ERROR"),
                 on_change_password=lambda: self.open_change(expected_access=access),
                 on_manage_accounts=(lambda: self.open_accounts(expected_access=access))
                     if can_manage_accounts(session.role) else None,
@@ -198,7 +202,7 @@ class AuthController:
             self._schedule_session_check(access)
         except Exception as exc:
             self._clear_session_binding()
-            self.auth.logout()
+            self.auth.logout(reason="AUTH_ERROR")
             self.app = None
             try:
                 if before is None:
@@ -328,6 +332,6 @@ class AuthController:
         return None
 
     def close(self):
-        self.auth.logout()
+        self.auth.logout(reason="APP_CLOSED")
         self._destroy_views()
         self.root.destroy()

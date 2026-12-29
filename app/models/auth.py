@@ -1,5 +1,5 @@
 """Administrator account and authentication models."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 ADMIN_USERNAME = "admin"
 SUPER_ADMIN = "SUPER_ADMIN"
@@ -151,6 +151,8 @@ class AdminSession:
     username: str = ""
     authenticated_at: int | None = None
     role: str | None = None
+    # Audit correlation only, never a login credential or transferable token.
+    audit_session_id: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

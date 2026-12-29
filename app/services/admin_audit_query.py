@@ -1,0 +1,254 @@
+"""Authenticated read-only audit view; no raw JSON/credential leaves this service.
+
+The category registry is deliberately limited to STEP 18 authentication/accounts.
+Future business categories must explicitly define their safe display projections.
+"""
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+import json
+import sqlite3
+from uuid import UUID
+
+from app.database.connection import get_connection
+from app.database.schema_versions import schema_version
+from app.infrastructure.system_clock import KST, local_datetime
+from app.models.audit import AuditActor
+from app.models.auth import AdminPermissionDenied, SessionRequired, SUPER_ADMIN
+from app.services.admin_session_access import AdminSessionAccess
+from app.services.audit_service import AuditService
+
+CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관리자 계정"}
+EVENTS = {
+    "LOGIN_SUCCESS": ("로그인 성공", "success"),
+    "LOGIN_FAILED": ("로그인 실패", "failure"),
+    "LOGIN_LOCKED": ("로그인 잠금", "warning"),
+    "LOGIN_BLOCKED": ("잠금 중 접속 차단", "warning"),
+    "LOGOUT": ("로그아웃", "ended"),
+    "SESSION_EXPIRED": ("자동 로그아웃", "ended"),
+    "SESSION_REVOKED": ("세션 강제 종료", "warning"),
+    "PASSWORD_VERIFY_FAILED": ("비밀번호 검증 실패", "failure"),
+    "PASSWORD_VERIFY_BLOCKED": ("비밀번호 검증 차단", "warning"),
+    "CREATE": ("계정 등록", "success"),
+    "UPDATE": ("계정 변경", "warning"),
+}
+REASONS = {key: value[0] for key, value in EVENTS.items()} | {
+    "MANUAL": "수동 로그아웃", "APP_CLOSED": "프로그램 정상 종료",
+    "RELOGIN": "다른 로그인으로 교체", "PASSWORD_CHANGED": "비밀번호 변경 후 로그아웃",
+    "IDLE_TIMEOUT": "미사용 시간 초과", "ACCOUNT_CHANGED": "계정 정보 또는 권한 변경",
+    "AUTH_ERROR": "인증 상태 확인 실패",
+    **{s: s for s in (
+        "최초 관리자 계정 설정", "최초 관리자 회원가입", "추가 관리자 계정 등록",
+        "관리자 계정 활성화", "관리자 계정 비활성화", "관리자 계정 논리적 삭제",
+        "관리자 비밀번호 변경", "STEP 18.8.1 최고 관리자 지정 (스키마 마이그레이션)",
+    )},
+}
+FIELD_LABELS = {
+    "is_active": "활성 상태", "role": "권한", "deleted_at": "삭제 시각",
+    "deleted_by": "삭제 관리자 ID", "username": "아이디",
+    "display_name": "이름", "password_hash": "비밀번호 (값 비공개)",
+}
+PAGE_SIZE = 100
+
+
+class AuditQueryError(ValueError):
+    """Safe validation error."""
+
+
+class AuditQueryUnavailable(RuntimeError):
+    def __init__(self):
+        super().__init__("감사 로그 조회 실패 · DB 및 설정을 확인한 후 다시 조회하세요.")
+
+
+def _date(value):
+    if not isinstance(value, str):
+        raise AuditQueryError("날짜는 YYYY-MM-DD 형식으로 입력하세요.")
+    if not value.strip():
+        return None
+    try:
+        result = date.fromisoformat(value.strip())
+        if result.isoformat() != value.strip() or result.year < 1970 or result.year > 9998:
+            raise ValueError
+        return result
+    except ValueError:
+        raise AuditQueryError("날짜는 YYYY-MM-DD 형식(1970~9998년)으로 입력하세요.") from None
+
+
+@dataclass(frozen=True)
+class AuditQuery:
+    category: str = ""
+    action: str = ""
+    search: str = ""
+    start: str = ""
+    end: str = ""
+    page: int = 0
+
+    def filters(self):
+        if self.category not in CATEGORIES or (self.action and self.action not in EVENTS):
+            raise AuditQueryError("조회할 업무 유형 및 이벤트를 확인하세요.")
+        if not isinstance(self.search, str) or len(self.search.strip()) > 100:
+            raise AuditQueryError("관리자 검색어는 100자 이내로 입력하세요.")
+        if type(self.page) is not int or not 0 <= self.page <= 10_000_000:
+            raise AuditQueryError("잘못된 조회 페이지입니다.")
+        first, last = _date(self.start), _date(self.end)
+        if first and last and first > last:
+            raise AuditQueryError("시작일은 종료일보다 늦을 수 없습니다.")
+        def midnight(day):
+            return int(datetime.combine(day, datetime.min.time(), KST).timestamp())
+        return dict(target_tables=tuple(key for key in CATEGORIES if key),
+                    target_table=self.category or None, action=self.action or None,
+                    admin_search=self.search.strip() or None,
+                    start_at=midnight(first) if first else None,
+                    end_at=midnight(last + timedelta(days=1)) if last else None,
+                    limit=PAGE_SIZE + 1, offset=self.page * PAGE_SIZE)
+
+
+@dataclass(frozen=True)
+class AuditViewRow:
+    audit_id: str
+    timestamp: str
+    category: str
+    event: str
+    status: str
+    actor: str
+    target: str
+    reason: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class AuditViewPage:
+    rows: tuple[AuditViewRow, ...]
+    page: int
+    has_next: bool
+
+
+def _text(value, length=120):
+    return "".join(c if c.isprintable() else " " for c in str(value))[:length]
+
+
+def _time(value):
+    if type(value) is not int:
+        return "—"
+    try:
+        return local_datetime(value).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError, OSError):
+        return "시각 확인 필요"
+
+
+def _id(value):
+    # Only canonical UUIDs are displayed, not arbitrary strings from a log.
+    try:
+        return str(UUID(value)) if isinstance(value, str) else "—"
+    except (ValueError, TypeError, AttributeError):
+        return "—"
+
+
+def _identity(admin_id, accounts):
+    if admin_id is None or admin_id == "UNKNOWN_ACCOUNT":
+        return "알 수 없는 계정"
+    identity = accounts.get(admin_id)
+    if identity is None:
+        return "계정 정보 없음"
+    username, name, deleted_at = identity
+    return f"{_text(name)} ({_text(username)})" + (" [삭제됨]" if deleted_at is not None else "")
+
+
+def _object(raw):
+    if not isinstance(raw, str) or len(raw) > 100_000:
+        return {}
+    try:
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {}
+    except (ValueError, RecursionError):
+        return {}
+
+
+def _account_snapshot(raw):
+    obj = _object(raw)
+    fields = []
+    if type(obj.get("is_active")) is int and obj["is_active"] in (0, 1):
+        fields.append("활성 상태: " + ("활성" if obj["is_active"] else "비활성"))
+    if isinstance(obj.get("role"), str) and obj["role"] in ("ADMIN", SUPER_ADMIN):
+        fields.append("권한: " + ("최고 관리자" if obj["role"] == SUPER_ADMIN else "일반 관리자"))
+    if "deleted_at" in obj and (obj["deleted_at"] is None or type(obj["deleted_at"]) is int):
+        fields.append("삭제 시각: " + _time(obj["deleted_at"]))
+    if "deleted_by" in obj:
+        fields.append("삭제 관리자 ID: " + _id(obj["deleted_by"]))
+    changed = obj.get("_changed_fields")
+    if isinstance(changed, list):
+        labels = [FIELD_LABELS[k] for k in FIELD_LABELS if k in changed]
+        if labels:
+            fields.append("변경 항목: " + ", ".join(labels))
+    return " / ".join(fields) or "—"
+
+
+def _project(log, accounts):
+    actor = "SYSTEM (시스템)" if log.actor_type == "SYSTEM" else _identity(log.admin_id, accounts)
+    target = _identity(log.target_id, accounts)
+    event, status = EVENTS.get(log.action, ("기타 이벤트", "warning"))
+    # Reasons are fixed codes/phrases in STEP 18, never arbitrary raw text.
+    reason = REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
+    detail = [
+        f"발생 시각: {_time(log.created_at)} KST",
+        f"유형: {CATEGORIES[log.target_table]} / {event}",
+        f"수행자: {actor} | 대상: {target}",
+        f"처리 사유: {reason}",
+        f"감사 ID: {_id(log.audit_id)} | 대상 ID: {_id(log.target_id)}",
+    ]
+    if log.target_table == "admin_auth":
+        obj = _object(log.after_json)
+        if obj.get("source") == "LOGIN":
+            detail.append("시도 유형: 로그인")
+        elif obj.get("source") == "PASSWORD_CHANGE":
+            detail.append("시도 유형: 비밀번호 변경")
+        if type(obj.get("failures")) is int and 0 <= obj["failures"] <= 1000000:
+            detail.append(f"실패 횟수: {obj['failures']}")
+        if type(obj.get("locked_until")) is int and obj["locked_until"] > 0:
+            detail.append("잠금 해제 예정: " + _time(obj["locked_until"]) + " KST")
+        if _id(obj.get("session_id")) != "—":
+            detail.append("세션 추적 ID (인증 토큰 아님): " + _id(obj["session_id"]))
+    else:
+        detail.extend(("변경 전: " + _account_snapshot(log.before_json),
+                       "변경 후: " + _account_snapshot(log.after_json)))
+    return AuditViewRow(log.audit_id, _time(log.created_at), CATEGORIES[log.target_table],
+                        event, status, actor, target, reason, "\n".join(detail))
+
+
+class AdminAuditQueryService:
+    def __init__(self, access: AdminSessionAccess):
+        if not isinstance(access, AdminSessionAccess):
+            raise SessionRequired("관리자 로그인이 필요합니다.")
+        self._access = access
+
+    def require_access(self):
+        session = self._access.require_session()
+        if session.role != SUPER_ADMIN:
+            raise AdminPermissionDenied()
+        return session
+
+    def load(self, query: AuditQuery):
+        session = self.require_access()
+        if not isinstance(query, AuditQuery):
+            raise AuditQueryError("조회 조건을 확인하세요.")
+        filters = query.filters()
+        try:
+            # Use the same DB as the bound authentication service, not a
+            # request-supplied DB or branch. Short, consistent read snapshot.
+            with closing(get_connection(self._access.auth.db_path, read_only=True)) as conn:
+                conn.execute("BEGIN")
+                try:
+                    if schema_version(conn) != 2:
+                        raise RuntimeError("v2 required")
+                    audit = AuditService(conn, session.branch_id, AuditActor.admin(session.admin_id))
+                    logs = audit.list_logs(**filters)
+                    ids = [i for row in logs for i in (row.admin_id, row.target_id)]
+                    names = audit.repo.account_labels(ids)
+                    rows = tuple(_project(row, names) for row in logs[:PAGE_SIZE])
+                finally:
+                    conn.rollback()
+        except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, OverflowError):
+            raise AuditQueryUnavailable() from None
+        if self.require_access() is not session:
+            raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
+        return AuditViewPage(rows, query.page, len(logs) > PAGE_SIZE)

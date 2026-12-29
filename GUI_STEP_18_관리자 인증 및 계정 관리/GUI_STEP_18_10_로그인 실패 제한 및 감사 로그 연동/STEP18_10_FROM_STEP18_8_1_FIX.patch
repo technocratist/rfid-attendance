@@ -1,0 +1,874 @@
+--- a/app/models/auth.py
++++ b/app/models/auth.py
+@@ -1,5 +1,5 @@
+ """Administrator account and authentication models."""
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ 
+ ADMIN_USERNAME = "admin"
+ SUPER_ADMIN = "SUPER_ADMIN"
+@@ -151,6 +151,8 @@
+     username: str = ""
+     authenticated_at: int | None = None
+     role: str | None = None
++    # Audit correlation only, never a login credential or transferable token.
++    audit_session_id: str | None = field(default=None, compare=False, repr=False)
+ 
+ 
+ @dataclass(frozen=True)
+--- /dev/null
++++ b/app/services/auth_audit.py
+@@ -0,0 +1,91 @@
++"""STEP 18.10 authentication-event audit, separate from account mutations.
++
++Events use the existing append-only audit_logs table. Never persist supplied
++usernames, passwords, hashes, raw errors, or a reusable session credential.
++Only v2 authentication uses these events; the legacy v1 API is unchanged.
++"""
++from contextlib import closing
++import logging
++
++from app.database.connection import get_connection
++from app.database.schema_versions import schema_version
++from app.models.audit import AuditActor
++from app.repositories.audit_repository import AuditRepository
++
++logger = logging.getLogger(__name__)
++AUTH_TARGET = "admin_auth"
++UNKNOWN_TARGET = "UNKNOWN_ACCOUNT"
++ATTEMPT_ACTIONS = frozenset({"LOGIN_FAILED", "LOGIN_LOCKED", "LOGIN_BLOCKED",
++                             "PASSWORD_VERIFY_FAILED", "PASSWORD_VERIFY_BLOCKED"})
++END_REASONS = {
++    "MANUAL": "LOGOUT",
++    "APP_CLOSED": "LOGOUT",
++    "RELOGIN": "LOGOUT",
++    "PASSWORD_CHANGED": "LOGOUT",
++    "IDLE_TIMEOUT": "SESSION_EXPIRED",
++    "ACCOUNT_CHANGED": "SESSION_REVOKED",
++    "AUTH_ERROR": "SESSION_REVOKED",
++}
++
++
++def account_target(conn, username):
++    """Resolve only a persisted ID, including deleted accounts; never copy input."""
++    if username is None:
++        return None
++    row = conn.execute(
++        "SELECT admin_id FROM admin_users WHERE username=? COLLATE NOCASE",
++        (username,)).fetchone()
++    return None if row is None else row["admin_id"]
++
++
++def record_attempt(conn, branch_id, action, admin_id, state, *, source="LOGIN"):
++    if action not in ATTEMPT_ACTIONS or source not in ("LOGIN", "PASSWORD_CHANGE"):
++        raise ValueError("Invalid authentication audit event")
++    # The attempt was NOT authenticated. Even for a known target, the actor
++    # is SYSTEM rather than impersonating the administrator.
++    return AuditRepository(conn).append(
++        branch_id=branch_id, actor=AuditActor.system(), action=action,
++        table=AUTH_TARGET, target_id=admin_id or UNKNOWN_TARGET,
++        before=None, after={"source": source, "failures": state.failures,
++                           "locked_until": state.locked_until},
++        reason=action)
++
++
++def record_login(conn, session):
++    return AuditRepository(conn).append(
++        branch_id=session.branch_id, actor=AuditActor.admin(session.admin_id),
++        action="LOGIN_SUCCESS", table=AUTH_TARGET, target_id=session.admin_id,
++        before=None, after={"session_id": session.audit_session_id},
++        reason="LOGIN_SUCCESS")
++
++
++def record_session_end(db_path, session, reason):
++    """Best-effort terminal event AFTER clearing memory and closing outer DB work.
++
++    A log write failure must never revive a session, prevent logout, or mask
++    the original authorization error. No retry of uncertain commits.
++    """
++    action = END_REASONS[reason]
++    try:
++        with closing(get_connection(db_path, read_only=False)) as conn:
++            # Bound additional DB lock wait during logout. The shared opener
++            # may still perform its existing Windows connection retry.
++            conn.execute("PRAGMA busy_timeout = 1000")
++            conn.execute("BEGIN IMMEDIATE")
++            if schema_version(conn) != 2:
++                raise RuntimeError("Authentication audit requires schema v2")
++            repo = AuditRepository(conn)
++            # Only an explicit/manual or normal close of an active account
++            # is attributed to ADMIN. Forced termination is SYSTEM.
++            actor = AuditActor.system()
++            if reason in ("MANUAL", "APP_CLOSED", "RELOGIN") and repo.active_admin(session.admin_id):
++                actor = AuditActor.admin(session.admin_id)
++            repo.append(branch_id=session.branch_id, actor=actor,
++                        action=action, table=AUTH_TARGET, target_id=session.admin_id,
++                        before=None, after={"session_id": session.audit_session_id},
++                        reason=reason)
++            conn.commit()
++    except Exception:
++        logger.warning("AUTH_AUDIT_WRITE_FAILED action=%s", action)
++        return False
++    return True
+--- a/app/services/auth_service.py
++++ b/app/services/auth_service.py
+@@ -7,6 +7,7 @@
+ import math
+ import sqlite3
+ import time
++from threading import local
+ from uuid import uuid4
+ 
+ from app.database.connection import get_connection
+@@ -25,6 +26,7 @@
+                              SUPER_ADMIN, ADMIN, AdminPermissionDenied, SuperAdminProtected)
+ from app.repositories.admin_repository import AdminRepository
+ from app.services.audit_service import AuditService
++from app.services import auth_audit
+ from app.services.admin_registration_policy import (
+     normalize_username, normalize_display_name, validate_registration_password,
+ )
+@@ -50,11 +52,32 @@
+         self._session = None
+         self._session_hash = None
+         self._session_revision = None
++        self._audit_context = local()
++        self.last_logout_audit_failed = False
+         with self._connection() as repo:
+             self.branch_id = repo.branch_id(branch_code)
+ 
+     @contextmanager
+     def _connection(self, *, write=False):
++        # Session revocation can occur while a protected DB operation still
++        # holds BEGIN IMMEDIATE. Defer only its terminal audit until the
++        # outer connection has closed; never acquire a second write lock.
++        state = self._audit_context
++        depth = getattr(state, "depth", 0)
++        state.depth = depth + 1
++        try:
++            with self._db_connection(write=write) as repo:
++                yield repo
++        finally:
++            state.depth = depth
++            if depth == 0:
++                pending = getattr(state, "pending", ())
++                state.pending = []
++                for session, reason in pending:
++                    self._write_session_end(session, reason)
++
++    @contextmanager
++    def _db_connection(self, *, write=False):
+         try:
+             with closing(get_connection(self._db, read_only=not write)) as conn:
+                 if write:
+@@ -271,12 +294,12 @@
+             return account
+         except (SessionRequired, AuthUnavailable):
+             # A failed or uncertain DB/commit invalidates the in-memory session.
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise
+         except AuthError:
+             raise
+         except Exception:
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise AuthUnavailable("관리자 등록 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
+ 
+     def list_admin_accounts(self, *, expected_session=None) -> tuple[AdminAccount, ...]:
+@@ -289,10 +312,10 @@
+             self.require_session(expected_session=original_session)
+             return accounts
+         except (SessionRequired, AuthUnavailable):
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise
+         except Exception:
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise AuthUnavailable("관리자 목록을 조회할 수 없습니다. 다시 로그인하세요.") from None
+ 
+     def set_admin_active(self, target_admin_id: str, *, is_active: bool,
+@@ -333,15 +356,15 @@
+                     if not repo.set_account_active(target_admin_id, is_active=is_active):
+                         raise AdminAccountConflict()
+             if target_admin_id == original_session.admin_id:
+-                self.logout(expected_session=original_session)
++                self.logout(expected_session=original_session, reason="ACCOUNT_CHANGED")
+             return True
+         except (SessionRequired, AuthUnavailable):
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise
+         except AuthError:
+             raise
+         except Exception:
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise AuthUnavailable("관리자 상태 변경 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
+ 
+     def delete_admin_account(self, target_admin_id, *, expected_session=None):
+@@ -365,12 +388,12 @@
+                 with audit.track("admin_users", target_admin_id, "UPDATE", "관리자 계정 논리적 삭제"):
+                     return repo.soft_delete(target_admin_id, deleted_by=original_session.admin_id)
+         except (SessionRequired, AuthUnavailable):
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise
+         except AuthError:
+             raise
+         except Exception:
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise AuthUnavailable("관리자 삭제 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
+ 
+     def _attempt_state(self, repo):
+@@ -382,22 +405,32 @@
+             state = AuthThrottle()
+         return state
+ 
+-    def _record_failure(self, repo, state, *, message="비밀번호가 올바르지 않습니다."):
++    def _audit_attempt(self, repo, action, admin_id, state, *, source="LOGIN"):
++        if repo.role_schema:
++            auth_audit.record_attempt(repo.conn, self.branch_id, action, admin_id,
++                                      state, source=source)
++
++    def _record_failure(self, repo, state, *, message="비밀번호가 올바르지 않습니다.",
++                        admin_id=None, source="LOGIN"):
+         count = state.failures + 1
+-        if count >= MAX_FAILURES:
+-            until = int(self._now()) + LOCK_SECONDS
+-            repo.set_throttle(AuthThrottle(MAX_FAILURES, until))
++        locked = count >= MAX_FAILURES
++        new = (AuthThrottle(MAX_FAILURES, int(self._now()) + LOCK_SECONDS)
++               if locked else AuthThrottle(count, 0))
++        repo.set_throttle(new)
++        action = "LOGIN_FAILED" if source == "LOGIN" else "PASSWORD_VERIFY_FAILED"
++        self._audit_attempt(repo, action, admin_id, new, source=source)
++        if locked:
++            self._audit_attempt(repo, "LOGIN_LOCKED", admin_id, new, source=source)
+             return LoginLocked(LOCK_SECONDS)
+-        repo.set_throttle(AuthThrottle(count, 0))
+         return InvalidPassword(message)
+ 
+     def login(self, username=_MISSING, password=_MISSING):
+-        """Authenticate an explicit ID/password pair; retain old login(password).
+-
+-        Only the old fixed-admin compatibility call may omit the username.
+-        The GUI always supplies both arguments and cannot fall back to admin.
+-        """
+-        self.logout()
++        """Authenticate a named account; retain old v1 fixed-admin compatibility.
++
++        Limiter and auth audit commit together before any success or rejection
++        is returned. A failed audit transaction cannot issue a session.
++        """
++        self.logout(reason="RELOGIN")
+         legacy = username is _MISSING or password is _MISSING
+         if username is _MISSING and password is _MISSING:
+             raise TypeError("login requires credentials")
+@@ -408,56 +441,83 @@
+             try:
+                 username = normalize_username(username)
+             except RegistrationInputError:
+-                # Treat invalid syntax exactly like an unknown account; do not
+-                # give a different authentication result or bypass the limiter.
+                 username = None
+         error = None
+         credential = None
++        session = None
+         with self._connection(write=True) as repo:
+             self._require_branch(repo)
+-            if legacy:
++            v2 = repo.role_schema
++            if legacy and not v2:
+                 credential = self._legacy_login_credential(repo)
+             else:
+                 if repo.count_accounts() == 0:
+                     raise AuthSetupRequired("최초 관리자 계정 설정이 필요합니다.")
+                 if username is not None:
+                     credential = repo.get_credential_by_username(username)
+-            state = self._attempt_state(repo)
+-            if credential is None or not credential.account.is_active:
+-                # No real account is verified. Even if a dummy digest matched,
+-                # the result is discarded and the attempt must fail.
+-                verify_password(password, _DUMMY_HASH)
+-                error = self._record_failure(repo, state, message=_INVALID_LOGIN)
+-            elif verify_password(password, credential.password_hash):
+-                repo.set_throttle(AuthThrottle())
+-                revision = repo.account_revision(credential.account.admin_id)
++            # A deleted account is not a login credential, but its persisted
++            # ID can identify the *target* of a failed attempt for auditing.
++            target = (credential.account.admin_id if credential is not None else
++                      auth_audit.account_target(repo.conn, username) if v2 else None)
++            try:
++                state = self._attempt_state(repo)
++            except LoginLocked as exc:
++                self._audit_attempt(repo, "LOGIN_BLOCKED", target, repo.throttle())
++                error = exc
+             else:
+-                if legacy:
+-                    error = self._record_failure(repo, state)
++                if credential is None or not credential.account.is_active:
++                    verify_password(password, _DUMMY_HASH)
++                    error = self._record_failure(repo, state, message=_INVALID_LOGIN,
++                                                 admin_id=target)
++                elif verify_password(password, credential.password_hash):
++                    repo.set_throttle(AuthThrottle())
++                    revision = repo.account_revision(credential.account.admin_id)
++                    account = credential.account
++                    session = AdminSession(account.admin_id, account.display_name, self.branch_id,
++                                           account.username, int(self._now()), account.role,
++                                           str(uuid4()) if v2 else None)
++                    # Do not audit a successful login if its idle clock cannot
++                    # initialize. No session is published before commit.
++                    last_activity = self._monotonic_now()
++                    if v2:
++                        auth_audit.record_login(repo.conn, session)
+                 else:
+-                    error = self._record_failure(repo, state, message=_INVALID_LOGIN)
+-        # Failures are raised AFTER commit so the limiter cannot roll back.
++                    error = self._record_failure(
++                        repo, state, message="비밀번호가 올바르지 않습니다." if legacy and not v2
++                        else _INVALID_LOGIN, admin_id=target)
+         if error is not None:
+             raise error
+-        account = credential.account
+-        # Start the idle clock only after the successful login transaction.
+-        session = AdminSession(account.admin_id, account.display_name, self.branch_id,
+-                               account.username, int(self._now()), account.role)
+-        last_activity = self._monotonic_now()
++        # The baseline session is only granted after the successful transaction.
+         self._session = session
+         self._session_hash = credential.password_hash
+         self._session_revision = revision
+         self._last_activity = last_activity
+         return session
+ 
+-    def logout(self, *, expected_session=None):
+-        """Clear memory, but never let an old bound caller clear a later session."""
+-        if expected_session is not None and self._session is not expected_session:
++    def _write_session_end(self, session, reason):
++        if not auth_audit.record_session_end(self._db, session, reason):
++            self.last_logout_audit_failed = True
++
++    def logout(self, *, expected_session=None, reason="MANUAL"):
++        """Clear memory first, audit once, never let a stale caller revoke a new login."""
++        current = self._session
++        if expected_session is not None and current is not expected_session:
+             return False
++        if reason not in auth_audit.END_REASONS:
++            raise ValueError("Invalid session termination reason")
+         self._session = None
+         self._session_hash = None
+         self._session_revision = None
+         self._last_activity = None
++        if current is not None and current.audit_session_id is not None:
++            self.last_logout_audit_failed = False
++            if getattr(self._audit_context, "depth", 0):
++                pending = getattr(self._audit_context, "pending", None)
++                if pending is None:
++                    pending = self._audit_context.pending = []
++                pending.append((current, reason))
++            else:
++                self._write_session_end(current, reason)
+         return True
+ 
+     def _monotonic_now(self):
+@@ -481,8 +541,8 @@
+             if remaining <= 0:
+                 raise SessionExpired()
+             return current, now, remaining
+-        except AuthError:
+-            self.logout(expected_session=current)
++        except AuthError as exc:
++            self.logout(expected_session=current, reason="IDLE_TIMEOUT" if isinstance(exc, SessionExpired) else "AUTH_ERROR")
+             raise
+ 
+     def _local_identity(self, expected_session=None):
+@@ -532,7 +592,7 @@
+                 or admin.account.role != session.role
+                 or admin.password_hash != expected_hash
+                 or revision != expected_revision):
+-            self.logout(expected_session=session)
++            self.logout(expected_session=session, reason="ACCOUNT_CHANGED")
+             raise SessionRequired("계정 정보가 변경되었습니다. 다시 로그인하세요.")
+         # A DB operation may have waited for a lock until after the deadline.
+         self._local_session(session)
+@@ -550,10 +610,10 @@
+                 self._assert_current(repo, expected_session=session)
+             return self._local_session(session)
+         except AuthError:
+-            self.logout(expected_session=session)
++            self.logout(expected_session=session, reason="AUTH_ERROR")
+             raise
+         except Exception:
+-            self.logout(expected_session=session)
++            self.logout(expected_session=session, reason="AUTH_ERROR")
+             raise AuthUnavailable("관리자 세션을 확인할 수 없습니다. 다시 로그인하세요.") from None
+ 
+     def change_password(self, current, new, confirmation=_MISSING, *, expected_session=None):
+@@ -570,10 +630,17 @@
+             new, new if confirmation is _MISSING else confirmation)
+         error = None
+         try:
+-            with self._connection() as repo:
++            with self._connection(write=original_session.role is not None) as repo:
+                 admin = self._assert_current(repo, expected_session=original_session)
+-                self._attempt_state(repo)  # Already locked? Do not perform KDFs.
++                try:
++                    self._attempt_state(repo)  # Already locked? Do not perform KDFs.
++                except LoginLocked as exc:
++                    self._audit_attempt(repo, "PASSWORD_VERIFY_BLOCKED", original_session.admin_id,
++                                        repo.throttle(), source="PASSWORD_CHANGE")
++                    error = exc
+                 verified_hash = admin.password_hash
++            if error is not None:
++                raise error
+ 
+             # This may be expensive. No connection or DB write lock is held.
+             verified = verify_password(current, verified_hash)
+@@ -586,9 +653,17 @@
+                     raise SessionRequired("계정 정보가 변경되었습니다. 다시 로그인하세요.")
+                 # Concurrent login/password attempts may have locked the
+                 # shared limiter while the verification/derivation ran.
+-                state = self._attempt_state(repo)
+-                if not verified:
+-                    error = self._record_failure(repo, state, message="현재 비밀번호가 올바르지 않습니다.")
++                try:
++                    state = self._attempt_state(repo)
++                except LoginLocked as exc:
++                    self._audit_attempt(repo, "PASSWORD_VERIFY_BLOCKED", original_session.admin_id,
++                                        repo.throttle(), source="PASSWORD_CHANGE")
++                    error = exc
++                if error is not None:
++                    pass  # Commit the blocked-attempt audit before raising.
++                elif not verified:
++                    error = self._record_failure(repo, state, message="현재 비밀번호가 올바르지 않습니다.",
++                                                 admin_id=original_session.admin_id, source="PASSWORD_CHANGE")
+                 elif same_password:
+                     repo.set_throttle(AuthThrottle())
+                     error = PasswordPolicyError("현재 비밀번호와 다른 비밀번호를 사용하세요.")
+@@ -599,20 +674,20 @@
+                         repo.replace_password_hash(admin_id, verified_hash, encoded)
+                     repo.set_throttle(AuthThrottle())
+         except AdminAccountConflict:
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise AuthUnavailable("계정 상태가 변경되었습니다. 다시 로그인하세요.") from None
+         except (SessionRequired, AuthUnavailable):
+             # Credential/DB errors, including uncertain commit, invalidate
+             # only the affected login (never a subsequent login).
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise
+         except AuthError:
+             raise  # Expected policy/limiter rejection.
+         except Exception:
+-            self.logout(expected_session=original_session)
++            self.logout(expected_session=original_session, reason="AUTH_ERROR")
+             raise AuthUnavailable("비밀번호 변경 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
+         # Wrong-password attempts must commit the updated limiter, not roll it
+         # back when raising the user-facing validation error.
+         if error is not None:
+             raise error
+-        self.logout(expected_session=original_session)
++        self.logout(expected_session=original_session, reason="PASSWORD_CHANGED")
+--- a/app/gui/auth_controller.py
++++ b/app/gui/auth_controller.py
+@@ -46,10 +46,10 @@
+                 pass
+             self._session_check_job = None
+ 
+-    def _logout_bound(self, access, message=""):
++    def _logout_bound(self, access, message="", *, reason="AUTH_ERROR"):
+         # A delayed callback from a previous login must not affect a new one.
+         if self._session_access is access:
+-            self.show_login(message)
++            self.show_login(message, reason=reason)
+ 
+     def _schedule_session_check(self, access):
+         if self._session_access is access and self.app is not None:
+@@ -148,8 +148,10 @@
+         self.show_login("최초 관리자 계정 등록이 완료되었습니다. 등록한 아이디와 비밀번호로 로그인하세요.")
+         return None
+ 
+-    def show_login(self, message="", *, blocked=False):
+-        self.auth.logout()
++    def show_login(self, message="", *, blocked=False, reason="MANUAL"):
++        self.auth.logout(reason=reason)
++        if self.auth.last_logout_audit_failed is True:
++            message = (message + "\n" if message else "") + "세션은 종료되었으나 감사 로그 저장에 실패했습니다. DB 상태를 확인하세요."
+         self._destroy_views()
+         self.root.title("RFID 출퇴근 관리 | 관리자 로그인")
+         self.root.minsize(760, 500)
+@@ -187,7 +189,9 @@
+             self._session_access = access
+             self.app = AdminApplication(
+                 self.root, authorize=access.require_session,
+-                on_logout=lambda message="로그아웃되었습니다. 다시 로그인하세요.": self._logout_bound(access, message),
++                on_logout=lambda message=None: self._logout_bound(
++                    access, message or "로그아웃되었습니다. 다시 로그인하세요.",
++                    reason="MANUAL" if message is None else "AUTH_ERROR"),
+                 on_change_password=lambda: self.open_change(expected_access=access),
+                 on_manage_accounts=(lambda: self.open_accounts(expected_access=access))
+                     if can_manage_accounts(session.role) else None,
+@@ -198,7 +202,7 @@
+             self._schedule_session_check(access)
+         except Exception as exc:
+             self._clear_session_binding()
+-            self.auth.logout()
++            self.auth.logout(reason="AUTH_ERROR")
+             self.app = None
+             try:
+                 if before is None:
+@@ -328,6 +332,6 @@
+         return None
+ 
+     def close(self):
+-        self.auth.logout()
++        self.auth.logout(reason="APP_CLOSED")
+         self._destroy_views()
+         self.root.destroy()
+--- a/app/gui/bootstrap.py
++++ b/app/gui/bootstrap.py
+@@ -17,7 +17,7 @@
+ 
+ 
+ def build_parser():
+-    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 18.8.1 / 18.9")
++    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 18.10")
+     mode = parser.add_mutually_exclusive_group()
+     mode.add_argument("--preview", action="store_true",
+                       help="구조 확인용 독립 화면 (DB 및 로그인 사용 안 함)")
+@@ -115,7 +115,7 @@
+     finally:
+         try:
+             if context is not None:
+-                context.auth.logout()
++                context.auth.logout(reason="APP_CLOSED")
+         finally:
+             try:
+                 if root.winfo_exists():
+--- /dev/null
++++ b/tests/test_admin_auth_audit.py
+@@ -0,0 +1,319 @@
++"""STEP 18.10: v2 authentication audit, persistent lockout, and safe logout.
++
++Every test uses a temporary DB created from the existing schema_v2.sql.
++"""
++from concurrent.futures import ThreadPoolExecutor
++from contextlib import closing
++import json
++import sqlite3
++import unittest
++from unittest.mock import Mock, patch
++
++from app.database.connection import get_connection
++from app.models.auth import (AuthUnavailable, InvalidPassword, LoginLocked,
++                             SessionExpired, SessionRequired, ADMIN, SUPER_ADMIN)
++from app.repositories.admin_repository import THROTTLE_KEY
++from app.services.auth_audit import AUTH_TARGET, UNKNOWN_TARGET
++from app.services.auth_service import AuthService
++from test_admin_roles_v2 import Base
++from test_admin_login import PASSWORD, NEW_PASSWORD, WRONG, FrameStub, tk
++
++
++class AuthAuditFixture(Base):
++    def setUp(self):
++        self.now = 1800000000
++        super().setUp()
++        self.owner = self.first()
++
++    def service(self):
++        return AuthService(self.db, "BR", now=lambda: self.now,
++                           monotonic=lambda: self.elapsed, idle_timeout_seconds=10,
++                           require_role_schema=True)
++
++    def events(self):
++        rows = self.query(
++            "SELECT action,actor_type,admin_id,target_id,after_json,reason "
++            "FROM audit_logs WHERE target_table=? ORDER BY rowid", (AUTH_TARGET,))
++        return [(action, actor, admin_id, target, json.loads(detail), reason)
++                for action, actor, admin_id, target, detail, reason in rows]
++
++    def actions(self):
++        return [row[0] for row in self.events()]
++
++    def throttle(self):
++        rows = self.query("SELECT value_json FROM app_settings WHERE setting_key=?", (THROTTLE_KEY,))
++        return json.loads(rows[0][0]) if rows else {"failures": 0, "locked_until": 0}
++
++    def expect_no_session(self, service=None):
++        with self.assertRaises(SessionRequired):
++            (service or self.auth).require_session()
++
++class AuthAuditCase(AuthAuditFixture):
++    def test_success_resets_failure_and_manual_logout_correlates(self):
++        with self.assertRaises(InvalidPassword):
++            self.auth.login("OWNER", WRONG)
++        session = self.auth.login("owner", PASSWORD)
++        self.assertEqual(self.throttle(), {"failures": 0, "locked_until": 0})
++        self.assertTrue(self.auth.logout(expected_session=session))
++        self.assertTrue(self.auth.logout())  # no duplicate terminal event
++        failed, success, end = self.events()
++        self.assertEqual(failed[:4], ("LOGIN_FAILED", "SYSTEM", None, self.owner.admin_id))
++        self.assertEqual(success[:4], ("LOGIN_SUCCESS", "ADMIN", self.owner.admin_id, self.owner.admin_id))
++        self.assertEqual(end[:4], ("LOGOUT", "ADMIN", self.owner.admin_id, self.owner.admin_id))
++        self.assertEqual(success[4]["session_id"], end[4]["session_id"])
++        self.assertEqual(success[4]["session_id"], session.audit_session_id)
++        self.assertEqual(end[5], "MANUAL")
++        self.expect_no_session()
++
++    def test_global_lock_persists_across_process_instances_and_expiry(self):
++        access = self.bind()
++        manager = self.second(access)
++        self.auth.logout()
++        for username in ("owner", "manager", "unknown", "owner"):
++            with self.assertRaises(InvalidPassword):
++                self.service().login(username, WRONG)
++        with self.assertRaises(LoginLocked) as locked:
++            self.service().login("manager", WRONG)
++        self.assertEqual(locked.exception.seconds, 300)
++        until = self.now + 300
++        self.assertEqual(self.throttle(), {"failures": 5, "locked_until": until})
++        self.now += 10
++        with patch("app.services.auth_service.verify_password") as verify:
++            with self.assertRaises(LoginLocked) as blocked:
++                self.service().login("owner", PASSWORD)
++            self.assertEqual(blocked.exception.seconds, 290)
++            verify.assert_not_called()
++        self.assertEqual(self.throttle()["locked_until"], until)
++        self.assertEqual(self.actions().count("LOGIN_FAILED"), 5)
++        self.assertEqual(self.actions().count("LOGIN_LOCKED"), 1)
++        self.assertEqual(self.actions().count("LOGIN_BLOCKED"), 1)
++        self.now = until
++        self.assertEqual(self.service().login("manager", NEW_PASSWORD).admin_id, manager.admin_id)
++        self.assertEqual(self.throttle(), {"failures": 0, "locked_until": 0})
++
++    def test_lock_expiry_wrong_password_starts_new_counter(self):
++        for _ in range(4):
++            with self.assertRaises(InvalidPassword):
++                self.auth.login("owner", WRONG)
++        with self.assertRaises(LoginLocked):
++            self.auth.login("owner", WRONG)
++        self.now += 300
++        with self.assertRaises(InvalidPassword):
++            self.auth.login("owner", WRONG)
++        self.assertEqual(self.throttle(), {"failures": 1, "locked_until": 0})
++        self.assertEqual(self.actions().count("LOGIN_LOCKED"), 1)
++
++    def test_unknown_inactive_and_deleted_account_are_system_targets(self):
++        access = self.bind()
++        inactive = self.second(access, "inactive")
++        deleted = self.second(access, "deleted")
++        access.set_admin_active(inactive.admin_id, is_active=False)
++        access.delete_admin_account(deleted.admin_id)
++        self.auth.logout()
++        for username, target in (("inactive", inactive.admin_id), ("deleted", deleted.admin_id),
++                                 ("not-real-123", UNKNOWN_TARGET), ("invalid\ninput", UNKNOWN_TARGET)):
++            with self.subTest(username=username):
++                with self.assertRaises(InvalidPassword):
++                    self.service().login(username, NEW_PASSWORD)
++                self.assertEqual(self.events()[-1][:4], ("LOGIN_FAILED", "SYSTEM", None, target))
++        raw = str(self.events())
++        stored = self.query("SELECT password_hash FROM admin_users")
++        for secret in (PASSWORD, WRONG, NEW_PASSWORD, "not-real-123", "invalid\ninput",
++                       *(row[0] for row in stored)):
++            self.assertNotIn(secret, raw)
++        self.assertEqual(self.query("PRAGMA foreign_key_check"), [])
++
++    def test_v2_old_fixed_admin_api_obeys_same_policy(self):
++        # Use a different v2 fixture owner to validate one-argument compatibility.
++        access = self.bind()
++        admin = access.register_additional_admin("admin", "Second", NEW_PASSWORD, NEW_PASSWORD)
++        access.set_admin_active(admin.admin_id, is_active=False)
++        self.auth.logout()
++        with self.assertRaises(InvalidPassword):
++            self.auth.login(NEW_PASSWORD)
++        self.assertEqual(self.events()[-1][:4], ("LOGIN_FAILED", "SYSTEM", None, admin.admin_id))
++        self.assertEqual(self.throttle()["failures"], 1)
++
++    def test_simultaneous_attempts_cannot_bypass_global_limit(self):
++        def attempt(_):
++            try:
++                self.service().login("owner", WRONG)
++            except (InvalidPassword, LoginLocked):
++                return "denied"
++        with ThreadPoolExecutor(max_workers=4) as pool:
++            self.assertEqual(list(pool.map(attempt, range(8))), ["denied"] * 8)
++        self.assertEqual(self.actions().count("LOGIN_FAILED"), 5)
++        self.assertEqual(self.actions().count("LOGIN_LOCKED"), 1)
++        self.assertEqual(self.actions().count("LOGIN_BLOCKED"), 3)
++        self.assertEqual(self.throttle()["failures"], 5)
++
++    def test_audit_insert_failure_refuses_login_and_rolls_back_limiter(self):
++        with self.assertRaises(InvalidPassword):
++            self.auth.login("owner", WRONG)
++        self.write("""CREATE TRIGGER deny_login_audit BEFORE INSERT ON audit_logs
++          WHEN NEW.target_table='admin_auth' BEGIN SELECT RAISE(ABORT,'test'); END""")
++        for password in (PASSWORD, WRONG):
++            with self.assertRaises(AuthUnavailable):
++                self.auth.login("owner", password)
++            self.expect_no_session()
++            self.assertEqual(self.throttle()["failures"], 1)
++        self.assertEqual(self.actions(), ["LOGIN_FAILED"])
++        self.write("DROP TRIGGER deny_login_audit")
++        self.auth.login("owner", PASSWORD)
++        self.assertEqual(self.throttle()["failures"], 0)
++
++    def test_invalid_idle_clock_does_not_audit_login_success(self):
++        self.elapsed = float("nan")
++        with self.assertRaises(AuthUnavailable):
++            self.auth.login("owner", PASSWORD)
++        self.expect_no_session()
++        self.assertEqual(self.actions(), [])
++
++    def test_expired_session_logs_once_and_cannot_be_revived(self):
++        access = self.bind()
++        self.elapsed = 110
++        with self.assertRaises(SessionExpired):
++            access.record_activity()
++        self.expect_no_session()
++        self.auth.logout()
++        self.assertEqual(self.actions(), ["LOGIN_SUCCESS", "SESSION_EXPIRED"])
++        end = self.events()[-1]
++        self.assertEqual(end[:4], ("SESSION_EXPIRED", "SYSTEM", None, self.owner.admin_id))
++        self.assertEqual(end[5], "IDLE_TIMEOUT")
++        self.assertEqual(end[4]["session_id"], access.session.audit_session_id)
++
++    def test_expiry_during_write_defers_until_transaction_is_closed(self):
++        access = self.bind()
++        with self.assertRaises(SessionExpired):
++            with self.auth._connection(write=True) as repo:
++                self.elapsed = 110
++                self.auth._assert_current(repo, expected_session=access.session)
++        self.expect_no_session()
++        self.assertEqual(self.actions(), ["LOGIN_SUCCESS", "SESSION_EXPIRED"])
++        self.assertFalse(self.auth.last_logout_audit_failed)
++
++    def test_relogin_and_old_callback_does_not_log_second_session_end(self):
++        first = self.auth.login("owner", PASSWORD)
++        second = self.auth.login("owner", PASSWORD)
++        self.assertNotEqual(first.audit_session_id, second.audit_session_id)
++        self.assertFalse(self.auth.logout(expected_session=first))
++        self.assertIs(self.auth.require_session(), second)
++        self.assertEqual(self.actions(), ["LOGIN_SUCCESS", "LOGOUT", "LOGIN_SUCCESS"])
++        self.assertEqual(self.events()[1][5], "RELOGIN")
++        self.auth.logout(reason="APP_CLOSED")
++        self.assertEqual(self.events()[-1][5], "APP_CLOSED")
++
++    def test_account_change_and_revocation_keep_original_audit_rows(self):
++        access = self.bind()
++        manager = self.second(access)
++        ordinary = self.service()
++        session = ordinary.login("manager", NEW_PASSWORD)
++        access.set_admin_active(manager.admin_id, is_active=False)
++        with self.assertRaises(SessionRequired):
++            ordinary.require_session()
++        end = self.events()[-1]
++        self.assertEqual(end[:4], ("SESSION_REVOKED", "SYSTEM", None, manager.admin_id))
++        self.assertEqual(end[4]["session_id"], session.audit_session_id)
++        access.set_admin_active(manager.admin_id, is_active=True)
++        ordinary.login("manager", NEW_PASSWORD)
++        access.delete_admin_account(manager.admin_id)
++        with self.assertRaises(SessionRequired):
++            ordinary.require_session()
++        self.assertEqual(self.events()[-1][0], "SESSION_REVOKED")
++        account_events = self.query("SELECT action FROM audit_logs WHERE target_table='admin_users' AND target_id=? ORDER BY rowid", (manager.admin_id,))
++        self.assertEqual(account_events, [("CREATE",), ("UPDATE",), ("UPDATE",), ("UPDATE",)])
++        self.assertEqual(self.query("PRAGMA foreign_key_check"), [])
++        for sql in ("UPDATE audit_logs SET reason='changed'", "DELETE FROM audit_logs"):
++            with self.assertRaises(sqlite3.IntegrityError):
++                self.write(sql)
++
++    def test_password_attempts_share_limiter_and_audit_without_secret(self):
++        access = self.bind()
++        for i in range(4):
++            with self.assertRaises(InvalidPassword):
++                access.change_password(WRONG, NEW_PASSWORD, NEW_PASSWORD)
++        with self.assertRaises(LoginLocked):
++            access.change_password(WRONG, NEW_PASSWORD, NEW_PASSWORD)
++        with patch("app.services.auth_service.verify_password") as verify:
++            with self.assertRaises(LoginLocked):
++                access.change_password(PASSWORD, NEW_PASSWORD, NEW_PASSWORD)
++            verify.assert_not_called()
++        with self.assertRaises(LoginLocked):
++            self.service().login("owner", PASSWORD)
++        self.assertEqual(self.actions().count("PASSWORD_VERIFY_FAILED"), 5)
++        self.assertEqual(self.actions().count("LOGIN_LOCKED"), 1)
++        self.assertEqual(self.actions().count("PASSWORD_VERIFY_BLOCKED"), 1)
++        self.assertEqual(self.actions().count("LOGIN_BLOCKED"), 1)
++        self.assertEqual(self.throttle()["failures"], 5)
++        self.assertNotIn(WRONG, str(self.events()))
++
++    def test_password_change_records_account_update_and_logout(self):
++        access = self.bind()
++        access.change_password(PASSWORD, NEW_PASSWORD, NEW_PASSWORD)
++        self.expect_no_session()
++        self.assertEqual(self.actions(), ["LOGIN_SUCCESS", "LOGOUT"])
++        self.assertEqual(self.events()[-1][5], "PASSWORD_CHANGED")
++        changes = self.query("SELECT after_json FROM audit_logs WHERE target_table='admin_users' AND action='UPDATE'")
++        self.assertEqual(len(changes), 1)
++        self.assertIn("password_hash", json.loads(changes[0][0])["_changed_fields"])
++        self.assertNotIn(NEW_PASSWORD, changes[0][0])
++        self.auth.login("owner", NEW_PASSWORD)
++
++    def test_logout_audit_failure_reports_warning_but_revokes_session(self):
++        session = self.auth.login("owner", PASSWORD)
++        self.write("""CREATE TRIGGER deny_end BEFORE INSERT ON audit_logs
++         WHEN NEW.action='LOGOUT' BEGIN SELECT RAISE(ABORT,'test'); END""")
++        with self.assertLogs("app.services.auth_audit", level="WARNING") as logs:
++            self.assertTrue(self.auth.logout(expected_session=session))
++        self.assertTrue(self.auth.last_logout_audit_failed)
++        self.assertIn("AUTH_AUDIT_WRITE_FAILED", logs.output[0])
++        self.assertEqual(self.actions(), ["LOGIN_SUCCESS"])
++        self.expect_no_session()
++        self.auth.logout()  # no repeat attempt
++
++    def test_audit_lookup_read_only_and_schema_unchanged(self):
++        self.auth.login("owner", PASSWORD)
++        from app.services.audit_service import AuditService
++        from app.models.audit import AuditActor
++        with closing(get_connection(self.db, read_only=True)) as conn:
++            rows = AuditService(conn, "b", AuditActor.system()).list_logs(target_table=AUTH_TARGET)
++            self.assertEqual([r.action for r in rows], ["LOGIN_SUCCESS"])
++        self.assertEqual(self.query("PRAGMA user_version"), [(2,)])
++
++
++@unittest.skipIf(tk is None, "Tkinter unavailable")
++class AuthAuditControllerTests(AuthAuditFixture):
++    def setUp(self):
++        super().setUp()
++        from app.gui.auth_controller import AuthController
++        root = Mock()
++        root.winfo_children.return_value = []
++        root.after.return_value = "timer"
++        for name, obj in (("LoginFrame", FrameStub), ("AdminApplication", Mock())):
++            mock = patch("app.gui.auth_controller." + name, obj)
++            self.addCleanup(mock.stop)
++            setattr(self, name, mock.start())
++        self.controller = AuthController(root, self.auth)
++
++    def test_controller_manual_logout_and_auto_expiry(self):
++        self.assertIsNone(self.controller.submit_login("owner", PASSWORD))
++        self.AdminApplication.call_args.kwargs["on_logout"]()
++        self.assertEqual(self.events()[-1][5], "MANUAL")
++        self.assertIsNone(self.controller.submit_login("owner", PASSWORD))
++        self.elapsed = 110
++        access = self.controller._session_access
++        self.controller._check_session(access)
++        self.assertIsNone(self.controller.app)
++        self.assertEqual(self.events()[-1][0], "SESSION_EXPIRED")
++        self.assertIn("자동 로그아웃", self.controller.login_frame.message)
++
++    def test_controller_displays_failure_when_logout_audit_unavailable(self):
++        self.assertIsNone(self.controller.submit_login("owner", PASSWORD))
++        self.write("""CREATE TRIGGER deny_end BEFORE INSERT ON audit_logs
++         WHEN NEW.action='LOGOUT' BEGIN SELECT RAISE(ABORT,'test'); END""")
++        with self.assertLogs("app.services.auth_audit", level="WARNING"):
++            self.AdminApplication.call_args.kwargs["on_logout"]()
++        self.assertIsNone(self.controller.app)
++        self.assertIn("감사 로그 저장에 실패", self.controller.login_frame.message)
++        self.expect_no_session()
++

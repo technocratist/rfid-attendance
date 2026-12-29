@@ -138,7 +138,8 @@ class AuditRepository:
         return audit_id
 
     def list(self, branch_id, *, target_table=None, target_id=None, action=None,
-             admin_id=None, actor_type=None, start_at=None, end_at=None, limit=100, offset=0):
+             admin_id=None, actor_type=None, start_at=None, end_at=None, limit=100, offset=0,
+             target_tables=None, admin_search=None):
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("limit must be 1..500")
         if type(offset) is not int or offset < 0:
@@ -157,6 +158,28 @@ class AuditRepository:
             if value is not None:
                 clauses.append(f"{column}{op}?")
                 params.append(value)
+        if target_tables is not None:
+            if (not isinstance(target_tables, (tuple, list)) or not target_tables
+                    or len(target_tables) > 50
+                    or any(not isinstance(t, str) or not t for t in target_tables)):
+                raise ValueError("Invalid audit categories")
+            clauses.append("target_table IN (" + ",".join("?" for _ in target_tables) + ")")
+            params.extend(target_tables)
+        if admin_search is not None:
+            if not isinstance(admin_search, str) or not 1 <= len(admin_search) <= 100:
+                raise ValueError("Invalid administrator search")
+            # Literal substring search, not LIKE: '%' and '_' are not wildcards.
+            # Include the target account for failed/locked SYSTEM events and
+            # account changes. Do not confuse business target IDs with admin IDs.
+            clauses.append("""EXISTS (
+                SELECT 1 FROM admin_users a
+                WHERE (a.admin_id=audit_logs.admin_id OR
+                       (audit_logs.target_table IN ('admin_auth','admin_users')
+                        AND a.admin_id=audit_logs.target_id))
+                  AND (instr(lower(a.username),lower(?))>0
+                       OR instr(lower(a.display_name),lower(?))>0)
+            )""")
+            params.extend((admin_search, admin_search))
         params.extend((limit,offset))
         rows = self.conn.execute(
             "SELECT audit_id,branch_id,admin_id,actor_type,action,target_table,target_id,before_json,after_json,reason,created_at "
@@ -164,3 +187,16 @@ class AuditRepository:
             " ORDER BY created_at DESC,audit_id DESC LIMIT ? OFFSET ?", params
         ).fetchall()
         return [AuditLog(**dict(row)) for row in rows]
+
+    def account_labels(self, admin_ids):
+        """Current public identities, including soft-deleted accounts; no hashes."""
+        ids = tuple(dict.fromkeys(i for i in admin_ids if i is not None))
+        if not ids:
+            return {}
+        if len(ids) > 500 or any(not isinstance(i, str) for i in ids):
+            raise ValueError("Invalid account lookup")
+        rows = self.conn.execute(
+            "SELECT admin_id,username,display_name,deleted_at FROM admin_users "
+            "WHERE admin_id IN (" + ",".join("?" for _ in ids) + ")", ids)
+        return {row["admin_id"]: (row["username"], row["display_name"], row["deleted_at"])
+                for row in rows}

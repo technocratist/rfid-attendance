@@ -17,7 +17,7 @@ def _idle_timeout(value):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 18.8.1 / 18.9")
+    parser = argparse.ArgumentParser(description="RFID 관리자 GUI | STEP 18.10.1")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true",
                       help="구조 확인용 독립 화면 (DB 및 로그인 사용 안 함)")
@@ -115,7 +115,7 @@ def main(argv=None):
     finally:
         try:
             if context is not None:
-                context.auth.logout()
+                context.auth.logout(reason="APP_CLOSED")
         finally:
             try:
                 if root.winfo_exists():

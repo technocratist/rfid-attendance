@@ -2,7 +2,7 @@
 import tkinter as tk
 from functools import partial
 
-from app.gui.navigation import NavigationModel
+from app.gui.navigation import NavigationModel, PAGES
 from app.gui.page_navigator import PageNavigator, PageTransitionError, PageRecoveryError
 from app.models.auth import AdminSession, AuthError, AuthUnavailable, SessionRequired, can_manage_accounts, SUPER_ADMIN
 from app.gui.page_registry import build_page_factories
@@ -48,7 +48,15 @@ class AdminApplication(tk.Frame):
         super().__init__(root, bg=BG, bd=0)
         self.root = root
         self.theme = Theme(root)
-        self.navigation = NavigationModel(initial=initial)
+        # Context-free / legacy-v1 shells retain a data-free placeholder for
+        # compatibility. In real v2 operation only SUPER_ADMIN sees audit.
+        self._audit_hidden = (context is not None and session.role is not None
+                              and session.role != SUPER_ADMIN)
+        if self._audit_hidden and initial == "audit":
+            initial = "home"
+        self.navigation = NavigationModel(
+            pages=tuple(p for p in PAGES if not (self._audit_hidden and p.key == "audit")),
+            initial=initial)
         self._factories = build_page_factories()
         overrides = dict(factories or {})
         if set(overrides) - set(self._factories):
@@ -58,7 +66,15 @@ class AdminApplication(tk.Frame):
         if context is not None and "home" not in overrides:
             from app.services.dashboard_service import DashboardService
             self._dashboard_service = DashboardService(context.settings.db_path, self.session_access)
-            self._factories["home"] = partial(self._factories["home"], summary_loader=self.refresh_dashboard)
+            self._factories["home"] = partial(self._factories["home"], summary_loader=self.refresh_dashboard,
+                                                show_audit=not self._audit_hidden)
+        self._audit_service = None
+        if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
+            from app.services.admin_audit_query import AdminAuditQueryService
+            self._audit_service = AdminAuditQueryService(self.session_access)
+            self._factories["audit"] = partial(
+                self._factories["audit"], query_loader=self.refresh_audit,
+                authorize_detail=self.authorize_audit_detail)
         self._system_status_service = None
         if context is not None:
             from app.services.system_status_service import SystemStatusService
@@ -180,6 +196,13 @@ class AdminApplication(tk.Frame):
         """Authorize before any route and again after page lifecycle hooks."""
         try:
             self._require_access()
+            if key == "audit" and self._audit_hidden:
+                from app.gui.styles import DANGER
+                detail = self.status_bar.detail_label
+                if self._navigation_error_detail is None:
+                    self._navigation_error_detail = (detail.cget("text"), detail.cget("fg"))
+                detail.configure(text="감사 로그는 최고 관리자만 조회할 수 있습니다.", fg=DANGER)
+                return False
             changed = self.navigator.show(key)
             self._require_access()
         except AuthError:
@@ -226,6 +249,20 @@ class AdminApplication(tk.Frame):
             raise
         self._require_access()
         return result
+
+    def refresh_audit(self, query):
+        from app.models.auth import AdminPermissionDenied
+        if self._audit_service is None:
+            self._require_access()
+            raise AdminPermissionDenied()
+        return self._load_protected(lambda: self._audit_service.load(query))
+
+    def authorize_audit_detail(self):
+        from app.models.auth import AdminPermissionDenied
+        if self._audit_service is None:
+            self._require_access()
+            raise AdminPermissionDenied()
+        return self._load_protected(self._audit_service.require_access)
 
     def refresh_dashboard(self):
         return self._load_protected(self._dashboard_service.load)

@@ -11,7 +11,7 @@ from app.services.dashboard_service import DashboardUnavailable
 
 
 class HomePage(BasePage):
-    def __init__(self, parent, theme, spec, navigate, *, summary_loader=None, preview=False):
+    def __init__(self, parent, theme, spec, navigate, *, summary_loader=None, preview=False, show_audit=True):
         super().__init__(parent, theme, spec, navigate)
         self.summary_loader = summary_loader
         self.preview = preview
@@ -63,7 +63,10 @@ class HomePage(BasePage):
             quick.columnconfigure(col, weight=1, uniform="shortcut")
         self.shortcuts = {}
         specs = {page.key: page for page in PAGES}
-        for index, key in enumerate(("employees", "cards", "attendance", "attendance_review", "audit")):
+        shortcuts = ("employees", "cards", "attendance", "attendance_review")
+        if show_audit:
+            shortcuts += ("audit",)
+        for index, key in enumerate(shortcuts):
             shortcut = button(quick, specs[key].title, lambda route=key: navigate(route), variant="secondary")
             shortcut.grid(row=index//3, column=index%3, sticky="ew",
                           padx=(0 if index%3 == 0 else SPACE_SM, 0), pady=(0, SPACE_SM))

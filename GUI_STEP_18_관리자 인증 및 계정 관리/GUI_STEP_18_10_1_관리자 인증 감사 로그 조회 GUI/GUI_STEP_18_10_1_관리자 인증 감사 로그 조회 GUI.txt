@@ -1,0 +1,160 @@
+STEP 18.10.1. 관리자 인증 감사 로그 조회 GUI 개발 완료
+
+1. 주요 개발 내용
+STEP	세부 개발 항목	구현 내용	상태
+18.10.1.1	감사 로그 조회 Service 연동	기존 Audit Repository 및 Service 재사용	완료
+18.10.1.2	감사 로그 화면 구현	Treeview 기반 테이블 및 상세 영역	완료
+18.10.1.3	이벤트 유형별 필터링	로그인 성공·실패·잠금·로그아웃 등 구분	완료
+18.10.1.4	관리자별 검색	관리자 아이디·이름 부분 일치 검색	완료
+18.10.1.5	기간별 조회	시작일·종료일 지정, KST 기준 검색	완료
+18.10.1.6	감사 로그 상세 조회	수행자·대상·시각·사유·변경 전후 정보	완료
+18.10.1.7	감사 로그 색상 구분	성공·실패·경고·종료 상태별 색상	완료
+18.10.1.8	조회 권한 관리	SUPER_ADMIN 전용 접근 제어	완료
+18.10.1.9	감사 로그 GUI 통합 테스트	조회·검색·필터링·보안·권한 검증	Windows 검증 필요
+
+3. 조회 가능한 감사 로그
+이벤트 코드	표시 이름	색상
+LOGIN_SUCCESS	로그인 성공	녹색
+LOGIN_FAILED	로그인 실패	적색
+LOGIN_LOCKED	로그인 잠금	황색
+LOGIN_BLOCKED	잠금 중 접속 차단	황색
+LOGOUT	로그아웃	회색
+SESSION_EXPIRED	자동 로그아웃	회색
+SESSION_REVOKED	세션 강제 종료	황색
+PASSWORD_VERIFY_FAILED	비밀번호 검증 실패	적색
+PASSWORD_VERIFY_BLOCKED	비밀번호 검증 차단	황색
+CREATE	관리자 계정 등록	녹색
+UPDATE	관리자 계정 변경	황색
+
+관리자 계정 변경에는 다음 항목도 포함됩니다.
+
+- 최초 관리자 회원가입
+- 추가 관리자 등록
+- 계정 활성화 및 비활성화
+- 관리자 계정 논리적 삭제
+- 비밀번호 변경
+- 스키마 마이그레이션에 따른 최고 관리자 지정
+
+논리적으로 삭제된 admin3와 같은 계정도 기존 감사 로그에서는 [삭제됨] 표시와 함께 조회할 수 있습니다.
+
+4. 관리자 권한 및 보안 설계
+기능	최고 관리자	일반 관리자
+로그인	O	O
+비밀번호 변경	O	O
+기존 업무 화면 접근	O	O
+관리자 계정 관리	O	X
+감사 로그 메뉴 표시	O	X
+감사 로그 검색	O	X
+감사 로그 상세 조회	O	X
+감사 로그 조회 Service 호출	O	X
+감사 로그 수정 및 삭제	X	X
+
+메뉴만 숨기는 것이 아니라 Service에서도 현재 로그인 세션과 최고 관리자 권한을 검증하도록 구성했습니다.
+
+단, 로컬 SQLite 파일에 직접 접근할 수 있는 OS 사용자의 권한은 별도로 관리해야 합니다. 해당 부분은 STEP 26.17에서 검토할 예정입니다.
+
+추가 보안 처리:
+- 비밀번호 평문·해시·Salt 값 미표시
+- 원본 JSON 직접 노출 방지
+- SQL 파라미터 바인딩 적용
+- 세션 만료 및 로그아웃 시 조회 데이터 제거
+- 현재 로그인한 지점의 감사 로그만 조회
+
+단, 프로그램 외부에서 SQLite 파일에 직접 접근하는 OS 사용자의 권한까지 제어하는 것은 아니므로, 파일 접근 권한은 예정대로 STEP 26.17에서 추가 검토해야 합니다.
+
+5. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── repositories/
+│   │   └── audit_repository.py       # 수정
+│   ├── services/
+│   │   ├── auth_service.py           # 수정
+│   │   └── admin_audit_query.py      # 신규
+│   └── gui/
+│       ├── application.py            # 수정
+│       ├── bootstrap.py              # 수정
+│       ├── navigation.py             # 수정
+│       └── pages/
+│           ├── home.py               # 수정
+│           └── audit.py              # 수정
+├── tests/
+│   └── test_admin_audit_view.py       # 신규
+├── STEP18_10_1_README.md
+├── STEP18_10_1_TEST_RESULTS.txt
+└── STEP18_10_1_FROM_STEP18_10.patch
+
+DB 변경 사항 없습니다.
+- 기존 SQLite 스키마 v2 유지
+- 기존 audit_logs 및 admin_users 테이블 활용
+- 기존 관리자 계정 및 감사 로그 보존
+- 운영용 DB 마이그레이션 추가 작업 없음
+- 직원용 RFID CLI·GUI 변경 없음
+- 추가 Python 패키지 설치 불필요
+이번 ZIP에는 운영용 DB나 테스트 DB를 포함하지 않았습니다.
+
+// 단일 테스트
+python -m unittest discover -s tests -p "test_admin_audit_view.py" -v
+// 기존 감사 로그 서비스 회귀 테스트
+python -m unittest discover -s tests -p "test_audit_service.py" -v
+// 관리자 GUI 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+
+7. Windows 실제 GUI 수동 테스트
+// 기존 관리자 테스트 DB 사용
+Test-Path "$testDb"
+True
+
+// 수동 테스트
+python admin_gui.py --db "$testDb" --branch-code BR
+
+7.1. 최고 관리자 감사 로그 조회
+- [ ] 최고 관리자 admin 로그인
+- [ ] 좌측 사이드바의 감사 로그 메뉴 확인
+- [ ] 기존 로그인 성공 기록 조회
+- [ ] 기존 로그인 실패 기록 조회
+- [ ] 관리자 계정 등록 기록 조회
+- [ ] 관리자 활성화·비활성화 기록 조회
+- [ ] admin3 논리적 삭제 기록 조회
+- [ ] 감사 로그 선택 시 상세 정보 표시 확인
+
+7.2. 검색 및 필터링
+- [ ] 로그인 성공 필터 적용
+- [ ] 로그인 실패 필터 적용
+- [ ] 로그아웃 필터 적용
+- [ ] 관리자 아이디 admin2 검색
+- [ ] 관리자 이름 부분 검색
+- [ ] 시작일·종료일 검색
+- [ ] 검색 조건 복합 적용
+- [ ] 잘못된 날짜 입력 차단
+- [ ] 검색 조건 초기화
+- [ ] 이전·다음 페이지 이동
+
+7.3 자동 로그아웃 감사 로그 확인
+python admin_gui.py --db "$testDb" --branch-code BR --idle-timeout-seconds 10
+1. 최고 관리자로 로그인합니다.
+2. 10초간 프로그램을 사용하지 않습니다.
+3. 자동 로그아웃되는지 확인합니다.
+4. 다시 로그인합니다.
+5. 감사 로그에서 자동 로그아웃 기록을 확인합니다.
+
+7.4. 일반 관리자 접근 제어
+- [ ] 일반 관리자 admin2 로그인
+- [ ] 감사 로그 사이드바 메뉴 미표시 확인
+- [ ] 홈 화면 감사 로그 바로가기 미표시 확인
+- [ ] 나머지 관리자 업무 메뉴 정상 접근 확인
+
+다음 명령을 사용하여 직접 화면 접근도 테스트합니다.
+python admin_gui.py --db "$testDb" --branch-code BR --page audit
+
+로그인 계정	기대 결과
+최고 관리자 admin	감사 로그 화면으로 이동
+일반 관리자 admin2	홈 화면으로 이동, 감사 로그 접근 차단
+
+7.5. 보안 및 UI 테스트
+- [ ] 감사 로그에 비밀번호 평문이 표시되지 않는지 확인
+- [ ] 비밀번호 해시 및 Salt가 표시되지 않는지 확인
+- [ ] 감사 로그 화면에서 자동 로그아웃 시 조회 결과 제거 확인
+- [ ] 성공·실패·경고·종료 색상 확인
+- [ ] 창 크기 조정 및 테이블 스크롤 확인
+
+git commit -m "feat(auth): add super-admin authentication audit log viewer"
