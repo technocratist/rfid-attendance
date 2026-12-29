@@ -82,7 +82,7 @@ class AuditRepository:
             rule = spec("admin_id", "is_active role deleted_at deleted_by",
                         "username display_name password_hash", scope="NULL")
         if table == "employees" and schema_version(self.conn) == 3:
-            rule = spec("employee_id", "employee_code hired_on resigned_on status position", "name phone")
+            rule = spec("employee_id", "hired_on resigned_on status", "employee_code name phone position")
         cols = rule.fields + rule.private
         select = ", ".join("t." + field for field in cols)
         # rule, table and field names are all from the static registry above.

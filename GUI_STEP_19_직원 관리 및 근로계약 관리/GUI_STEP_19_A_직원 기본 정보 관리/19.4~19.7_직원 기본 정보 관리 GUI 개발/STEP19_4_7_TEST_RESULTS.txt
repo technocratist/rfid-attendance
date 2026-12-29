@@ -1,0 +1,46 @@
+STEP 19.4~19.7 통합 개발 검증 결과
+환경: Linux / Python 3.12.16 / SQLite 3.55.0 / Rich 13.9.4 (기존 환경 패키지)
+GUI 디스플레이 없음. Windows / 실제 RFID / EXE 검증은 사용자 환경에서 별도 실시.
+운영용 DB 및 사용자의 실제 테스트 DB는 수정하지 않았으며 테스트용 임시 DB에서 검증.
+
+1. STEP 19.4~19.7 신규 전용
+python -m unittest discover -s tests -p "test_admin_employee_gui.py" -v
+Ran 15 tests in 7.532s
+OK (skipped=5)
+전체 15, 성공 10, 오류/실패 0, Skip 5 (실제 Tk 화면 테스트).
+- 4개 직원 감사 로그 및 실제 Service/DB 시나리오 (지점, 권한, 개인정보, 재직/퇴직, RFID 및 데이터 보존)
+- 5개 GUI callback 논리 테스트 (저장 확인, 입력검증, 팝업 동안 화면 이동/세션 만료, 충돌)
+- 1개 v2 직원 관리 Service 마이그레이션 요구
+- 5개 실제 Tk 화면 테스트: 디스플레이 부족으로 Skip.
+
+2. STEP 19.1~19.3 기존 전용
+python -m unittest discover -s tests -p "test_admin_employee_management.py" -v
+Ran 21 tests in 15.041s
+OK
+전체 21, 성공 21, 오류/실패 0, Skip 0.
+
+3. 기존 감사 로그 뷰
+python -m unittest discover -s tests -p "test_admin_audit_view.py" -v
+Ran 22 tests in 22.591s
+OK (skipped=5)
+전체 22, 성공 17, 오류/실패 0, Skip 5.
+
+4. 전체 프로젝트 회귀 검증 (로그인 잠금 카운트다운 업데이트 포함)
+PYTHONPATH=/usr/lib/python3/dist-packages python -m unittest discover -s tests -v
+Ran 1074 tests in 326.391s
+OK (skipped=113)
+전체 1074, 성공 961, 오류/실패 0, Skip 113.
+Skip은 실제 디스플레이 없음 및 Windows EXE / PowerShell 환경 제한.
+관리자 GUI 통합 실행기가 수집하는 범위는 전체 결과에서 집계:
+전체 584, 성공 484, 오류/실패 0, Skip 100. 별도 --require-gui 실행 아님.
+프로젝트 패키지를 Windows에서 적용하기 전 README 수동 테스트 및 아래 명령을 실행하십시오.
+
+python -m unittest discover -s tests -p "test_admin_employee_gui.py" -v
+python -m unittest discover -s tests -p "test_admin_employee_management.py" -v
+python -m unittest discover -s tests -p "test_admin_audit_view.py" -v
+python -m scripts.run_admin_gui_tests --require-gui
+python -m unittest discover -s tests -v
+
+5. 스키마 v3 유지, 기존 소스와 증분 패치 dry-run 성공.
+지점 간 전근/이동 기능은 기존 v3 제약 및 데이터 이력을 유지하기 위해 제공하지 않음.
+과거 감사 스냅샷은 보존. 신규 v3 개인정보 값은 저장하지 않으며 뷰에서 이전 값도 출력하지 않음.

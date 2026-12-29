@@ -120,7 +120,7 @@ class AuditQueryTests(AuditViewFixture):
     def test_invalid_filters(self):
         for kwargs in (
             {"start":"2026-02-30"}, {"end":"20261229"}, {"start":"2027-01-01","end":"2026-01-01"},
-            {"category":"employees"}, {"action":"BAD"}, {"search":"a"*101}, {"page":-1},
+            {"category":"rfid_cards"}, {"action":"BAD"}, {"search":"a"*101}, {"page":-1},
             {"page":True}, {"end":"9999-12-31"}, {"start":"hello"},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(AuditQueryError):
@@ -136,7 +136,7 @@ class AuditQueryTests(AuditViewFixture):
     def test_branch_and_category_isolation(self):
         self.write("INSERT INTO branches(branch_id,branch_code,name) VALUES('other','OTHER','Other')")
         foreign = self.add_event(branch="other")
-        unrelated = self.add_event(table="employees")
+        unrelated = self.add_event(table="rfid_cards")
         visible = self.add_event()
         ids = {r.audit_id for r in self.rows()}
         self.assertIn(visible, ids)

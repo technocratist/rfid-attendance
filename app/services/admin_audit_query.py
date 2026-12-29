@@ -1,7 +1,7 @@
 """Authenticated read-only audit view; no raw JSON/credential leaves this service.
 
-The category registry is deliberately limited to STEP 18 authentication/accounts.
-Future business categories must explicitly define their safe display projections.
+Each business category defines an explicit safe display projection.
+Raw snapshots and arbitrary text are never returned to the GUI.
 """
 from contextlib import closing
 from dataclasses import dataclass
@@ -18,7 +18,8 @@ from app.models.auth import AdminPermissionDenied, SessionRequired, SUPER_ADMIN
 from app.services.admin_session_access import AdminSessionAccess
 from app.services.audit_service import AuditService
 
-CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관리자 계정"}
+CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관리자 계정",
+              "employees": "직원 관리"}
 EVENTS = {
     "LOGIN_SUCCESS": ("로그인 성공", "success"),
     "LOGIN_FAILED": ("로그인 실패", "failure"),
@@ -48,6 +49,16 @@ FIELD_LABELS = {
     "deleted_by": "삭제 관리자 ID", "username": "아이디",
     "display_name": "이름", "password_hash": "비밀번호 (값 비공개)",
 }
+EMPLOYEE_REASONS = {s: s for s in (
+    "직원 신규 등록", "직원 기본 정보 수정", "직원 재직 상태 변경",
+)}
+EMPLOYEE_FIELD_LABELS = {
+    "employee_code": "사번 (값 비공개)", "name": "이름 (값 비공개)",
+    "phone": "전화번호 (값 비공개)", "position": "직책 (값 비공개)",
+    "hired_on": "입사일", "resigned_on": "퇴직일", "status": "재직 상태",
+    "branch_id": "소속 지점",
+}
+EMPLOYEE_STATUS_LABELS = {"ACTIVE": "재직", "INACTIVE": "휴직 / 비활성", "RESIGNED": "퇴직"}
 PAGE_SIZE = 100
 
 
@@ -186,12 +197,51 @@ def _account_snapshot(raw):
     return " / ".join(fields) or "—"
 
 
+def _employee_snapshot(raw):
+    """Only canonical dates, enumerated statuses and allowlisted field names.
+
+    Old v3 snapshots may still contain employee_code and position. Never render
+    those values, or arbitrary strings/JSON from before this update.
+    """
+    obj = _object(raw)
+    fields = []
+    status = obj.get("status")
+    if isinstance(status, str) and status in EMPLOYEE_STATUS_LABELS:
+        fields.append("재직 상태: " + EMPLOYEE_STATUS_LABELS[status])
+    for key in ("hired_on", "resigned_on"):
+        if key not in obj:
+            continue
+        value = obj[key]
+        if key == "resigned_on" and value is None:
+            fields.append("퇴직일: —")
+        elif isinstance(value, str):
+            try:
+                day = date.fromisoformat(value)
+                if day.isoformat() == value:
+                    fields.append(EMPLOYEE_FIELD_LABELS[key] + ": " + value)
+            except ValueError:
+                pass
+    changed = obj.get("_changed_fields")
+    if isinstance(changed, list):
+        labels = [label for key, label in EMPLOYEE_FIELD_LABELS.items() if key in changed]
+        if labels:
+            fields.append("변경 항목: " + ", ".join(labels))
+    return " / ".join(fields) or "—"
+
+
 def _project(log, accounts):
     actor = "SYSTEM (시스템)" if log.actor_type == "SYSTEM" else _identity(log.admin_id, accounts)
-    target = _identity(log.target_id, accounts)
     event, status = EVENTS.get(log.action, ("기타 이벤트", "warning"))
-    # Reasons are fixed codes/phrases in STEP 18, never arbitrary raw text.
-    reason = REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
+    if log.target_table == "employees":
+        target_id = _id(log.target_id)
+        target = "직원 " + target_id[:8] + "…" if target_id != "—" else "직원 (ID 비공개)"
+        event, status = {"CREATE": ("직원 등록", "success"),
+                         "UPDATE": ("직원 정보 변경", "warning")}.get(
+                             log.action, ("기타 이벤트", "warning"))
+        reason = EMPLOYEE_REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
+    else:
+        target = _identity(log.target_id, accounts)
+        reason = REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
     detail = [
         f"발생 시각: {_time(log.created_at)} KST",
         f"유형: {CATEGORIES[log.target_table]} / {event}",
@@ -211,6 +261,9 @@ def _project(log, accounts):
             detail.append("잠금 해제 예정: " + _time(obj["locked_until"]) + " KST")
         if _id(obj.get("session_id")) != "—":
             detail.append("세션 추적 ID (인증 토큰 아님): " + _id(obj["session_id"]))
+    elif log.target_table == "employees":
+        detail.extend(("변경 전: " + _employee_snapshot(log.before_json),
+                       "변경 후: " + _employee_snapshot(log.after_json)))
     else:
         detail.extend(("변경 전: " + _account_snapshot(log.before_json),
                        "변경 후: " + _account_snapshot(log.after_json)))
@@ -245,7 +298,8 @@ class AdminAuditQueryService:
                         raise RuntimeError("v2 required")
                     audit = AuditService(conn, session.branch_id, AuditActor.admin(session.admin_id))
                     logs = audit.list_logs(**filters)
-                    ids = [i for row in logs for i in (row.admin_id, row.target_id)]
+                    ids = [row.admin_id for row in logs]
+                    ids.extend(row.target_id for row in logs if row.target_table in ("admin_auth", "admin_users"))
                     names = audit.repo.account_labels(ids)
                     rows = tuple(_project(row, names) for row in logs[:PAGE_SIZE])
                 finally:

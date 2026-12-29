@@ -68,6 +68,13 @@ class AdminApplication(tk.Frame):
             self._dashboard_service = DashboardService(context.settings.db_path, self.session_access)
             self._factories["home"] = partial(self._factories["home"], summary_loader=self.refresh_dashboard,
                                                 show_audit=not self._audit_hidden)
+        self._employee_service = None
+        if context is not None and session.role is not None and "employees" not in overrides:
+            from app.services.employee_service import EmployeeService
+            self._employee_service = EmployeeService(self.session_access)
+            self._factories["employees"] = partial(
+                self._factories["employees"], operation=self.employee_operation,
+                authorize=self._require_access)
         self._audit_service = None
         if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
             from app.services.admin_audit_query import AdminAuditQueryService
@@ -249,6 +256,24 @@ class AdminApplication(tk.Frame):
             raise
         self._require_access()
         return result
+
+    def employee_operation(self, method, *args, **kwargs):
+        """Route page operations through the session-bound service only."""
+        self._require_access()
+        if self._employee_service is None or method not in (
+                "branch_info", "search", "get", "register", "update"):
+            raise SessionRequired("직원 관리 기능에 접근할 수 없습니다.")
+        call = lambda: getattr(self._employee_service, method)(*args, **kwargs)
+        # The write service checks the session before commit in its own
+        # transaction. Do not turn a committed write into a reported failure
+        # by issuing an extra, potentially failing post-commit read.
+        if method in ("register", "update"):
+            try:
+                return call()
+            except AuthError as exc:
+                self._deny_access(exc)
+                raise
+        return self._load_protected(call)
 
     def refresh_audit(self, query):
         from app.models.auth import AdminPermissionDenied

@@ -39,6 +39,16 @@ class EmployeeService:
                 # Constraint failures / storage failures do not leak SQL or PII.
                 raise EmployeeUnavailable("직원 DB 처리 실패. 데이터와 시스템 상태를 확인하세요.") from None
 
+    def branch_info(self):
+        """Current authenticated work branch, not a caller-selected destination."""
+        with self._scope() as (repo, session):
+            row = repo.conn.execute(
+                "SELECT branch_code,name FROM branches WHERE branch_id=?",
+                (session.branch_id,)).fetchone()
+            if row is None:
+                raise EmployeeUnavailable("소속 지점을 확인할 수 없습니다.")
+            return row["branch_code"], row["name"]
+
     def get(self, employee_id):
         with self._scope() as (repo, session):
             employee = repo.get(session.branch_id, text(employee_id, "employee_id", 128))
@@ -68,8 +78,7 @@ class EmployeeService:
                 raise DuplicateEmployeeCode()
             employee_id = str(uuid4())
             audit = AuditService(repo.conn, branch, AuditActor.admin(session.admin_id))
-            # Only safe fixed reasons. Name/phone values are private in snapshots;
-            # detailed reason input and viewer expansion belong to STEP 19.7.
+            # Fixed reasons, never copy arbitrary employee input into audit text.
             with audit.track("employees", employee_id, "CREATE", "직원 신규 등록"):
                 result = repo.insert(branch, employee_id, data)
             return result
@@ -103,6 +112,8 @@ class EmployeeService:
                         (latest is not None and data.resigned_on is not None and data.resigned_on < latest)):
                     raise EmployeeStateError("기존 출퇴근 기록을 제외하는 입사일·퇴직일로 변경할 수 없습니다.")
             audit = AuditService(repo.conn, branch, AuditActor.admin(session.admin_id))
-            with audit.track("employees", employee_id, "UPDATE", "직원 기본 정보 수정"):
+            reason = ("직원 재직 상태 변경" if data.status != before.status
+                      else "직원 기본 정보 수정")
+            with audit.track("employees", employee_id, "UPDATE", reason):
                 result = repo.update(branch, employee_id, data, expected_revision=expected_revision)
             return result

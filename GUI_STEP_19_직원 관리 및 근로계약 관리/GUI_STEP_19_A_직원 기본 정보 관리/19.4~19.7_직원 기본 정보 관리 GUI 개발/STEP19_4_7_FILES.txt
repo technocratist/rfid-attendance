@@ -1,0 +1,9 @@
+app/gui/application.py
+app/gui/navigation.py
+app/gui/pages/audit.py
+app/gui/pages/employees.py
+app/repositories/audit_repository.py
+app/services/admin_audit_query.py
+app/services/employee_service.py
+tests/test_admin_audit_view.py
+tests/test_admin_employee_gui.py

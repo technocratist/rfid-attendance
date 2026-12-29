@@ -1,4 +1,4 @@
-"""STEP 18.10.1: super-administrator authentication audit viewer."""
+"""STEP 18.10.1: super-administrator authentication and employee audit viewer."""
 import tkinter as tk
 from tkinter import ttk
 from dataclasses import replace
@@ -15,6 +15,7 @@ from app.services.admin_audit_query import (
 )
 
 EVENT_OPTIONS = {"": "전체"} | {key: value[0] for key, value in EVENTS.items()}
+EVENT_OPTIONS.update(CREATE="등록 (계정·직원)", UPDATE="변경 (계정·직원)")
 COLORS = {
     "success": (SUCCESS, "#EDF9F1"),
     "failure": (DANGER, "#FFF1F2"),
@@ -26,7 +27,7 @@ COLUMNS = (
     TableColumn("category", "업무 유형", 110, 85, stretch=False),
     TableColumn("event", "이벤트", 155, 105, stretch=False),
     TableColumn("actor", "수행자", 160, 95, stretch=False),
-    TableColumn("target", "대상 계정", 170, 95, stretch=False),
+    TableColumn("target", "대상", 170, 95, stretch=False),
     TableColumn("reason", "처리 사유", 220, 120, stretch=True),
 )
 
