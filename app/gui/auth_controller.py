@@ -1,8 +1,9 @@
 """Authentication gate for the Tk admin shell. No protected view before login."""
 from app.gui.application import AdminApplication
 from app.gui.page_navigator import PageTransitionError
-from app.gui.auth_views import LoginFrame, PasswordChangeDialog
-from app.models.auth import AuthError, AuthSetupRequired, AuthUnavailable, SessionRequired
+from app.gui.auth_views import LoginFrame, PasswordChangeDialog, RegistrationFrame
+from app.models.auth import (ADMIN_USERNAME, AuthError, AuthSetupRequired, AuthUnavailable,
+                             RegistrationClosed, SessionRequired)
 
 
 class AuthController:
@@ -14,40 +15,103 @@ class AuthController:
         self.auth = auth
         self.initial = initial
         self.login_frame = None
+        self.registration_frame = None
         self.app = None
         self.dialog = None
         self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.show_login()
+        self._show_initial()
 
     def _destroy_views(self):
-        for name in ("dialog", "app", "login_frame"):
+        for name in ("dialog", "app", "login_frame", "registration_frame"):
             view = getattr(self, name)
             if view is not None:
                 if view.winfo_exists():
                     view.destroy()
                 setattr(self, name, None)
 
-    def show_login(self, message=""):
+    def _show_initial(self):
+        """Choose signup only after the Service confirms an empty account table."""
+        self.auth.logout()
+        try:
+            registration_open = self.auth.can_register_first_admin()
+        except AuthError as exc:
+            # Do not interpret DB/limiter errors as an empty database.
+            self.show_login(str(exc), blocked=True)
+            return
+        if registration_open:
+            self._show_registration()
+        else:
+            self.show_login()
+
+    def _size_for(self, view, width, height):
+        self.root.update_idletasks()
+        self.root.minsize(max(width, view.winfo_reqwidth()),
+                          max(height, view.winfo_reqheight()))
+
+    def _show_registration(self):
+        self._destroy_views()
+        self.root.title("RFID 출퇴근 관리 | 최초 관리자 회원가입")
+        self.root.minsize(760, 610)
+        self.root.geometry("860x660")
+        self.registration_frame = RegistrationFrame(self.root, self.submit_registration)
+        self._size_for(self.registration_frame, 760, 610)
+
+    def submit_registration(self, username, display_name, password, confirmation):
+        # Stale callbacks cannot reopen the public signup route.
+        if self.registration_frame is None or not self.registration_frame.winfo_exists():
+            return RegistrationClosed()
+        try:
+            account = self.auth.register_first_admin(username, display_name, password, confirmation)
+        except RegistrationClosed as exc:
+            # A second running GUI may have committed while this form was open.
+            self.show_login(str(exc))
+            return None
+        except AuthUnavailable as exc:
+            # Commit status or DB availability may be uncertain. Recheck;
+            # never leave registration available when the read is inconclusive.
+            try:
+                still_open = self.auth.can_register_first_admin()
+            except AuthError as status_error:
+                self.show_login(str(status_error), blocked=True)
+                return None
+            if not still_open:
+                self.show_login("최초 관리자 등록 상태가 변경되었습니다. 로그인 상태를 확인하세요.")
+                return None
+            return exc
+        except AuthError as exc:
+            return exc
+        # A successful registration does not grant a session. This also removes
+        # all registration widgets; a fresh startup will see the existing row.
+        message = "최초 관리자 계정 등록이 완료되었습니다."
+        if account.username == ADMIN_USERNAME:
+            message += " 비밀번호로 로그인하세요."
+        else:
+            message += " 등록한 아이디로 로그인하려면 STEP 18.5를 적용하세요."
+        self.show_login(message)
+        return None
+
+    def show_login(self, message="", *, blocked=False):
         self.auth.logout()
         self._destroy_views()
         self.root.title("RFID 출퇴근 관리 | 관리자 로그인")
         self.root.minsize(720, 440)
         self.root.geometry("820x500")
-        ready = True
-        try:
-            self.auth.check_ready()
-        except AuthSetupRequired:
-            ready = False
-            message = "최초 설정이 필요합니다. 콘솔에서 scripts.init_admin을 실행한 뒤 이 창을 다시 여세요."
-        except AuthError as exc:
-            ready = False
-            message = str(exc)
+        ready = not blocked
+        if ready:
+            try:
+                self.auth.check_ready()
+            except AuthSetupRequired:
+                ready = False
+                message = (message + "\n" if message else "") + "최초 관리자 설정 상태를 확인하려면 프로그램을 다시 실행하세요."
+            except AuthError as exc:
+                ready = False
+                message = (message + "\n" if message else "") + str(exc)
         self.login_frame = LoginFrame(self.root, self.submit_login, ready=ready, message=message)
-        self.root.update_idletasks()
-        self.root.minsize(max(720, self.login_frame.winfo_reqwidth()),
-                          max(440, self.login_frame.winfo_reqheight()))
+        self._size_for(self.login_frame, 720, 440)
 
     def submit_login(self, password):
+        if self.login_frame is None or not self.login_frame.ready:
+            return "현재 로그인할 수 없습니다. 관리자 인증 상태를 확인하세요."
         try:
             self.auth.login(password)
             self.app = AdminApplication(self.root, authorize=self.auth.require_session,

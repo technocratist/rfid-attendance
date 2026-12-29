@@ -122,7 +122,7 @@ class AuthGuiTests(unittest.TestCase):
         self.assert_login_only()
         self.assertTrue(self.controller.login_frame.button.instate(["disabled"]))
 
-    def test_uninitialized_gui_has_no_bootstrap_or_menu(self):
+    def test_uninitialized_gui_offers_signup_but_no_menu(self):
         self.controller.close()
         self.root=tk.Tk()
         empty=self.db.with_name("uninitialized.db")
@@ -131,9 +131,13 @@ class AuthGuiTests(unittest.TestCase):
         from app.gui.auth_controller import AuthController
         self.controller=AuthController(self.root,self.auth)
         self.root.update()
-        self.assert_login_only()
-        self.assertTrue(self.controller.login_frame.button.instate(["disabled"]))
-        self.assertIn("최초 설정",self.controller.login_frame.status.cget("text"))
+        self.assertIsNone(self.controller.app)
+        self.assertIsNone(self.controller.login_frame)
+        frame=self.controller.registration_frame
+        self.assertTrue(frame.winfo_ismapped())
+        self.assertEqual(set(frame.entries), {"username", "display_name", "password", "confirmation"})
+        with self.assertRaises(SessionRequired):
+            self.auth.require_session()
 
 
 if __name__=="__main__":

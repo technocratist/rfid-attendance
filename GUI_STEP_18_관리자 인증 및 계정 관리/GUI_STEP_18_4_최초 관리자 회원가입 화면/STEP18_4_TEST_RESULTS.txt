@@ -1,0 +1,30 @@
+test_admin_login_after_signup_still_requires_password (test_admin_registration_gui.ControllerTests.test_admin_login_after_signup_still_requires_password) ... ok
+test_close_cancels_without_creating_any_account (test_admin_registration_gui.ControllerTests.test_close_cancels_without_creating_any_account) ... ok
+test_commit_uncertain_but_account_exists_closes_signup (test_admin_registration_gui.ControllerTests.test_commit_uncertain_but_account_exists_closes_signup) ... ok
+test_custom_account_relaunch_no_signup (test_admin_registration_gui.ControllerTests.test_custom_account_relaunch_no_signup) ... ok
+test_custom_id_saved_but_login_deferred_to_step18_5 (test_admin_registration_gui.ControllerTests.test_custom_id_saved_but_login_deferred_to_step18_5) ... ok
+test_db_status_unknown_after_failed_submit_disables_signup (test_admin_registration_gui.ControllerTests.test_db_status_unknown_after_failed_submit_disables_signup) ... ok
+test_empty_database_signup_only_and_requested_page_is_gated (test_admin_registration_gui.ControllerTests.test_empty_database_signup_only_and_requested_page_is_gated) ... ok
+test_hash_failure_with_rechecked_empty_db_allows_retry (test_admin_registration_gui.ControllerTests.test_hash_failure_with_rechecked_empty_db_allows_retry) ... ok
+test_inactive_and_unsupported_rows_close_signup (test_admin_registration_gui.ControllerTests.test_inactive_and_unsupported_rows_close_signup) ... ok
+test_invalid_fields_keep_form_and_no_db_mutation (test_admin_registration_gui.ControllerTests.test_invalid_fields_keep_form_and_no_db_mutation) ... ok
+test_relaunch_existing_account_no_signup (test_admin_registration_gui.ControllerTests.test_relaunch_existing_account_no_signup) ... ok
+test_stale_callback_after_success_cannot_mutate (test_admin_registration_gui.ControllerTests.test_stale_callback_after_success_cannot_mutate) ... ok
+test_stale_open_form_after_another_instance_registers (test_admin_registration_gui.ControllerTests.test_stale_open_form_after_another_instance_registers) ... ok
+test_success_commits_active_account_hash_audit_and_shows_login (test_admin_registration_gui.ControllerTests.test_success_commits_active_account_hash_audit_and_shows_login) ... ok
+test_unavailable_initial_preflight_fails_closed (test_admin_registration_gui.ControllerTests.test_unavailable_initial_preflight_fails_closed) ... ok
+test_destroyed_form_not_updated_after_success (test_admin_registration_gui.FormSubmissionTests.test_destroyed_form_not_updated_after_success) ... ok
+test_disabled_button_ignores_repeated_invocation (test_admin_registration_gui.FormSubmissionTests.test_disabled_button_ignores_repeated_invocation) ... ok
+test_enter_uses_same_submit_and_stops_default_event (test_admin_registration_gui.FormSubmissionTests.test_enter_uses_same_submit_and_stops_default_event) ... ok
+test_error_field_state (test_admin_registration_gui.FormSubmissionTests.test_error_field_state) ... ok
+test_masks_cleared_before_callback_and_error_focus (test_admin_registration_gui.FormSubmissionTests.test_masks_cleared_before_callback_and_error_focus) ... ok
+test_unexpected_error_has_safe_message_and_no_retry (test_admin_registration_gui.FormSubmissionTests.test_unexpected_error_has_safe_message_and_no_retry) ... ok
+test_real_button_creates_active_admin_then_explicit_login (test_admin_registration_gui.RealSignupGuiTests.test_real_button_creates_active_admin_then_explicit_login) ... skipped 'No graphical DISPLAY available'
+test_real_competing_instance_removes_open_form (test_admin_registration_gui.RealSignupGuiTests.test_real_competing_instance_removes_open_form) ... skipped 'No graphical DISPLAY available'
+test_real_submit_mismatch_clears_secrets_and_keeps_name (test_admin_registration_gui.RealSignupGuiTests.test_real_submit_mismatch_clears_secrets_and_keeps_name) ... skipped 'No graphical DISPLAY available'
+test_real_widgets_four_entries_masked_at_minimum_and_resized (test_admin_registration_gui.RealSignupGuiTests.test_real_widgets_four_entries_masked_at_minimum_and_resized) ... skipped 'No graphical DISPLAY available'
+
+----------------------------------------------------------------------
+Ran 25 tests in 4.887s
+
+OK (skipped=4)
