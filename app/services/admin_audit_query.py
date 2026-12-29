@@ -12,7 +12,7 @@ from uuid import UUID
 
 from app.database.connection import get_connection
 from app.database.schema_versions import schema_version
-from app.infrastructure.system_clock import KST, local_datetime
+from app.infrastructure.system_clock import KST, local_datetime, today_kst
 from app.models.audit import AuditActor
 from app.models.auth import AdminPermissionDenied, SessionRequired, SUPER_ADMIN
 from app.services.admin_session_access import AdminSessionAccess
@@ -91,6 +91,9 @@ class AuditQuery:
         if type(self.page) is not int or not 0 <= self.page <= 10_000_000:
             raise AuditQueryError("잘못된 조회 페이지입니다.")
         first, last = _date(self.start), _date(self.end)
+        today = today_kst()
+        if any(day is not None and day > today for day in (first, last)):
+            raise AuditQueryError("오늘 이후의 날짜는 조회할 수 없습니다.")
         if first and last and first > last:
             raise AuditQueryError("시작일은 종료일보다 늦을 수 없습니다.")
         def midnight(day):

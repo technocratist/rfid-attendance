@@ -1,0 +1,684 @@
+--- /dev/null
++++ b/app/gui/components/date_picker.py
+@@ -0,0 +1,293 @@
++"""Reusable, dependency-free Tk calendar picker for an inclusive date range.
++
++The audit viewer supplies a dynamic KST maximum (today). No DB/authentication
++work is performed here. A local grab keeps the calendar interaction scoped to
++its parent; no nested mainloop or wait_window is used.
++"""
++from dataclasses import dataclass
++from datetime import date, timedelta
++import tkinter as tk
++
++from app.gui.components.widgets import button, entry, label
++from app.gui.styles import WHITE, INK, MUTED, BLUE, BLUE_LIGHT, BORDER, DISABLED_BG, DISABLED_INK
++from app.infrastructure.system_clock import today_kst
++
++MIN_DATE = date(1970, 1, 1)
++MAX_DATE = date(9998, 12, 31)
++WEEKDAYS = ("일", "월", "화", "수", "목", "금", "토")
++
++
++@dataclass(frozen=True)
++class CalendarDay:
++    day: date
++    in_month: bool
++    selectable: bool
++
++
++def month_start(day):
++    return day.replace(day=1)
++
++
++def shift_month(month, delta):
++    """Return the first day of the requested month, or None at date limits."""
++    index = month.year * 12 + month.month - 1 + delta
++    year, zero_month = divmod(index, 12)
++    if not MIN_DATE.year <= year <= MAX_DATE.year:
++        return None
++    return date(year, zero_month + 1, 1)
++
++
++def allowed_month(month, earliest, latest):
++    return (month is not None and earliest <= latest
++            and month_start(earliest) <= month <= month_start(latest))
++
++
++def calendar_days(month, earliest, latest):
++    """Fixed six-row, Sunday-first grid; adjacent and out-of-range days disabled."""
++    first = month_start(month)
++    start = first - timedelta(days=(first.weekday() + 1) % 7)
++    cells = []
++    for index in range(42):
++        day = start + timedelta(days=index)
++        in_month = (day.year, day.month) == (first.year, first.month)
++        cells.append(CalendarDay(day, in_month, in_month and earliest <= day <= latest))
++    return tuple(cells)
++
++
++def parse_selection(value, earliest, latest):
++    """Only accept canonical, in-range dates; never overwrite an invalid value."""
++    try:
++        day = date.fromisoformat(value)
++    except (TypeError, ValueError):
++        return None
++    return day if day.isoformat() == value and earliest <= day <= latest else None
++
++
++def initial_month(selected, today, earliest, latest):
++    if selected is not None and earliest <= selected <= latest:
++        return month_start(selected)
++    return month_start(max(earliest, min(today, latest)))
++
++
++class CalendarPopup(tk.Toplevel):
++    def __init__(self, owner, theme, title, *, value, on_select, on_close,
++                 max_date=today_kst, today=today_kst, earliest=MIN_DATE):
++        self._on_close = on_close
++        self._on_select = on_select
++        self._max_date = max_date
++        self._today = today
++        self._earliest = earliest
++        self._closed = False
++        self._job = None
++        self.day_buttons = {}
++        super().__init__(owner)
++        try:
++            self.withdraw()
++            self.title(title)
++            self.transient(owner.winfo_toplevel())
++            self.resizable(False, False)
++            self.configure(bg=WHITE)
++            self.protocol("WM_DELETE_WINDOW", self.destroy)
++            self.bind("<Escape>", lambda event: self._escape(), add="+")
++            self._value = value
++            self._limits = self._current_limits()
++            current, latest = self._limits
++            self.selected = parse_selection(value, earliest, latest)
++            self.month = initial_month(self.selected, current, earliest, latest)
++            frame = tk.Frame(self, bg=WHITE, padx=8, pady=8)
++            frame.pack(fill="both", expand=True)
++            header = tk.Frame(frame, bg=WHITE)
++            header.pack(fill="x", pady=(0, 5))
++            header.columnconfigure(2, weight=1)
++            self.nav_buttons = {}
++            for col, delta, caption in ((0, -12, "«"), (1, -1, "‹"),
++                                         (3, 1, "›"), (4, 12, "»")):
++                widget = tk.Button(header, text=caption, width=3, font=theme.fonts["body"],
++                                   bg=WHITE, fg=INK, disabledforeground=DISABLED_INK,
++                                   relief="flat", bd=0, command=lambda d=delta: self.navigate(d))
++                widget.grid(row=0, column=col, padx=1)
++                self.nav_buttons[delta] = widget
++            self.month_label = label(header, theme, "", font="section", fg=INK, bg=WHITE,
++                                     width=13)
++            self.month_label.configure(anchor="center")
++            self.month_label.grid(row=0, column=2, sticky="ew")
++            self.grid_frame = tk.Frame(frame, bg=WHITE)
++            self.grid_frame.pack(fill="both", expand=True)
++            for col, name in enumerate(WEEKDAYS):
++                self.grid_frame.columnconfigure(col, weight=1, uniform="day")
++                widget = label(self.grid_frame, theme, name, font="small", fg=MUTED, bg=WHITE)
++                widget.configure(anchor="center")
++                widget.grid(row=0, column=col, pady=(0, 3), sticky="ew")
++            self._day_slots = []
++            for index in range(42):
++                row, col = divmod(index, 7)
++                day_button = tk.Button(self.grid_frame, text="", width=3, bd=0,
++                                       relief="flat", font=theme.fonts["body"],
++                                       disabledforeground=DISABLED_INK, takefocus=True,
++                                       highlightthickness=1, highlightbackground=WHITE,
++                                       highlightcolor=BLUE, padx=4, pady=4)
++                day_button.grid(row=row+1, column=col, sticky="nsew", padx=1, pady=1)
++                self._day_slots.append(day_button)
++            bottom = tk.Frame(frame, bg=WHITE)
++            bottom.pack(fill="x", pady=(6, 0))
++            self.today_button = button(bottom, "오늘", self.choose_today, variant="secondary")
++            self.today_button.pack(side="left", padx=(0, 4))
++            self.clear_button = button(bottom, "지우기", lambda: self.choose(None), variant="secondary")
++            self.clear_button.pack(side="left")
++            button(bottom, "닫기", self.destroy, variant="secondary").pack(side="right")
++            self._render()
++            self.update_idletasks()
++            # Keep the popup on-screen, preferring below its invoking field.
++            width, height = self.winfo_reqwidth(), self.winfo_reqheight()
++            left, top = owner.winfo_rootx(), owner.winfo_rooty()
++            x = min(max(0, left), max(0, self.winfo_screenwidth()-width))
++            y = top + owner.winfo_height()
++            if y + height > self.winfo_screenheight():
++                y = max(0, top-height)
++            self.geometry(f"+{x}+{y}")
++            self.deiconify()
++            self.update_idletasks()
++            self.grab_set()
++            self.focus_set()
++            self._job = self.after(1000, self._tick)
++        except BaseException:
++            self.destroy()
++            raise
++
++    def _current_limits(self):
++        return self._today(), min(self._max_date(), MAX_DATE)
++
++    def _render(self):
++        current, latest = self._limits
++        if not allowed_month(self.month, self._earliest, latest):
++            self.month = initial_month(self.selected, current, self._earliest, latest)
++        self.month_label.configure(text=f"{self.month.year}년 {self.month.month}월")
++        for delta, widget in self.nav_buttons.items():
++            target = shift_month(self.month, delta)
++            widget.configure(state="normal" if allowed_month(target, self._earliest, latest) else "disabled")
++        self.day_buttons.clear()
++        for cell, widget in zip(calendar_days(self.month, self._earliest, latest), self._day_slots):
++            chosen = cell.selectable and cell.day == self.selected
++            today = cell.selectable and cell.day == current
++            bg = (DISABLED_BG if not cell.selectable else BLUE if chosen
++                  else BLUE_LIGHT if today else WHITE)
++            fg = WHITE if chosen else BLUE if today else INK
++            widget.configure(text=str(cell.day.day), bg=bg, fg=fg,
++                             activebackground=BLUE_LIGHT, activeforeground=INK,
++                             highlightbackground=bg, state="normal" if cell.selectable else "disabled",
++                             command=lambda day=cell.day: self.choose(day))
++            self.day_buttons[cell.day] = widget
++        self.today_button.state(["!disabled" if self._earliest <= current <= latest else "disabled"])
++
++    def _refresh_limits(self):
++        limits = self._current_limits()
++        if limits != self._limits:
++            self._limits = limits
++            self._render()
++
++    def _tick(self):
++        self._job = None
++        if not self._closed:
++            self._refresh_limits()
++            self._job = self.after(1000, self._tick)
++
++    def navigate(self, delta):
++        if self._closed:
++            return False
++        self._refresh_limits()
++        target = shift_month(self.month, delta)
++        if not allowed_month(target, self._earliest, self._limits[1]):
++            return False
++        self.month = target
++        self._render()
++        return True
++
++    def choose_today(self):
++        return self.choose(self._today())
++
++    def choose(self, day):
++        if self._closed:
++            return False
++        self._refresh_limits()
++        # Recheck the clock even if the button was rendered before midnight or
++        # before a backward system-clock correction.
++        if day is not None and (type(day) is not date or not self._earliest <= day <= self._limits[1]):
++            return False
++        self._on_select("" if day is None else day.isoformat())
++        self.destroy()
++        return True
++
++    def _escape(self):
++        self.destroy()
++        return "break"
++
++    def destroy(self):
++        if self._closed:
++            return
++        self._closed = True
++        if self._job is not None:
++            try:
++                self.after_cancel(self._job)
++            except tk.TclError:
++                pass
++            self._job = None
++        try:
++            if self.grab_current() is self:
++                self.grab_release()
++        except tk.TclError:
++            pass
++        try:
++            super().destroy()
++        finally:
++            self._on_close(self)
++
++
++class DatePicker(tk.Frame):
++    """A readonly date input with a small calendar popup; blank means no limit."""
++    def __init__(self, parent, theme, variable, *, title="날짜 선택",
++                 before_open=None, max_date=today_kst, today=today_kst, earliest=MIN_DATE):
++        super().__init__(parent, bg=WHITE)
++        self.theme = theme
++        self.variable = variable
++        self.title_text = title
++        self.before_open = before_open
++        self.max_date = max_date
++        self.today = today
++        self.earliest = earliest
++        self.popup = None
++        self.columnconfigure(0, weight=1)
++        self.field = entry(self, theme, textvariable=variable, width=11, state="readonly",
++                           cursor="hand2")
++        self.field.grid(row=0, column=0, sticky="ew")
++        self.arrow = button(self, "▾", self.open, variant="secondary", width=2)
++        self.arrow.grid(row=0, column=1, sticky="ns")
++        for sequence in ("<Button-1>", "<Return>", "<space>", "<Down>"):
++            self.field.bind(sequence, self._activate, add="+")
++
++    def _activate(self, event):
++        self.open()
++        return "break"
++
++    def open(self):
++        if self.popup is not None:
++            self.popup.lift()
++            return self.popup
++        if self.before_open is not None and not self.before_open(self):
++            return None
++        self.popup = CalendarPopup(self, self.theme, self.title_text,
++                                   value=self.variable.get(), on_select=self.variable.set,
++                                   on_close=self._popup_closed, max_date=self.max_date,
++                                   today=self.today, earliest=self.earliest)
++        return self.popup
++
++    def _popup_closed(self, popup):
++        if self.popup is popup:
++            self.popup = None
++
++    def close(self):
++        if self.popup is not None:
++            self.popup.destroy()
++
++    def destroy(self):
++        self.close()
++        super().destroy()
+--- a/app/gui/pages/audit.py
++++ b/app/gui/pages/audit.py
+@@ -5,6 +5,7 @@
+ 
+ from app.gui.components import label, button, entry, combobox, panel
+ from app.gui.components.table import DataTable, TableColumn
++from app.gui.components.date_picker import DatePicker
+ from app.gui.pages.base import BasePage
+ from app.gui.pages.placeholder import PlaceholderPage
+ from app.gui.styles import BG, WHITE, INK, MUTED, SUCCESS, DANGER, NOTE_INK, NOTE
+@@ -73,17 +74,17 @@
+         date_fields = tk.Frame(filters, bg=WHITE)
+         date_fields.columnconfigure(0, weight=1)
+         date_fields.columnconfigure(2, weight=1)
+-        self.start_entry = entry(date_fields, theme, textvariable=self.start, width=11)
+-        self.end_entry = entry(date_fields, theme, textvariable=self.end, width=11)
++        self.start_entry = DatePicker(date_fields, theme, self.start, title="시작일 선택",
++                                      before_open=self._open_calendar)
++        self.end_entry = DatePicker(date_fields, theme, self.end, title="종료일 선택",
++                                    before_open=self._open_calendar)
+         self.start_entry.grid(row=0, column=0, sticky="ew")
+         label(date_fields, theme, "~", bg=WHITE).grid(row=0, column=1, padx=4)
+         self.end_entry.grid(row=0, column=2, sticky="ew")
+-        for widget in (self.start_entry, self.end_entry):
+-            widget.bind("<Return>", lambda e: self.refresh())
+         field(1, 2, "기간", date_fields)
+         controls = tk.Frame(filters, bg=WHITE)
+         controls.grid(row=2, column=0, columnspan=4, sticky="ew", padx=8, pady=(2, 8))
+-        label(controls, theme, "아이디·이름 부분 검색 | 날짜 YYYY-MM-DD (공란: 전체)", 
++        label(controls, theme, "아이디·이름 부분 검색 | 날짜 클릭 (공란: 전체)", 
+               bg=WHITE, font="small", fg=MUTED).pack(side="left")
+         self.reset_button = button(controls, "초기화", self.reset, variant="secondary")
+         self.reset_button.pack(side="right", padx=(4, 0))
+@@ -120,6 +121,25 @@
+         scroll.grid(row=1, column=1, sticky="ns")
+         self.detail_text.configure(yscrollcommand=scroll.set)
+         self._clear()
++
++    def _open_calendar(self, picker):
++        if not self._visible:
++            return False
++        try:
++            self.authorize_detail()
++        except AuthError:
++            self._close_calendars()
++            self._clear()
++            self.status_label.configure(text="감사 로그 접근 권한을 확인할 수 없습니다.", fg=DANGER)
++            return False
++        for widget in (self.start_entry, self.end_entry):
++            if widget is not picker:
++                widget.close()
++        return True
++
++    def _close_calendars(self):
++        self.start_entry.close()
++        self.end_entry.close()
+ 
+     def _detail(self, message):
+         self.detail_text.configure(state="normal")
+@@ -161,6 +181,7 @@
+         return True
+ 
+     def refresh(self):
++        self._close_calendars()
+         category = next((k for k, v in CATEGORIES.items() if v == self.category.get()), "")
+         action = next((k for k, v in EVENT_OPTIONS.items() if v == self.action.get()), "")
+         return self._load(AuditQuery(category, action, self.search.get(),
+@@ -202,6 +223,7 @@
+     def on_hide(self):
+         self._visible = False
+         if self.query_loader is not None:
++            self._close_calendars()
+             self._clear()
+ 
+     def on_close(self):
+--- a/app/infrastructure/system_clock.py
++++ b/app/infrastructure/system_clock.py
+@@ -15,6 +15,11 @@
+ 
+ def local_datetime(epoch: int) -> datetime:
+     return datetime.fromtimestamp(epoch, tz=KST)
++
++
++def today_kst():
++    """Current calendar date in the same time zone as attendance/audit displays."""
++    return datetime.now(KST).date()
+ 
+ 
+ @dataclass(frozen=True)
+--- a/app/services/admin_audit_query.py
++++ b/app/services/admin_audit_query.py
+@@ -12,7 +12,7 @@
+ 
+ from app.database.connection import get_connection
+ from app.database.schema_versions import schema_version
+-from app.infrastructure.system_clock import KST, local_datetime
++from app.infrastructure.system_clock import KST, local_datetime, today_kst
+ from app.models.audit import AuditActor
+ from app.models.auth import AdminPermissionDenied, SessionRequired, SUPER_ADMIN
+ from app.services.admin_session_access import AdminSessionAccess
+@@ -91,6 +91,9 @@
+         if type(self.page) is not int or not 0 <= self.page <= 10_000_000:
+             raise AuditQueryError("잘못된 조회 페이지입니다.")
+         first, last = _date(self.start), _date(self.end)
++        today = today_kst()
++        if any(day is not None and day > today for day in (first, last)):
++            raise AuditQueryError("오늘 이후의 날짜는 조회할 수 없습니다.")
+         if first and last and first > last:
+             raise AuditQueryError("시작일은 종료일보다 늦을 수 없습니다.")
+         def midnight(day):
+--- /dev/null
++++ b/tests/test_admin_audit_calendar.py
+@@ -0,0 +1,193 @@
++"""Date picker behavior and audit query guard; clock frozen in date-specific tests."""
++from datetime import date, datetime
++import unittest
++from unittest.mock import patch
++
++try:
++    import tkinter as tk
++except ImportError:
++    tk = None
++
++from app.gui.components.date_picker import (
++    MIN_DATE, MAX_DATE, allowed_month, calendar_days, initial_month, parse_selection, shift_month,
++)
++from app.infrastructure.system_clock import KST, today_kst
++from app.services.admin_audit_query import AuditQuery, AuditQueryError
++
++TODAY = date(2026, 12, 29)
++
++
++class CalendarModelTests(unittest.TestCase):
++    def test_future_days_grey_disabled_by_model(self):
++        days = {cell.day: cell for cell in calendar_days(TODAY, MIN_DATE, TODAY)}
++        for day in (date(2026, 12, 1), date(2026, 12, 28), TODAY):
++            self.assertTrue(days[day].selectable)
++        for day in (date(2026, 12, 30), date(2026, 12, 31), date(2027, 1, 1)):
++            self.assertFalse(days[day].selectable)
++        self.assertTrue(days[date(2026, 12, 30)].in_month)
++        self.assertFalse(days[date(2027, 1, 1)].in_month)
++        self.assertEqual(len(days), 42)
++
++    def test_sunday_first_and_adjacent_month(self):
++        cells = calendar_days(TODAY, MIN_DATE, TODAY)
++        self.assertEqual(cells[0].day, date(2026, 11, 29))
++        self.assertEqual(cells[0].day.weekday(), 6)
++        self.assertFalse(cells[0].selectable)
++        self.assertEqual(cells[1].day, date(2026, 11, 30))
++        self.assertFalse(cells[1].selectable)
++
++    def test_past_month_and_leap_year(self):
++        days = {cell.day: cell for cell in calendar_days(date(2024, 2, 1), MIN_DATE, TODAY)}
++        self.assertTrue(days[date(2024, 2, 29)].selectable)
++        self.assertFalse(days[date(2024, 3, 1)].selectable)
++        non_leap = {cell.day for cell in calendar_days(date(2023, 2, 1), MIN_DATE, TODAY)
++                    if cell.in_month}
++        self.assertEqual(len(non_leap), 28)
++
++    def test_month_year_navigation_and_date_limits(self):
++        dec = date(2026, 12, 1)
++        self.assertEqual(shift_month(dec, 1), date(2027, 1, 1))
++        self.assertEqual(shift_month(date(2026, 1, 1), -1), date(2025, 12, 1))
++        self.assertEqual(shift_month(dec, -12), date(2025, 12, 1))
++        self.assertTrue(allowed_month(shift_month(dec, -1), MIN_DATE, TODAY))
++        self.assertFalse(allowed_month(shift_month(dec, 1), MIN_DATE, TODAY))
++        self.assertFalse(allowed_month(shift_month(dec, 12), MIN_DATE, TODAY))
++        self.assertIsNone(shift_month(MIN_DATE, -1))
++        self.assertIsNone(shift_month(MAX_DATE, 1))
++        self.assertFalse(allowed_month(None, MIN_DATE, TODAY))
++
++    def test_selection_and_opening_month(self):
++        existing = date(2023, 5, 19)
++        self.assertEqual(parse_selection(existing.isoformat(), MIN_DATE, TODAY), existing)
++        self.assertEqual(initial_month(existing, TODAY, MIN_DATE, TODAY), date(2023, 5, 1))
++        for value in ("", "20261229", "bad", "2026-02-30", "2027-01-01", "1969-12-31"):
++            self.assertIsNone(parse_selection(value, MIN_DATE, TODAY))
++        self.assertEqual(initial_month(None, TODAY, MIN_DATE, TODAY), date(2026, 12, 1))
++        self.assertEqual(initial_month(date(2027, 1, 1), TODAY, MIN_DATE, TODAY), date(2026, 12, 1))
++
++    def test_custom_range_and_clock_backwards(self):
++        earliest = date(2026, 12, 20)
++        cells = {cell.day: cell for cell in calendar_days(TODAY, earliest, date(2026, 12, 25))}
++        self.assertFalse(cells[date(2026, 12, 19)].selectable)
++        self.assertTrue(cells[earliest].selectable)
++        self.assertTrue(cells[date(2026, 12, 25)].selectable)
++        self.assertFalse(cells[TODAY].selectable)
++        self.assertFalse(allowed_month(date(2026, 12, 1), earliest, date(2026, 12, 19)))
++
++    def test_kst_date_at_utc_boundary(self):
++        with patch("app.infrastructure.system_clock.datetime") as clock:
++            # 2026-12-28 15:00 UTC is 2026-12-29 00:00 KST.
++            clock.now.return_value = datetime(2026, 12, 29, tzinfo=KST)
++            self.assertEqual(today_kst(), TODAY)
++            clock.now.assert_called_once_with(KST)
++
++
++@patch("app.services.admin_audit_query.today_kst", return_value=TODAY)
++class AuditDateFilterTests(unittest.TestCase):
++    def test_future_start_or_end_rejected(self, _today):
++        for kwargs in ({"start":"2026-12-30"}, {"end":"2027-01-01"},
++                       {"start":"2026-12-29","end":"2026-12-31"}):
++            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(AuditQueryError, "오늘 이후"):
++                AuditQuery(**kwargs).filters()
++
++    def test_today_is_inclusive_at_kst_midnight(self, _today):
++        result = AuditQuery(start="2026-12-29", end="2026-12-29").filters()
++        self.assertEqual(result["start_at"], int(datetime(2026, 12, 29, tzinfo=KST).timestamp()))
++        # The exclusive end timestamp can be tomorrow 00:00: the selected
++        # end date is still today, and all of today's logs are included.
++        self.assertEqual(result["end_at"], int(datetime(2026, 12, 30, tzinfo=KST).timestamp()))
++
++    def test_blank_start_end_and_reverse_range(self, _today):
++        result = AuditQuery().filters()
++        self.assertIsNone(result["start_at"])
++        self.assertIsNone(result["end_at"])
++        with self.assertRaisesRegex(AuditQueryError, "시작일"):
++            AuditQuery(start="2026-12-29", end="2026-12-28").filters()
++
++    def test_future_changes_to_allowed_on_next_day(self, mocked_today):
++        query = AuditQuery(end="2026-12-30")
++        with self.assertRaises(AuditQueryError):
++            query.filters()
++        mocked_today.return_value = date(2026, 12, 30)
++        self.assertIsNotNone(query.filters()["end_at"])
++
++
++@unittest.skipIf(tk is None, "Tkinter unavailable")
++class CalendarRealGuiTests(unittest.TestCase):
++    def setUp(self):
++        try:
++            self.root = tk.Tk()
++        except tk.TclError:
++            self.skipTest("No graphical display")
++        self.addCleanup(self.root.destroy)
++        from app.gui.theme import Theme
++        from app.gui.components.date_picker import DatePicker
++        self.today = TODAY
++        self.value = tk.StringVar(self.root, "")
++        self.picker = DatePicker(self.root, Theme(self.root), self.value,
++                                 today=lambda: self.today, max_date=lambda: self.today)
++        self.picker.pack(padx=10, pady=10)
++        self.root.update()
++
++    def test_open_click_future_disabled_and_today_selected(self):
++        self.picker.field.event_generate("<Button-1>", x=4, y=4)
++        self.root.update()
++        popup = self.picker.popup
++        self.assertIsNotNone(popup)
++        self.assertEqual(self.picker.field.cget("state"), "readonly")
++        for day in (date(2026, 12, 30), date(2026, 12, 31), date(2027, 1, 1)):
++            widget = popup.day_buttons[day]
++            self.assertEqual(widget.cget("state"), "disabled")
++            widget.invoke()
++            self.assertEqual(self.value.get(), "")
++        self.assertEqual(popup.nav_buttons[1].cget("state"), "disabled")
++        self.assertFalse(popup.choose(date(2027, 1, 1)))
++        popup.day_buttons[TODAY].invoke()
++        self.root.update()
++        self.assertEqual(self.value.get(), TODAY.isoformat())
++        self.assertIsNone(self.picker.popup)
++        self.assertIsNone(self.root.grab_current())
++
++    def test_previous_month_existing_value_clear_and_close(self):
++        popup = self.picker.open()
++        self.assertTrue(popup.navigate(-1))
++        selected = date(2026, 11, 30)
++        popup.day_buttons[selected].invoke()
++        self.assertEqual(self.value.get(), selected.isoformat())
++        popup = self.picker.open()
++        self.assertEqual(popup.month, date(2026, 11, 1))
++        popup.clear_button.invoke()
++        self.assertEqual(self.value.get(), "")
++        self.assertIsNone(self.picker.popup)
++        popup = self.picker.open()
++        popup.destroy()
++        self.assertIsNone(self.picker.popup)
++        self.assertIsNone(self.root.grab_current())
++
++    def test_clock_rollover_and_backward_correction(self):
++        popup = self.picker.open()
++        self.today = date(2026, 12, 30)
++        popup._refresh_limits()
++        self.assertEqual(popup.day_buttons[self.today].cget("state"), "normal")
++        self.today = TODAY
++        self.assertFalse(popup.choose(date(2026, 12, 30)))
++        self.assertEqual(popup.day_buttons[date(2026, 12, 30)].cget("state"), "disabled")
++        self.assertEqual(self.value.get(), "")
++        self.today = date(2027, 1, 1)
++        popup._refresh_limits()
++        self.assertTrue(popup.navigate(1))
++        self.assertEqual(popup.month, date(2027, 1, 1))
++        popup.today_button.invoke()
++        self.assertEqual(self.value.get(), "2027-01-01")
++
++    def test_destroy_owner_cancels_popup_and_grab(self):
++        popup = self.picker.open()
++        self.picker.destroy()
++        self.root.update()
++        self.assertFalse(popup.winfo_exists())
++        self.assertIsNone(popup._job)
++        self.assertIsNone(self.root.grab_current())
++
++
++if __name__ == "__main__":
++    unittest.main()
+--- a/tests/test_admin_audit_view.py
++++ b/tests/test_admin_audit_view.py
+@@ -1,6 +1,6 @@
+ """STEP 18.10.1: query, safe projection, permissions, real Tk lifecycle."""
+ from contextlib import closing
+-from datetime import datetime
++from datetime import date, datetime
+ import sqlite3
+ import unittest
+ from unittest.mock import patch
+@@ -105,7 +105,8 @@
+         self.assertEqual(row.actor, "SYSTEM (시스템)")
+         self.assertEqual(self.rows(action="LOGIN_FAILED", search="owner"), ())
+ 
+-    def test_kst_inclusive_range_and_combined_filters(self):
++    @patch("app.services.admin_audit_query.today_kst", return_value=date(2026, 12, 29))
++    def test_kst_inclusive_range_and_combined_filters(self, _today):
+         start = int(datetime(2026, 12, 28, tzinfo=KST).timestamp())
+         end = int(datetime(2026, 12, 29, tzinfo=KST).timestamp())
+         for at in (start-1, start, end-1, end):
+@@ -124,6 +125,13 @@
+         ):
+             with self.subTest(kwargs=kwargs), self.assertRaises(AuditQueryError):
+                 self.load(**kwargs)
++
++    @patch("app.services.admin_audit_query.today_kst", return_value=date(2026, 12, 29))
++    def test_future_date_blocked_before_audit_db_read(self, _today):
++        with patch("app.services.admin_audit_query.get_connection") as opener:
++            with self.assertRaises(AuditQueryError):
++                self.load(end="2027-01-01")
++            opener.assert_not_called()
+ 
+     def test_branch_and_category_isolation(self):
+         self.write("INSERT INTO branches(branch_id,branch_code,name) VALUES('other','OTHER','Other')")
+@@ -283,6 +291,47 @@
+         self.assertTrue(app.show_page("audit"))
+         self.assertTrue(page.table.tree.get_children())
+ 
++    def test_calendar_filters_range_and_page_hide_closes_popup(self):
++        app = self.login()
++        page = app.pages["audit"]
++        today = date(2026, 12, 29)
++        for picker in (page.start_entry, page.end_entry):
++            picker.today = lambda: today
++            picker.max_date = lambda: today
++        at = int(datetime(2026, 12, 28, 12, tzinfo=KST).timestamp())
++        event_id = self.add_event(at=at)
++        self.add_event(at=at - 86400)
++        page.action.set("로그인 실패")
++        chosen = date(2026, 12, 28)
++        page.start_entry.open().day_buttons[chosen].invoke()
++        page.end_entry.open().day_buttons[chosen].invoke()
++        with patch("app.services.admin_audit_query.today_kst", return_value=today):
++            page.search_button.invoke()
++        self.assertEqual(page.table.tree.get_children(), (event_id,))
++        self.assertEqual(page.start.get(), chosen.isoformat())
++        self.assertEqual(page.end.get(), chosen.isoformat())
++        open_popup = page.end_entry.open()
++        self.assertTrue(app.show_page("home"))
++        self.root.update()
++        self.assertFalse(open_popup.winfo_exists())
++        self.assertIsNone(self.root.grab_current())
++        self.assertIsNone(page.end_entry.popup)
++        self.assertTrue(app.show_page("audit"))
++        page.reset_button.invoke()
++        self.assertEqual((page.start.get(), page.end.get()), ("", ""))
++
++    def test_calendar_closes_on_expired_session(self):
++        app = self.login()
++        page = app.pages["audit"]
++        popup = page.start_entry.open()
++        self.assertIsNotNone(popup)
++        self.elapsed += 11
++        self.controller._check_session(self.controller._session_access)
++        self.root.update()
++        self.assertIsNone(self.controller.app)
++        self.assertFalse(popup.winfo_exists())
++        self.assertIsNone(self.root.grab_current())
++
+     def test_ordinary_route_hidden_direct_access_blocked_without_logout(self):
+         app = self.login("manager", NEW_PASSWORD)
+         self.assertEqual(app.active_key,"home")

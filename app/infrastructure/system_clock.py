@@ -17,6 +17,11 @@ def local_datetime(epoch: int) -> datetime:
     return datetime.fromtimestamp(epoch, tz=KST)
 
 
+def today_kst():
+    """Current calendar date in the same time zone as attendance/audit displays."""
+    return datetime.now(KST).date()
+
+
 @dataclass(frozen=True)
 class ClockDecision:
     quality: str = "LOCAL"

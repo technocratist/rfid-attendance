@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from app.gui.components import label, button, entry, combobox, panel
 from app.gui.components.table import DataTable, TableColumn
+from app.gui.components.date_picker import DatePicker
 from app.gui.pages.base import BasePage
 from app.gui.pages.placeholder import PlaceholderPage
 from app.gui.styles import BG, WHITE, INK, MUTED, SUCCESS, DANGER, NOTE_INK, NOTE
@@ -73,17 +74,17 @@ class AuditPage(PlaceholderPage):
         date_fields = tk.Frame(filters, bg=WHITE)
         date_fields.columnconfigure(0, weight=1)
         date_fields.columnconfigure(2, weight=1)
-        self.start_entry = entry(date_fields, theme, textvariable=self.start, width=11)
-        self.end_entry = entry(date_fields, theme, textvariable=self.end, width=11)
+        self.start_entry = DatePicker(date_fields, theme, self.start, title="시작일 선택",
+                                      before_open=self._open_calendar)
+        self.end_entry = DatePicker(date_fields, theme, self.end, title="종료일 선택",
+                                    before_open=self._open_calendar)
         self.start_entry.grid(row=0, column=0, sticky="ew")
         label(date_fields, theme, "~", bg=WHITE).grid(row=0, column=1, padx=4)
         self.end_entry.grid(row=0, column=2, sticky="ew")
-        for widget in (self.start_entry, self.end_entry):
-            widget.bind("<Return>", lambda e: self.refresh())
         field(1, 2, "기간", date_fields)
         controls = tk.Frame(filters, bg=WHITE)
         controls.grid(row=2, column=0, columnspan=4, sticky="ew", padx=8, pady=(2, 8))
-        label(controls, theme, "아이디·이름 부분 검색 | 날짜 YYYY-MM-DD (공란: 전체)", 
+        label(controls, theme, "아이디·이름 부분 검색 | 날짜 클릭 (공란: 전체)", 
               bg=WHITE, font="small", fg=MUTED).pack(side="left")
         self.reset_button = button(controls, "초기화", self.reset, variant="secondary")
         self.reset_button.pack(side="right", padx=(4, 0))
@@ -120,6 +121,25 @@ class AuditPage(PlaceholderPage):
         scroll.grid(row=1, column=1, sticky="ns")
         self.detail_text.configure(yscrollcommand=scroll.set)
         self._clear()
+
+    def _open_calendar(self, picker):
+        if not self._visible:
+            return False
+        try:
+            self.authorize_detail()
+        except AuthError:
+            self._close_calendars()
+            self._clear()
+            self.status_label.configure(text="감사 로그 접근 권한을 확인할 수 없습니다.", fg=DANGER)
+            return False
+        for widget in (self.start_entry, self.end_entry):
+            if widget is not picker:
+                widget.close()
+        return True
+
+    def _close_calendars(self):
+        self.start_entry.close()
+        self.end_entry.close()
 
     def _detail(self, message):
         self.detail_text.configure(state="normal")
@@ -161,6 +181,7 @@ class AuditPage(PlaceholderPage):
         return True
 
     def refresh(self):
+        self._close_calendars()
         category = next((k for k, v in CATEGORIES.items() if v == self.category.get()), "")
         action = next((k for k, v in EVENT_OPTIONS.items() if v == self.action.get()), "")
         return self._load(AuditQuery(category, action, self.search.get(),
@@ -202,6 +223,7 @@ class AuditPage(PlaceholderPage):
     def on_hide(self):
         self._visible = False
         if self.query_loader is not None:
+            self._close_calendars()
             self._clear()
 
     def on_close(self):

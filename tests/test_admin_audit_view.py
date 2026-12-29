@@ -1,6 +1,6 @@
 """STEP 18.10.1: query, safe projection, permissions, real Tk lifecycle."""
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -105,7 +105,8 @@ class AuditQueryTests(AuditViewFixture):
         self.assertEqual(row.actor, "SYSTEM (시스템)")
         self.assertEqual(self.rows(action="LOGIN_FAILED", search="owner"), ())
 
-    def test_kst_inclusive_range_and_combined_filters(self):
+    @patch("app.services.admin_audit_query.today_kst", return_value=date(2026, 12, 29))
+    def test_kst_inclusive_range_and_combined_filters(self, _today):
         start = int(datetime(2026, 12, 28, tzinfo=KST).timestamp())
         end = int(datetime(2026, 12, 29, tzinfo=KST).timestamp())
         for at in (start-1, start, end-1, end):
@@ -124,6 +125,13 @@ class AuditQueryTests(AuditViewFixture):
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(AuditQueryError):
                 self.load(**kwargs)
+
+    @patch("app.services.admin_audit_query.today_kst", return_value=date(2026, 12, 29))
+    def test_future_date_blocked_before_audit_db_read(self, _today):
+        with patch("app.services.admin_audit_query.get_connection") as opener:
+            with self.assertRaises(AuditQueryError):
+                self.load(end="2027-01-01")
+            opener.assert_not_called()
 
     def test_branch_and_category_isolation(self):
         self.write("INSERT INTO branches(branch_id,branch_code,name) VALUES('other','OTHER','Other')")
@@ -282,6 +290,47 @@ class AuditRealGuiTests(AuditViewFixture):
         self.assertFalse(page._rows)
         self.assertTrue(app.show_page("audit"))
         self.assertTrue(page.table.tree.get_children())
+
+    def test_calendar_filters_range_and_page_hide_closes_popup(self):
+        app = self.login()
+        page = app.pages["audit"]
+        today = date(2026, 12, 29)
+        for picker in (page.start_entry, page.end_entry):
+            picker.today = lambda: today
+            picker.max_date = lambda: today
+        at = int(datetime(2026, 12, 28, 12, tzinfo=KST).timestamp())
+        event_id = self.add_event(at=at)
+        self.add_event(at=at - 86400)
+        page.action.set("로그인 실패")
+        chosen = date(2026, 12, 28)
+        page.start_entry.open().day_buttons[chosen].invoke()
+        page.end_entry.open().day_buttons[chosen].invoke()
+        with patch("app.services.admin_audit_query.today_kst", return_value=today):
+            page.search_button.invoke()
+        self.assertEqual(page.table.tree.get_children(), (event_id,))
+        self.assertEqual(page.start.get(), chosen.isoformat())
+        self.assertEqual(page.end.get(), chosen.isoformat())
+        open_popup = page.end_entry.open()
+        self.assertTrue(app.show_page("home"))
+        self.root.update()
+        self.assertFalse(open_popup.winfo_exists())
+        self.assertIsNone(self.root.grab_current())
+        self.assertIsNone(page.end_entry.popup)
+        self.assertTrue(app.show_page("audit"))
+        page.reset_button.invoke()
+        self.assertEqual((page.start.get(), page.end.get()), ("", ""))
+
+    def test_calendar_closes_on_expired_session(self):
+        app = self.login()
+        page = app.pages["audit"]
+        popup = page.start_entry.open()
+        self.assertIsNotNone(popup)
+        self.elapsed += 11
+        self.controller._check_session(self.controller._session_access)
+        self.root.update()
+        self.assertIsNone(self.controller.app)
+        self.assertFalse(popup.winfo_exists())
+        self.assertIsNone(self.root.grab_current())
 
     def test_ordinary_route_hidden_direct_access_blocked_without_logout(self):
         app = self.login("manager", NEW_PASSWORD)
