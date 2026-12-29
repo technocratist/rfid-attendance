@@ -1,6 +1,13 @@
 """Employee records and validated service inputs, independent of Tkinter."""
 from dataclasses import dataclass
 
+EMPLOYEE_POSITIONS = ("아르바이트", "계약직", "정규직")
+WORKPLACES = {
+    "SS_GN1": "슈퍼스타코인 강남 1호점",
+    "SS_GN2": "슈퍼스타코인 강남 2호점",
+    "BT_GN1": "벌툰 강남 1호점",
+    "BT_GN2": "벌툰 강남 2호점",
+}
 EMPLOYEE_STATUSES = frozenset({"ACTIVE", "INACTIVE", "RESIGNED"})
 
 
@@ -13,6 +20,7 @@ class EmployeeInput:
     position: str | None = None
     status: str = "ACTIVE"
     resigned_on: str | None = None
+    workplace_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -30,10 +38,13 @@ class Employee:
     created_at: int
     updated_at: int
     revision: int
+    workplace_code: str | None = None
+    deleted_at: int | None = None
+    deleted_by: str | None = None
 
     def as_input(self):
         return EmployeeInput(self.employee_code, self.name, self.hired_on,
-                             self.phone, self.position, self.status, self.resigned_on)
+                             self.phone, self.position, self.status, self.resigned_on, self.workplace_code)
 
 
 @dataclass(frozen=True)

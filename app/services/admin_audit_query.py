@@ -14,6 +14,7 @@ from app.database.connection import get_connection
 from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 from app.infrastructure.system_clock import KST, local_datetime, today_kst
 from app.models.audit import AuditActor
+from app.models.employee import WORKPLACES
 from app.models.auth import AdminPermissionDenied, SessionRequired, SUPER_ADMIN
 from app.services.admin_session_access import AdminSessionAccess
 from app.services.audit_service import AuditService
@@ -50,13 +51,14 @@ FIELD_LABELS = {
     "display_name": "이름", "password_hash": "비밀번호 (값 비공개)",
 }
 EMPLOYEE_REASONS = {s: s for s in (
-    "직원 신규 등록", "직원 기본 정보 수정", "직원 재직 상태 변경",
+    "직원 신규 등록", "직원 기본 정보 수정", "직원 재직 상태 변경", "직원 논리적 삭제",
 )}
 EMPLOYEE_FIELD_LABELS = {
     "employee_code": "사번 (값 비공개)", "name": "이름 (값 비공개)",
     "phone": "전화번호 (값 비공개)", "position": "직책 (값 비공개)",
     "hired_on": "입사일", "resigned_on": "퇴직일", "status": "재직 상태",
-    "branch_id": "소속 지점",
+    "branch_id": "단말기 지점", "workplace_code": "소속 지점",
+    "deleted_at": "삭제 시각", "deleted_by": "삭제 관리자",
 }
 EMPLOYEE_STATUS_LABELS = {"ACTIVE": "재직", "INACTIVE": "휴직 / 비활성", "RESIGNED": "퇴직"}
 PAGE_SIZE = 100
@@ -208,6 +210,15 @@ def _employee_snapshot(raw):
     status = obj.get("status")
     if isinstance(status, str) and status in EMPLOYEE_STATUS_LABELS:
         fields.append("재직 상태: " + EMPLOYEE_STATUS_LABELS[status])
+    workplace = obj.get("workplace_code")
+    if isinstance(workplace, str) and workplace in WORKPLACES:
+        fields.append("소속 지점: " + WORKPLACES[workplace])
+    if "deleted_at" in obj:
+        stamp = obj["deleted_at"]
+        if stamp is None:
+            fields.append("삭제 여부: 아니오")
+        elif type(stamp) is int and stamp > 0:
+            fields.append("삭제 여부: 예")
     for key in ("hired_on", "resigned_on"):
         if key not in obj:
             continue
@@ -239,6 +250,8 @@ def _project(log, accounts):
                          "UPDATE": ("직원 정보 변경", "warning")}.get(
                              log.action, ("기타 이벤트", "warning"))
         reason = EMPLOYEE_REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
+        if reason == "직원 논리적 삭제":
+            event, status = "직원 삭제", "warning"
     else:
         target = _identity(log.target_id, accounts)
         reason = REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")

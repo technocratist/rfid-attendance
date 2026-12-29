@@ -1,4 +1,5 @@
 """Read-only branch-scoped aggregate query; no DDL, changes, or commits."""
+from app.database.schema_versions import schema_version
 from app.models.dashboard import DashboardSummary, kst_day_bounds
 
 
@@ -13,12 +14,13 @@ class DashboardRepository:
         # Each subquery is correlated only to the authenticated branch.
         # DISTINCT is intentional: multiple shifts on the same civil day count
         # one employee, including checkouts from yesterday's overnight shift.
-        row = self.conn.execute("""
+        visible = " AND e.deleted_at IS NULL" if schema_version(self.conn) == 4 else ""
+        row = self.conn.execute(f"""
             SELECT b.branch_code, b.name,
               (SELECT count(*) FROM employees e
-               WHERE e.branch_id=b.branch_id) AS total_employees,
+               WHERE e.branch_id=b.branch_id{visible}) AS total_employees,
               (SELECT count(*) FROM employees e
-               WHERE e.branch_id=b.branch_id AND e.status='ACTIVE'
+               WHERE e.branch_id=b.branch_id{visible} AND e.status='ACTIVE'
                  AND e.hired_on<=:today AND (e.resigned_on IS NULL OR e.resigned_on>=:today)) AS active_employees,
               (SELECT count(DISTINCT r.employee_id) FROM attendance_records r
                WHERE r.branch_id=b.branch_id AND r.status<>'VOID'

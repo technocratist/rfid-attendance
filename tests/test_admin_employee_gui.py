@@ -51,7 +51,7 @@ class EmployeeAuditTests(Fixture):
     def test_create_edit_status_and_safe_audit_projection(self):
         e = self.service.register(DATA)
         e = self.service.update(e.employee_id, replace(e.as_input(), name="Private Other",
-                                employee_code="PRIVATECODE", phone="01098765432", position="PRIVATEPOSITION"),
+                                employee_code="PRIVATECODE", phone="01098765432", position="계약직"),
                                 expected_revision=e.revision)
         e = self.service.update(e.employee_id, replace(e.as_input(), status="INACTIVE"),
                                 expected_revision=e.revision)
@@ -71,7 +71,7 @@ class EmployeeAuditTests(Fixture):
         self.assertTrue(any("전화번호 (값 비공개)" in r.detail for r in rows))
         stored = self.query("SELECT before_json,after_json,reason FROM audit_logs WHERE target_table='employees'")
         for secret in (DATA.name, DATA.phone, "01012340000", "Private Other",
-                       "PRIVATECODE", "01098765432", "PRIVATEPOSITION", DATA.employee_code):
+                       "PRIVATECODE", "010-9876-5432", "계약직", DATA.employee_code):
             self.assertNotIn(secret, repr(stored))
             self.assertNotIn(secret, repr(rows))
 
@@ -139,7 +139,7 @@ class EmployeePageLogicTests(unittest.TestCase):
         self.form = self.page.form
         self.form.saving = False
         self.form.employee = None
-        self.form.data.return_value = DATA
+        self.form.data.return_value = replace(DATA, workplace_code="SS_GN1")
         self.page._close_form = Mock()
         self.page.keyword = Mock()
         self.page.status = Mock()
@@ -157,7 +157,7 @@ class EmployeePageLogicTests(unittest.TestCase):
         with patch("app.gui.pages.employees.confirm_save", return_value=True):
             self.assertTrue(self.page.save())
         from app.services.employee_policy import normalize_employee
-        self.page.operation.assert_called_once_with("register", normalize_employee(DATA))
+        self.page.operation.assert_called_once_with("register", normalize_employee(replace(DATA, workplace_code="SS_GN1")))
         self.page._close_form.assert_called_once()
         self.page.keyword.set.assert_called_once_with(DATA.employee_code)
 
@@ -204,7 +204,7 @@ class EmployeePageLogicTests(unittest.TestCase):
 
 @unittest.skipIf(tk is None, "Tkinter unavailable")
 class EmployeeRealGuiTests(Fixture):
-    VERSION = 3
+    VERSION = 4
 
     def setUp(self):
         super().setUp()
@@ -239,7 +239,7 @@ class EmployeeRealGuiTests(Fixture):
 
     def fill(self, form, *, code="G001", name="Test Employee"):
         for key, value in (("employee_code", code), ("name", name), ("phone", "010-1234-5678"),
-                           ("position", "직원"), ("hired_on", "2026-01-01")):
+                           ("position", "아르바이트"), ("workplace_code", "슈퍼스타코인 강남 1호점"), ("hired_on", "2026-01-01")):
             form.values[key].set(value)
 
     def rows(self):
@@ -256,7 +256,7 @@ class EmployeeRealGuiTests(Fixture):
         app, page = self.login()
         page.new_button.invoke()
         form = page.form
-        self.assertEqual(str(form.fields["branch"].cget("state")), "readonly")
+        self.assertEqual(str(form.fields["workplace_code"].cget("state")), "readonly")
         self.assertEqual(form.values["status"].get(), "재직")
         self.fill(form)
         with patch("app.gui.pages.employees.confirm_save", return_value=False):
@@ -268,7 +268,7 @@ class EmployeeRealGuiTests(Fixture):
         self.fill(page.form)
         with patch("app.gui.pages.employees.confirm_save", return_value=True):
             self.assertTrue(page.save())
-        self.assertEqual(self.rows(), [("G001","Test Employee","01012345678","직원","ACTIVE",None,1)])
+        self.assertEqual(self.rows(), [("G001","Test Employee","010-1234-5678","아르바이트","ACTIVE",None,1)])
         form = self.select(page)
         form.values["name"].set("Changed")
         with patch("app.gui.pages.employees.confirm_save", return_value=True):
@@ -281,6 +281,34 @@ class EmployeeRealGuiTests(Fixture):
         self.assertTrue(audit.refresh())
         self.assertEqual(len(audit.table.tree.get_children()), 2)
         self.assertNotIn("Changed", repr(audit._rows))
+
+    def test_profile_dropdown_phone_validation_and_delete(self):
+        from app.models.employee import EMPLOYEE_POSITIONS, WORKPLACES
+        _, page = self.login()
+        page.open_new()
+        form = page.form
+        self.assertEqual(tuple(form.fields["position"]["values"]), EMPLOYEE_POSITIONS)
+        self.assertEqual(tuple(form.fields["workplace_code"]["values"]), tuple(WORKPLACES.values()))
+        self.fill(form)
+        form.values["phone"].set("01000000000000")
+        with patch("app.gui.pages.employees.confirm_save") as confirm:
+            self.assertFalse(page.save())
+        confirm.assert_not_called()
+        form.values["phone"].set("08012345678")
+        with patch("app.gui.pages.employees.confirm_save", return_value=True):
+            self.assertTrue(page.save())
+        self.assertEqual(self.rows()[0][2], "080-1234-5678")
+        self.assertEqual(self.query("SELECT workplace_code FROM employees"), [("SS_GN1",)])
+        row, = page.table.tree.get_children()
+        page.table.tree.selection_set(row)
+        self.root.update()
+        with patch("app.gui.pages.employees.confirm_delete", return_value=False):
+            self.assertFalse(page.delete_selected())
+        self.assertEqual(len(page.table.tree.get_children()), 1)
+        with patch("app.gui.pages.employees.confirm_delete", return_value=True):
+            self.assertTrue(page.delete_selected())
+        self.assertFalse(page.table.tree.get_children())
+        self.assertEqual(self.query("SELECT count(*) FROM employees WHERE deleted_at IS NOT NULL"), [(1,)])
 
     def test_validation_duplicate_and_conflict(self):
         app, page = self.login()

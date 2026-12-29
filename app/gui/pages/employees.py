@@ -7,7 +7,7 @@ import tkinter as tk
 
 from app.gui.components import label, button, entry, combobox, panel
 from app.gui.components.date_picker import DatePicker, MAX_DATE
-from app.gui.components.dialogs import confirm_save
+from app.gui.components.dialogs import confirm_save, confirm_delete
 from app.gui.components.table import DataTable, TableColumn
 from app.gui.components.widgets import set_invalid
 from app.gui.pages.base import BasePage
@@ -15,17 +15,19 @@ from app.gui.pages.placeholder import PlaceholderPage
 from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS, NOTE_INK
 from app.infrastructure.system_clock import today_kst
 from app.models.auth import AuthError
-from app.models.employee import EmployeeInput, EmployeeError, EmployeeValidationError, EmployeeConflict
+from app.models.employee import EmployeeInput, EmployeeError, EmployeeValidationError, EmployeeConflict, EMPLOYEE_POSITIONS, WORKPLACES
 from app.services.employee_policy import normalize_employee
 
 STATUSES = {"ACTIVE": "재직", "INACTIVE": "휴직 / 비활성", "RESIGNED": "퇴직"}
 STATUS_CODES = {label: code for code, label in STATUSES.items()}
+WORKPLACE_CODES = {label: code for code, label in WORKPLACES.items()}
 ALL_STATUS = "전체"
 PAGE_LIMIT = 50
 COLUMNS = (
     TableColumn("code", "사번", 105, 70),
     TableColumn("name", "이름", 135, 80),
     TableColumn("position", "직책", 125, 75),
+    TableColumn("workplace", "소속 지점", 195, 95),
     TableColumn("status", "재직 상태", 115, 80),
 )
 
@@ -59,6 +61,10 @@ class EmployeeForm(tk.Frame):
                                     max_date=lambda: MAX_DATE, before_open=before_calendar)
                 self.pickers.append(widget)
                 self.fields[key] = widget.field
+            elif kind in ("position", "workplace"):
+                options = EMPLOYEE_POSITIONS if kind == "position" else tuple(WORKPLACES.values())
+                widget = combobox(body, theme, values=options, textvariable=variable, width=12)
+                self.fields[key] = widget
             elif kind == "status":
                 widget = combobox(body, theme, values=STATUSES.values(), textvariable=variable, width=12)
                 if employee is None:
@@ -74,8 +80,8 @@ class EmployeeForm(tk.Frame):
         field("employee_code", "사번 *", data.employee_code, 0, 0)
         field("name", "이름 *", data.name, 0, 2)
         field("phone", "전화번호", data.phone, 1, 0)
-        field("position", "직책", data.position, 1, 2)
-        field("branch", "소속 지점", f"{branch[0]} · {branch[1]}", 2, 0, kind="readonly")
+        field("position", "직책", data.position, 1, 2, kind="position")
+        field("workplace_code", "소속 지점 *", WORKPLACES.get(data.workplace_code, ""), 2, 0, kind="workplace")
         field("hired_on", "입사일 *", data.hired_on, 2, 2, kind="date")
         field("status", "재직 상태", STATUSES.get(data.status, data.status), 3, 0, kind="status")
         field("resigned_on", "퇴직일", data.resigned_on, 3, 2, kind="date")
@@ -108,7 +114,8 @@ class EmployeeForm(tk.Frame):
         return EmployeeInput(v["employee_code"].get(), v["name"].get(), v["hired_on"].get(),
                              v["phone"].get(), v["position"].get(),
                              STATUS_CODES.get(v["status"].get(), ""),
-                             v["resigned_on"].get())
+                             v["resigned_on"].get(),
+                             WORKPLACE_CODES.get(v["workplace_code"].get(), v["workplace_code"].get()))
 
     def set_error(self, message="", field=None):
         self.error.configure(text=message)
@@ -139,6 +146,7 @@ class EmployeesPage(PlaceholderPage):
         self._offset = self._total = 0
         self._filters = ("", None)
         self.form = None
+        self._delete_pending = None
         if operation is None:
             # Legacy / context-free navigation remains data-free.
             super().__init__(parent, theme, spec, navigate)
@@ -173,8 +181,10 @@ class EmployeesPage(PlaceholderPage):
         self.search_button.grid(row=0, column=2)
         self.edit_button = button(filters, "선택 직원 수정", self.open_selected, variant="secondary")
         self.edit_button.grid(row=0, column=3, padx=(5,0))
+        self.delete_button = button(filters, "직원 삭제", self.delete_selected, variant="danger")
+        self.delete_button.grid(row=0, column=4, padx=(5,0))
         label(filters, theme, "이름 · 사번 · 전화번호 · 직책 검색", font="small", fg=MUTED).grid(
-            row=1, column=0, columnspan=4, sticky="w", pady=(3,0))
+            row=1, column=0, columnspan=5, sticky="w", pady=(3,0))
         self.table = DataTable(self.list_panel, COLUMNS, height=5)
         self.table.grid(row=2, column=0, sticky="nsew")
         self.table.tree.bind("<<TreeviewSelect>>", self._selection_changed, add="+")
@@ -203,6 +213,7 @@ class EmployeesPage(PlaceholderPage):
             widget.state(["!disabled" if permitted else "disabled"])
         enable(self.new_button, ready)
         enable(self.edit_button, ready and any(i in self._rows for i in self.table.selected_ids()))
+        enable(self.delete_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
         enable(self.prev_button, ready and self._offset > 0)
         enable(self.next_button, ready and self._offset + PAGE_LIMIT < self._total)
         # Leave refresh enabled for a corrected/migrated DB, while visible.
@@ -244,7 +255,7 @@ class EmployeesPage(PlaceholderPage):
         self._clear_list()
         try:
             self._branch = self.operation("branch_info")
-            self.branch_label.configure(text="소속 지점: " + self._branch[0])
+            self.branch_label.configure(text="출퇴근 DB 지점: " + self._branch[0])
             result = self.operation("search", keyword=keyword, status=status,
                                     limit=PAGE_LIMIT, offset=offset)
             # If a concurrent update shrank the last page, return to the first.
@@ -265,7 +276,7 @@ class EmployeesPage(PlaceholderPage):
         self._filters = (keyword, status)
         self._offset, self._total = result.offset, result.total
         self._rows = {row.employee_id: row for row in result.items}
-        self.table.set_rows((r.employee_id, (r.employee_code, r.name, r.position,
+        self.table.set_rows((r.employee_id, (r.employee_code, r.name, r.position, WORKPLACES.get(r.workplace_code, "미지정"),
                              STATUSES.get(r.status, "확인 필요"))) for r in result.items)
         for r in result.items:
             self.table.tree.item(r.employee_id, tags=(r.status,))
@@ -322,6 +333,48 @@ class EmployeesPage(PlaceholderPage):
             return False
         return self._open_form(employee)
 
+    def delete_selected(self):
+        if not self._live() or self.form is not None or self._delete_pending is not None:
+            return False
+        ids = self.table.selected_ids()
+        employee = self._rows.get(ids[0]) if ids else None
+        if employee is None:
+            return False
+        token = object()
+        self._delete_pending = token
+        self._buttons()
+        try:
+            self.authorize()
+            if not confirm_delete(self, self.theme, "선택한 직원을 삭제하시겠습니까? 목록과 RFID 처리에서 제외되며 기존 근무·급여 이력은 보존됩니다."):
+                return False
+            if not self._live() or self._delete_pending is not token or self.form is not None:
+                return False
+            self.authorize()
+            self.operation("delete", employee.employee_id, expected_revision=employee.revision)
+        except AuthError:
+            if self._live():
+                self._auth_failed()
+            return False
+        except EmployeeError as exc:
+            if self._live():
+                self._message(str(exc), DANGER)
+            return False
+        except Exception:
+            if self._live():
+                self._message("삭제 여부를 확인할 수 없습니다. 목록을 다시 조회하세요.", DANGER)
+            return False
+        finally:
+            if self._delete_pending is token:
+                self._delete_pending = None
+                if self._live():
+                    self._buttons()
+        if self._live():
+            loaded = self.refresh()
+            if self._branch is not None:
+                self._message("직원 삭제 완료" if loaded else "삭제 완료 · 목록을 다시 조회하세요.",
+                              SUCCESS if loaded else NOTE_INK)
+        return True
+
     def _before_calendar(self, picker):
         if not self._live() or self.form is None or self.form.saving:
             return False
@@ -358,8 +411,10 @@ class EmployeesPage(PlaceholderPage):
         try:
             self.authorize()
             form.set_error()
-            data = normalize_employee(form.data())  # Service repeats validation.
             employee = form.employee
+            data = normalize_employee(form.data(), legacy_position=employee.position if employee else None)
+            if employee is None and not data.workplace_code:
+                raise EmployeeValidationError("workplace_code", "소속 지점을 선택하세요.")
             if employee is None and (data.status != "ACTIVE"):
                 raise EmployeeValidationError("status", "신규 직원은 재직 상태로 등록하세요.")
             if employee is not None and data == employee.as_input():
@@ -426,6 +481,7 @@ class EmployeesPage(PlaceholderPage):
 
     def on_hide(self):
         self._visible = False
+        self._delete_pending = None
         if self.operation is not None:
             self._close_form()
             self._branch = None

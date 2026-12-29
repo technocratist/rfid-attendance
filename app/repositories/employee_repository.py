@@ -2,11 +2,13 @@
 
 import sqlite3
 import re
+from app.database.schema_versions import schema_version
 
 
 class EmployeeRepository:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
+        self.profile = schema_version(conn) == 4
 
     def get_employee(
         self, branch_id: str, employee_id: str
@@ -48,6 +50,14 @@ class EmployeeRepository:
         e.status, e.created_at, e.updated_at, e.revision
         FROM employees e JOIN branches b ON b.branch_id=e.branch_id"""
 
+    def _admin_select(self):
+        if self.profile:
+            return self._ADMIN_SELECT.replace(" FROM employees e", ", e.workplace_code, e.deleted_at, e.deleted_by FROM employees e")
+        return self._ADMIN_SELECT
+
+    def _visible(self):
+        return " AND e.deleted_at IS NULL" if self.profile else ""
+
     @staticmethod
     def _record(row):
         from app.models.employee import Employee
@@ -55,12 +65,12 @@ class EmployeeRepository:
 
     def get(self, branch_id, employee_id):
         return self._record(self.conn.execute(
-            self._ADMIN_SELECT + " WHERE e.branch_id=? AND e.employee_id=?",
+            self._admin_select() + " WHERE e.branch_id=? AND e.employee_id=?" + self._visible(),
             (branch_id, employee_id)).fetchone())
 
-    def get_by_code(self, branch_id, code):
+    def get_by_code(self, branch_id, code, *, include_deleted=False):
         return self._record(self.conn.execute(
-            self._ADMIN_SELECT + " WHERE e.branch_id=? AND e.employee_code=? COLLATE NOCASE",
+            self._admin_select() + " WHERE e.branch_id=? AND e.employee_code=? COLLATE NOCASE" + ("" if include_deleted else self._visible()),
             (branch_id, code)).fetchone())
 
     def search(self, branch_id, *, keyword="", status=None, limit=100, offset=0):
@@ -78,9 +88,10 @@ class EmployeeRepository:
               OR instr(lower(e.employee_code),lower(?))>0
               OR instr(replace(replace(replace(replace(coalesce(e.phone,''),' ',''),'-',''),'(',''),')',''),?)>0
               OR instr(lower(coalesce(e.position,'')),lower(?))>0)"""
+        where += self._visible()
         params = (branch_id, status, status, keyword, keyword, phone_keyword, keyword)
         count = self.conn.execute("SELECT count(*) FROM employees e" + where, params).fetchone()[0]
-        rows = self.conn.execute(self._ADMIN_SELECT + where +
+        rows = self.conn.execute(self._admin_select() + where +
             " ORDER BY e.employee_code COLLATE NOCASE,e.employee_id LIMIT ? OFFSET ?",
             (*params, limit, offset))
         return EmployeePage(tuple(self._record(row) for row in rows), count, limit, offset)
@@ -91,25 +102,46 @@ class EmployeeRepository:
 
     def insert(self, branch_id, employee_id, data):
         self._require_write()
-        self.conn.execute("""INSERT INTO employees(employee_id,branch_id,employee_code,
-            name,phone,position,hired_on,resigned_on,status)
-            VALUES (?,?,?,?,?,?,?,?,?)""",
-            (employee_id, branch_id, data.employee_code, data.name, data.phone,
-             data.position, data.hired_on, data.resigned_on, data.status))
+        params = (employee_id, branch_id, data.employee_code, data.name, data.phone,
+                  data.position, data.hired_on, data.resigned_on, data.status)
+        if self.profile:
+            self.conn.execute("""INSERT INTO employees(employee_id,branch_id,employee_code,
+                name,phone,position,hired_on,resigned_on,status,workplace_code)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""", (*params, data.workplace_code))
+        else:
+            self.conn.execute("""INSERT INTO employees(employee_id,branch_id,employee_code,
+                name,phone,position,hired_on,resigned_on,status)
+                VALUES (?,?,?,?,?,?,?,?,?)""", params)
         return self.get(branch_id, employee_id)
 
     def update(self, branch_id, employee_id, data, *, expected_revision):
         self._require_write()
+        extra = ",workplace_code=?" if self.profile else ""
+        params = (data.employee_code, data.name, data.phone, data.position,
+                  data.hired_on, data.resigned_on, data.status)
+        if self.profile:
+            params += (data.workplace_code,)
         cursor = self.conn.execute("""UPDATE employees SET employee_code=?,name=?,
-            phone=?,position=?,hired_on=?,resigned_on=?,status=?,
+            phone=?,position=?,hired_on=?,resigned_on=?,status=?""" + extra + """,
             updated_at=unixepoch(),revision=revision+1
-            WHERE branch_id=? AND employee_id=? AND revision=?""",
-            (data.employee_code, data.name, data.phone, data.position, data.hired_on,
-             data.resigned_on, data.status, branch_id, employee_id, expected_revision))
+            WHERE branch_id=? AND employee_id=? AND revision=?""" +
+            (" AND deleted_at IS NULL" if self.profile else ""),
+            (*params, branch_id, employee_id, expected_revision))
         if cursor.rowcount != 1:
             from app.models.employee import EmployeeConflict
             raise EmployeeConflict()
         return self.get(branch_id, employee_id)
+
+    def soft_delete(self, branch_id, employee_id, *, expected_revision, admin_id):
+        self._require_write()
+        cursor = self.conn.execute("""UPDATE employees
+            SET deleted_at=unixepoch(),deleted_by=?,updated_at=unixepoch(),revision=revision+1,
+                status=CASE WHEN status='ACTIVE' THEN 'INACTIVE' ELSE status END
+            WHERE branch_id=? AND employee_id=? AND revision=? AND deleted_at IS NULL""",
+            (admin_id, branch_id, employee_id, expected_revision))
+        if cursor.rowcount != 1:
+            from app.models.employee import EmployeeConflict
+            raise EmployeeConflict()
 
     def has_open_attendance(self, branch_id, employee_id):
         return self.conn.execute("""SELECT 1 FROM attendance_records

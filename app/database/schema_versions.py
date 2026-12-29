@@ -1,9 +1,9 @@
 """Attendance schema compatibility and administrator security versions."""
 LEGACY_SCHEMA_VERSION = 1
 ADMIN_ROLE_SCHEMA_VERSION = 2
-CURRENT_SCHEMA_VERSION = 3
-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3})
-ROLE_SCHEMA_VERSIONS = frozenset({2, 3})
+CURRENT_SCHEMA_VERSION = 4
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4})
+ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4})
 ADMIN_ROLE_COLUMNS = frozenset({"role", "deleted_at", "deleted_by"})
 ROLE_OBJECTS = frozenset({
     ("index", "ux_single_super_admin"),
@@ -19,6 +19,18 @@ EMPLOYEE_OBJECTS = frozenset({
     ("trigger", "tr_employee_v3_validate_update"),
     ("trigger", "tr_employee_v3_identity_revision"),
 })
+
+
+PROFILE_COLUMNS = frozenset({"workplace_code", "deleted_at", "deleted_by"})
+PROFILE_OBJECTS = frozenset({
+    ("index", "ix_employee_visible"),
+    ("trigger", "tr_employee_v4_insert"),
+    ("trigger", "tr_employee_v4_delete_state"),
+    ("trigger", "tr_employee_v4_no_delete"),
+})
+
+def profile_schema_complete(conn):
+    return _complete(conn, "employees", PROFILE_COLUMNS, PROFILE_OBJECTS)
 
 
 def schema_version(conn):
@@ -44,4 +56,5 @@ def supports_attendance_schema(conn):
     version = schema_version(conn)
     return (version == 1 or
             (version in ROLE_SCHEMA_VERSIONS and role_schema_complete(conn)
-             and (version != 3 or employee_schema_complete(conn))))
+             and (version < 3 or employee_schema_complete(conn))
+             and (version != 4 or profile_schema_complete(conn))))

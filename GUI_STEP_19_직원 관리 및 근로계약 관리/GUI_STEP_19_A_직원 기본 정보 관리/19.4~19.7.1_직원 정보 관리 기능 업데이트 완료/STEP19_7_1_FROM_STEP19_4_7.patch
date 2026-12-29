@@ -1,0 +1,1913 @@
+--- a/app/database/admin_roles_migration.py
++++ b/app/database/admin_roles_migration.py
+@@ -10,7 +10,7 @@
+ import tempfile
+ 
+ from app.database.connection import get_connection
+-from app.database.schema_versions import schema_version, role_schema_complete, employee_schema_complete
++from app.database.schema_versions import schema_version, role_schema_complete, employee_schema_complete, profile_schema_complete
+ from app.database.admin_roles_schema import ROLE_COLUMNS_SQL, ROLE_GUARDS_SQL
+ from app.infrastructure.password_hasher import check_hash_format
+ from app.models.audit import AuditActor
+@@ -38,13 +38,13 @@
+         r"^CREATE\s+(?:UNIQUE\s+)?(TABLE|VIEW|INDEX|TRIGGER)\s+([a-zA-Z_][a-zA-Z_0-9]*)",
+         source, re.MULTILINE)}
+     actual = {tuple(row) for row in conn.execute("SELECT type,name FROM sqlite_schema")}
+-    if not required <= actual or (version in (2, 3) and not role_schema_complete(conn)) or (version == 3 and not employee_schema_complete(conn)):
++    if not required <= actual or (version in (2, 3, 4) and not role_schema_complete(conn)) or (version >= 3 and not employee_schema_complete(conn)) or (version == 4 and not profile_schema_complete(conn)):
+         raise MigrationError("필수 DB 스키마가 누락되었습니다.")
+     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"]:
+         raise MigrationError("DB 무결성 검사 실패.")
+     if conn.execute("PRAGMA foreign_key_check").fetchone():
+         raise MigrationError("DB 외래키 검사 실패.")
+-    if version in (2, 3):
++    if version in (2, 3, 4):
+         count, supers, invalid = conn.execute("""SELECT count(*),
+            coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0),
+            coalesce(sum((deleted_at IS NULL)<>(deleted_by IS NULL) OR
+--- /dev/null
++++ b/app/database/employee_profile_migration.py
+@@ -0,0 +1,75 @@
++"""Explicit offline v3 -> v4 employee profile migration with independent backup."""
++from contextlib import closing
++from dataclasses import dataclass
++from datetime import datetime, timezone
++from pathlib import Path
++from uuid import uuid4
++
++from app.database.admin_roles_migration import MigrationError, integrity, _backup
++from app.database.connection import get_connection
++from app.database.employee_profile_schema import PROFILE_COLUMNS_SQL, PROFILE_GUARDS_SQL
++from app.database.schema_versions import schema_version, PROFILE_COLUMNS, PROFILE_OBJECTS
++from scripts.windows_autostart import instance_lock
++
++
++@dataclass(frozen=True)
++class EmployeeMigrationResult:
++    migrated: bool
++    backup: Path | None
++    employee_count: int
++
++
++def _existing_file(db):
++    db = Path(db).expanduser().resolve()
++    if not db.is_file():
++        raise MigrationError("기존 DB 파일을 지정하세요.")
++    return db
++
++
++def _inspect(conn):
++    version = schema_version(conn)
++    if version not in (3, 4):
++        raise MigrationError("v3 DB가 필요합니다. 이전 마이그레이션을 먼저 수행하세요.")
++    integrity(conn, version=version)
++    if version == 3:
++        columns = {r[1] for r in conn.execute("PRAGMA table_info(employees)")}
++        objects = {tuple(r) for r in conn.execute("SELECT type,name FROM sqlite_schema")}
++        if columns & PROFILE_COLUMNS or objects & PROFILE_OBJECTS:
++            raise MigrationError("v3 DB에 일부 v4 객체가 있습니다. 수동 덮어쓰기를 하지 말고 DB를 확인하세요.")
++    return version, conn.execute("SELECT count(*) FROM employees").fetchone()[0]
++
++
++def check_migration(db):
++    """Read-only inspection; no backup or migration."""
++    with closing(get_connection(_existing_file(db), read_only=True)) as conn:
++        conn.execute("BEGIN")
++        return _inspect(conn)
++
++
++def migrate(db, *, backup=None):
++    """All programs must be stopped. Repeat preflight under a writer reservation."""
++    db = _existing_file(db)
++    with instance_lock(db.with_name(db.name + ".rfid-launcher.lock")), closing(get_connection(db)) as conn:
++        conn.execute("BEGIN IMMEDIATE")
++        try:
++            version, count = _inspect(conn)
++            if version == 4:
++                conn.rollback()
++                return EmployeeMigrationResult(False, None, count)
++            target = (Path(backup).expanduser().absolute() if backup else
++                      db.with_name(db.stem + ".pre_v4_" +
++                                   datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") +
++                                   "_" + uuid4().hex[:8] + ".db"))
++            _backup(db, target, version=3)
++            for sql in PROFILE_COLUMNS_SQL + PROFILE_GUARDS_SQL:
++                conn.execute(sql)
++            conn.execute("PRAGMA user_version=4")
++            integrity(conn, version=4)
++            if conn.execute("SELECT count(*) FROM employees").fetchone()[0] != count:
++                raise MigrationError("직원 수 보존 검증 실패.")
++            conn.commit()
++            return EmployeeMigrationResult(True, target, count)
++        except BaseException:
++            if conn.in_transaction:
++                conn.rollback()
++            raise
+--- /dev/null
++++ b/app/database/employee_profile_schema.py
+@@ -0,0 +1,26 @@
++"""Additive v3 -> v4 employee profile and soft-deletion schema."""
++PROFILE_COLUMNS_SQL = (
++    """ALTER TABLE employees ADD COLUMN workplace_code TEXT
++       CHECK(workplace_code IS NULL OR workplace_code IN ('SS_GN1','SS_GN2','BT_GN1','BT_GN2'))""",
++    """ALTER TABLE employees ADD COLUMN deleted_at INTEGER CHECK(deleted_at IS NULL OR deleted_at > 0)""",
++    """ALTER TABLE employees ADD COLUMN deleted_by TEXT REFERENCES admin_users(admin_id)""",
++)
++PROFILE_GUARDS_SQL = (
++    """CREATE INDEX ix_employee_visible ON employees(branch_id,deleted_at,employee_code)""",
++    """CREATE TRIGGER tr_employee_v4_insert BEFORE INSERT ON employees
++       WHEN NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL
++       BEGIN SELECT RAISE(ABORT,'New employee cannot be deleted'); END""",
++    """CREATE TRIGGER tr_employee_v4_delete_state BEFORE UPDATE ON employees
++       WHEN OLD.deleted_at IS NOT NULL OR OLD.deleted_by IS NOT NULL
++         OR ((NEW.deleted_at IS NULL) <> (NEW.deleted_by IS NULL))
++         OR (NEW.deleted_at IS NOT NULL AND (
++              NEW.status='ACTIVE'
++              OR NOT EXISTS (SELECT 1 FROM admin_users WHERE admin_id=NEW.deleted_by AND is_active=1 AND deleted_at IS NULL)
++              OR EXISTS (SELECT 1 FROM attendance_records WHERE branch_id=OLD.branch_id
++                         AND employee_id=OLD.employee_id AND check_out_at IS NULL AND status<>'VOID')
++              OR EXISTS (SELECT 1 FROM card_assignments WHERE branch_id=OLD.branch_id
++                         AND employee_id=OLD.employee_id AND returned_at IS NULL)))
++       BEGIN SELECT RAISE(ABORT,'Invalid employee deletion state'); END""",
++    """CREATE TRIGGER tr_employee_v4_no_delete BEFORE DELETE ON employees
++       BEGIN SELECT RAISE(ABORT,'Physical employee deletion prohibited'); END""",
++)
+--- /dev/null
++++ b/app/database/schema_v4.sql
+@@ -0,0 +1,724 @@
++-- RFID Attendance / SQLite schema v4 (STEP 19.7.1)
++-- New EMPTY database only. SQLite >= 3.38.0. Runtime sets these per connection.
++PRAGMA foreign_keys = ON;
++PRAGMA journal_mode = WAL;
++PRAGMA synchronous = FULL;
++PRAGMA busy_timeout = 5000;
++BEGIN IMMEDIATE;
++
++CREATE TABLE branches (
++    branch_id TEXT PRIMARY KEY,
++    branch_code TEXT NOT NULL UNIQUE,
++    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
++    timezone TEXT NOT NULL DEFAULT 'Asia/Seoul',
++    currency TEXT NOT NULL DEFAULT 'KRW' CHECK(currency = 'KRW'),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++CREATE TABLE devices (
++    device_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    device_code TEXT NOT NULL,
++    name TEXT NOT NULL,
++    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, device_code), UNIQUE(device_id, branch_id)
++) STRICT;
++
++CREATE TABLE admin_users (
++    admin_id TEXT PRIMARY KEY,
++    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
++    password_hash TEXT NOT NULL,
++    display_name TEXT NOT NULL,
++    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++CREATE TABLE employees (
++    employee_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    employee_code TEXT NOT NULL,
++    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
++    phone TEXT,
++    hired_on TEXT NOT NULL,
++    resigned_on TEXT,
++    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','INACTIVE','RESIGNED')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, employee_code), UNIQUE(employee_id, branch_id),
++    CHECK(resigned_on IS NULL OR resigned_on >= hired_on),
++    CHECK(status <> 'RESIGNED' OR resigned_on IS NOT NULL)
++) STRICT;
++
++CREATE TABLE rfid_cards (
++    card_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    uid TEXT NOT NULL CHECK(length(uid) BETWEEN 1 AND 128),
++    card_number TEXT NOT NULL CHECK(length(trim(card_number)) > 0),
++    status TEXT NOT NULL DEFAULT 'ENABLED' CHECK(status IN ('ENABLED','DISABLED','LOST','RETIRED')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, uid), UNIQUE(card_id, branch_id)
++) STRICT;
++-- Retired/lost physical cards remain in history; a replacement can reuse sticker number.
++CREATE UNIQUE INDEX uq_card_live_number ON rfid_cards(branch_id, card_number)
++    WHERE status IN ('ENABLED','DISABLED');
++
++CREATE TABLE card_assignments (
++    assignment_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    card_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    assigned_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    returned_at INTEGER,
++    assigned_by TEXT NOT NULL REFERENCES admin_users(admin_id),
++    returned_by TEXT REFERENCES admin_users(admin_id),
++    return_reason TEXT,
++    UNIQUE(assignment_id, branch_id),
++    FOREIGN KEY(card_id, branch_id) REFERENCES rfid_cards(card_id, branch_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    CHECK(returned_at IS NULL OR returned_at >= assigned_at),
++    CHECK((returned_at IS NULL AND returned_by IS NULL AND return_reason IS NULL)
++       OR (returned_at IS NOT NULL AND returned_by IS NOT NULL AND length(trim(coalesce(return_reason,''))) > 0))
++) STRICT;
++CREATE UNIQUE INDEX uq_assignment_active_card ON card_assignments(card_id) WHERE returned_at IS NULL;
++CREATE UNIQUE INDEX uq_assignment_active_employee ON card_assignments(employee_id) WHERE returned_at IS NULL;
++CREATE INDEX ix_assignment_employee_history ON card_assignments(employee_id, assigned_at);
++
++CREATE TABLE attendance_events (
++    event_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    device_id TEXT NOT NULL,
++    assignment_id TEXT,
++    raw_uid TEXT NOT NULL,
++    normalized_uid TEXT,
++    tagged_at INTEGER NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    clock_quality TEXT NOT NULL DEFAULT 'LOCAL' CHECK(clock_quality IN ('LOCAL','SUSPECT','VERIFIED')),
++    input_source TEXT NOT NULL DEFAULT 'HID' CHECK(input_source IN ('HID','MANUAL_TEST')),
++    outcome TEXT NOT NULL CHECK(outcome IN ('CHECK_IN','CHECK_OUT','DUPLICATE','UNREGISTERED','INACTIVE','REVIEW','INVALID')),
++    reason TEXT,
++    UNIQUE(event_id, branch_id),
++    FOREIGN KEY(device_id, branch_id) REFERENCES devices(device_id, branch_id),
++    FOREIGN KEY(assignment_id, branch_id) REFERENCES card_assignments(assignment_id, branch_id),
++    CHECK(outcome NOT IN ('CHECK_IN','CHECK_OUT') OR assignment_id IS NOT NULL),
++    CHECK(input_source <> 'MANUAL_TEST' OR outcome IN ('REVIEW','INVALID'))
++) STRICT;
++CREATE INDEX ix_event_device_uid_time ON attendance_events(device_id, normalized_uid, tagged_at);
++CREATE INDEX ix_event_branch_time ON attendance_events(branch_id, tagged_at);
++CREATE INDEX ix_event_assignment ON attendance_events(assignment_id, tagged_at);
++
++CREATE TABLE attendance_records (
++    record_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    work_date TEXT NOT NULL,
++    check_in_at INTEGER NOT NULL,
++    check_out_at INTEGER,
++    check_in_event_id TEXT UNIQUE,
++    check_out_event_id TEXT UNIQUE,
++    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','COMPLETED','REVIEW','VOID')),
++    review_reason TEXT,
++    confirmed_at INTEGER,
++    confirmed_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    UNIQUE(record_id, branch_id, employee_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    FOREIGN KEY(check_in_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
++    FOREIGN KEY(check_out_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
++    CHECK(check_out_at IS NULL OR check_out_at > check_in_at),
++    CHECK(check_out_event_id IS NULL OR check_out_at IS NOT NULL),
++    CHECK(status <> 'OPEN' OR check_out_at IS NULL),
++    CHECK(status <> 'COMPLETED' OR check_out_at IS NOT NULL),
++    CHECK(status NOT IN ('REVIEW','VOID') OR length(trim(coalesce(review_reason,''))) > 0),
++    CHECK(check_in_event_id IS NULL OR check_out_event_id IS NULL OR check_in_event_id <> check_out_event_id),
++    CHECK((confirmed_at IS NULL AND confirmed_by IS NULL) OR
++      (confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL AND status = 'COMPLETED'))
++) STRICT;
++CREATE UNIQUE INDEX uq_employee_open_session ON attendance_records(employee_id)
++    WHERE check_out_at IS NULL AND status <> 'VOID';
++CREATE INDEX ix_records_employee_date ON attendance_records(employee_id, work_date, check_in_at);
++CREATE INDEX ix_records_branch_date ON attendance_records(branch_id, work_date);
++CREATE INDEX ix_records_review ON attendance_records(branch_id, status) WHERE status IN ('OPEN','REVIEW');
++
++CREATE TABLE attendance_event_reviews (
++    review_id TEXT PRIMARY KEY,
++    event_id TEXT NOT NULL REFERENCES attendance_events(event_id),
++    record_id TEXT REFERENCES attendance_records(record_id),
++    admin_id TEXT NOT NULL REFERENCES admin_users(admin_id),
++    resolution TEXT NOT NULL CHECK(resolution IN ('LINKED','IGNORED','REOPENED','NOTE')),
++    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++CREATE INDEX ix_event_reviews ON attendance_event_reviews(event_id, created_at);
++
++CREATE TABLE break_records (
++    break_id TEXT PRIMARY KEY,
++    record_id TEXT NOT NULL REFERENCES attendance_records(record_id),
++    start_at INTEGER,
++    end_at INTEGER,
++    duration_seconds INTEGER NOT NULL CHECK(duration_seconds > 0),
++    source TEXT NOT NULL CHECK(source IN ('MANUAL','TAG','CONFIRMED_SCHEDULE')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK((start_at IS NULL AND end_at IS NULL) OR
++      (start_at IS NOT NULL AND end_at IS NOT NULL AND end_at > start_at
++       AND duration_seconds = end_at - start_at))
++) STRICT;
++CREATE INDEX ix_break_record ON break_records(record_id, start_at);
++
++CREATE TABLE employment_terms (
++    term_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    effective_from TEXT NOT NULL,
++    effective_to TEXT,
++    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
++    schedule_type TEXT NOT NULL CHECK(schedule_type IN ('FIXED','VARIABLE')),
++    weekly_contract_seconds INTEGER CHECK(weekly_contract_seconds IS NULL OR weekly_contract_seconds BETWEEN 0 AND 144000),
++    weekly_contract_days INTEGER CHECK(weekly_contract_days IS NULL OR weekly_contract_days BETWEEN 1 AND 7),
++    normal_worker_days_per_week INTEGER CHECK(normal_worker_days_per_week IS NULL OR normal_worker_days_per_week BETWEEN 1 AND 7),
++    week_start_weekday INTEGER NOT NULL DEFAULT 0 CHECK(week_start_weekday BETWEEN 0 AND 6),
++    weekly_rest_weekday INTEGER CHECK(weekly_rest_weekday IS NULL OR weekly_rest_weekday BETWEEN 0 AND 6),
++    note TEXT,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, effective_from),
++    CHECK(effective_to IS NULL OR effective_to > effective_from),
++    CHECK(schedule_type <> 'FIXED' OR (weekly_contract_seconds IS NOT NULL AND weekly_contract_days IS NOT NULL))
++) STRICT;
++
++CREATE TABLE work_schedules (
++    schedule_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    work_date TEXT NOT NULL,
++    start_at INTEGER NOT NULL,
++    end_at INTEGER NOT NULL,
++    planned_break_seconds INTEGER NOT NULL DEFAULT 0 CHECK(planned_break_seconds >= 0),
++    contracted_seconds INTEGER NOT NULL CHECK(contracted_seconds >= 0),
++    schedule_kind TEXT NOT NULL DEFAULT 'CONTRACTED' CHECK(schedule_kind IN ('CONTRACTED','EXTRA')),
++    status TEXT NOT NULL DEFAULT 'PLANNED' CHECK(status IN ('PLANNED','CANCELLED')),
++    note TEXT,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK(end_at > start_at),
++    CHECK(planned_break_seconds <= end_at - start_at),
++    CHECK(contracted_seconds <= end_at - start_at - planned_break_seconds),
++    CHECK(schedule_kind <> 'EXTRA' OR contracted_seconds = 0)
++) STRICT;
++CREATE INDEX ix_schedule_employee_date ON work_schedules(employee_id, work_date);
++
++-- Explicit daily assessment for absence/leave; no tag alone is not a confirmed absence.
++CREATE TABLE work_day_status (
++    day_status_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    work_date TEXT NOT NULL,
++    day_type TEXT NOT NULL CHECK(day_type IN ('CONTRACTED','EXTRA','OFF','WEEKLY_REST','HOLIDAY')),
++    attendance_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(attendance_status IN
++        ('PENDING','WORKED','ABSENT','APPROVED_LEAVE','PAID_LEAVE','NOT_REQUIRED','REVIEW')),
++    counts_as_attended INTEGER CHECK(counts_as_attended IN (0,1)),
++    reason TEXT,
++    reviewed_at INTEGER,
++    reviewed_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, work_date),
++    CHECK((reviewed_at IS NULL AND reviewed_by IS NULL) OR
++       (reviewed_at IS NOT NULL AND reviewed_by IS NOT NULL)),
++    CHECK(attendance_status NOT IN ('PENDING','REVIEW') OR counts_as_attended IS NULL)
++) STRICT;
++
++CREATE TABLE minimum_wages (
++    wage_rule_id TEXT PRIMARY KEY,
++    effective_from TEXT NOT NULL UNIQUE,
++    effective_to TEXT NOT NULL,
++    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
++    source_url TEXT NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK(effective_to > effective_from)
++) STRICT;
++
++CREATE TABLE weekly_allowances (
++    allowance_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    week_start TEXT NOT NULL,
++    week_end TEXT NOT NULL,
++    rest_date TEXT,
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    avg_contract_seconds INTEGER CHECK(avg_contract_seconds >= 0),
++    contracted_days INTEGER CHECK(contracted_days >= 0),
++    attended_days INTEGER CHECK(attended_days >= 0),
++    eligibility TEXT NOT NULL CHECK(eligibility IN ('ELIGIBLE','INELIGIBLE','REVIEW')),
++    paid_seconds INTEGER CHECK(paid_seconds >= 0),
++    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
++    amount_krw INTEGER CHECK(amount_krw >= 0),
++    rule_version TEXT NOT NULL,
++    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
++    reason TEXT NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, week_start, revision),
++    CHECK(week_end = date(week_start,'+7 days')),
++    CHECK(rest_date IS NULL OR (rest_date >= week_start AND rest_date < week_end)),
++    CHECK(attended_days IS NULL OR contracted_days IS NULL OR attended_days <= contracted_days),
++    CHECK(eligibility <> 'ELIGIBLE' OR (paid_seconds IS NOT NULL AND hourly_wage_krw IS NOT NULL AND amount_krw IS NOT NULL)),
++    CHECK(eligibility <> 'INELIGIBLE' OR (paid_seconds IS 0 AND amount_krw IS 0)),
++    CHECK(eligibility <> 'REVIEW' OR amount_krw IS NULL)
++) STRICT;
++
++CREATE TABLE payroll (
++    payroll_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    period_start TEXT NOT NULL,
++    period_end TEXT NOT NULL,
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    supersedes_payroll_id TEXT REFERENCES payroll(payroll_id),
++    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK(status IN ('DRAFT','FINAL')),
++    calc_rule_version TEXT NOT NULL,
++    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
++    gross_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(gross_amount_krw >= 0),
++    deduction_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(deduction_amount_krw >= 0),
++    net_amount_krw INTEGER NOT NULL DEFAULT 0,
++    finalized_at INTEGER,
++    finalized_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, period_start, period_end, revision),
++    UNIQUE(payroll_id, branch_id, employee_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    CHECK(period_end > period_start),
++    CHECK(net_amount_krw = gross_amount_krw - deduction_amount_krw),
++    CHECK(net_amount_krw >= 0),
++    CHECK((status = 'DRAFT' AND finalized_at IS NULL AND finalized_by IS NULL)
++       OR (status = 'FINAL' AND finalized_at IS NOT NULL AND finalized_by IS NOT NULL)),
++    CHECK((revision = 1 AND supersedes_payroll_id IS NULL) OR
++       (revision > 1 AND supersedes_payroll_id IS NOT NULL))
++) STRICT;
++CREATE INDEX ix_payroll_employee_period ON payroll(employee_id, period_start, period_end);
++
++CREATE TABLE payroll_items (
++    item_id TEXT PRIMARY KEY,
++    payroll_id TEXT NOT NULL REFERENCES payroll(payroll_id),
++    item_type TEXT NOT NULL CHECK(item_type IN
++       ('BASE','WEEKLY_HOLIDAY','NIGHT_PREMIUM','OVERTIME_PREMIUM','HOLIDAY_PREMIUM','PAID_LEAVE','OTHER_EARNING','DEDUCTION','EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT')),
++    category TEXT NOT NULL CHECK(category IN ('EARNING','DEDUCTION')),
++    description TEXT NOT NULL,
++    source_record_id TEXT REFERENCES attendance_records(record_id),
++    source_allowance_id TEXT REFERENCES weekly_allowances(allowance_id),
++    units_seconds INTEGER CHECK(units_seconds >= 0),
++    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
++    rate_basis_points INTEGER CHECK(rate_basis_points >= 0),
++    amount_krw INTEGER NOT NULL,
++    calculation_json TEXT NOT NULL CHECK(json_valid(calculation_json)),
++    CHECK((item_type IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'DEDUCTION')
++       OR (item_type NOT IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'EARNING')),
++    CHECK(item_type IN ('EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT') OR amount_krw >= 0),
++    CHECK(source_record_id IS NULL OR source_allowance_id IS NULL)
++) STRICT;
++CREATE INDEX ix_item_payroll ON payroll_items(payroll_id);
++
++CREATE TABLE audit_logs (
++    audit_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    admin_id TEXT REFERENCES admin_users(admin_id),
++    actor_type TEXT NOT NULL CHECK(actor_type IN ('ADMIN','SYSTEM')),
++    action TEXT NOT NULL,
++    target_table TEXT NOT NULL,
++    target_id TEXT NOT NULL,
++    before_json TEXT CHECK(before_json IS NULL OR json_valid(before_json)),
++    after_json TEXT CHECK(after_json IS NULL OR json_valid(after_json)),
++    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK((actor_type = 'ADMIN' AND admin_id IS NOT NULL) OR (actor_type = 'SYSTEM' AND admin_id IS NULL))
++) STRICT;
++CREATE INDEX ix_audit_target ON audit_logs(target_table, target_id, created_at);
++
++CREATE TABLE app_settings (
++    setting_key TEXT PRIMARY KEY,
++    value_json TEXT NOT NULL CHECK(json_valid(value_json)),
++    note TEXT,
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++-- Reserved for Project B. No automatic enqueue or network activity in local-only v1.
++CREATE TABLE sync_outbox (
++    outbox_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    entity_type TEXT NOT NULL,
++    entity_id TEXT NOT NULL,
++    entity_revision INTEGER NOT NULL CHECK(entity_revision >= 1),
++    operation TEXT NOT NULL CHECK(operation IN ('UPSERT','VOID')),
++    payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
++    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','SYNCED','FAILED','CONFLICT')),
++    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    next_attempt_at INTEGER,
++    synced_at INTEGER,
++    last_error TEXT,
++    UNIQUE(branch_id, entity_type, entity_id, entity_revision),
++    CHECK(status <> 'SYNCED' OR synced_at IS NOT NULL)
++) STRICT;
++CREATE INDEX ix_outbox_pending ON sync_outbox(status, next_attempt_at);
++
++-- Original event, review and audit records are append-only under normal SQL access.
++CREATE TRIGGER attendance_events_no_update BEFORE UPDATE ON attendance_events
++BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
++CREATE TRIGGER attendance_events_no_delete BEFORE DELETE ON attendance_events
++BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
++CREATE TRIGGER event_reviews_no_update BEFORE UPDATE ON attendance_event_reviews
++BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
++CREATE TRIGGER event_reviews_no_delete BEFORE DELETE ON attendance_event_reviews
++BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
++CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_logs
++BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
++CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_logs
++BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
++
++-- Keep payroll inputs and final snapshots. Corrections use a new payroll revision.
++CREATE TRIGGER payroll_final_no_update BEFORE UPDATE ON payroll WHEN OLD.status = 'FINAL'
++BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
++CREATE TRIGGER payroll_final_no_delete BEFORE DELETE ON payroll WHEN OLD.status = 'FINAL'
++BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
++CREATE TRIGGER payroll_draft_insert BEFORE INSERT ON payroll WHEN NEW.status <> 'DRAFT'
++BEGIN SELECT RAISE(ABORT,'create payroll as DRAFT first'); END;
++CREATE TRIGGER payroll_item_no_insert BEFORE INSERT ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = NEW.payroll_id AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_item_no_update BEFORE UPDATE ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id IN (OLD.payroll_id,NEW.payroll_id) AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_item_no_delete BEFORE DELETE ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = OLD.payroll_id AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_validate_final BEFORE UPDATE OF status ON payroll
++WHEN NEW.status = 'FINAL'
++BEGIN
++  SELECT CASE WHEN NEW.gross_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'EARNING'),0)
++       OR NEW.deduction_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'DEDUCTION'),0)
++    THEN RAISE(ABORT,'payroll totals do not match items') END;
++  SELECT CASE WHEN NEW.revision > 1 AND NOT EXISTS(
++    SELECT 1 FROM payroll p WHERE p.payroll_id = NEW.supersedes_payroll_id AND p.employee_id = NEW.employee_id
++      AND p.branch_id = NEW.branch_id AND p.period_start = NEW.period_start AND p.period_end = NEW.period_end
++      AND p.revision = NEW.revision-1 AND p.status = 'FINAL')
++    THEN RAISE(ABORT,'invalid prior final payroll revision') END;
++END;
++
++-- Stable identity and non-overlapping effective date intervals.
++CREATE TRIGGER cards_identity_no_update BEFORE UPDATE ON rfid_cards
++WHEN OLD.uid <> NEW.uid OR OLD.branch_id <> NEW.branch_id
++BEGIN SELECT RAISE(ABORT,'create a new physical card for a different UID'); END;
++CREATE TRIGGER assignment_identity_no_update BEFORE UPDATE ON card_assignments
++WHEN OLD.card_id <> NEW.card_id OR OLD.employee_id <> NEW.employee_id OR OLD.branch_id <> NEW.branch_id
++  OR OLD.assigned_at <> NEW.assigned_at OR OLD.returned_at IS NOT NULL
++BEGIN SELECT RAISE(ABORT,'card assignment history is immutable after return'); END;
++CREATE TRIGGER assignment_valid_insert BEFORE INSERT ON card_assignments
++BEGIN
++  SELECT CASE WHEN NEW.returned_at IS NULL AND NOT EXISTS(
++    SELECT 1 FROM rfid_cards c JOIN employees e ON e.branch_id=c.branch_id
++       WHERE c.card_id=NEW.card_id AND e.employee_id=NEW.employee_id
++       AND c.status='ENABLED' AND e.status='ACTIVE')
++    THEN RAISE(ABORT,'active employee and enabled card required') END;
++  SELECT CASE WHEN EXISTS(SELECT 1 FROM card_assignments a
++    WHERE (a.card_id=NEW.card_id OR a.employee_id=NEW.employee_id)
++      AND NEW.assigned_at < coalesce(a.returned_at,9223372036854775807)
++      AND a.assigned_at < coalesce(NEW.returned_at,9223372036854775807))
++    THEN RAISE(ABORT,'assignment periods overlap') END;
++END;
++CREATE TRIGGER cards_close_assignment_first BEFORE UPDATE OF status ON rfid_cards
++WHEN NEW.status IN ('LOST','RETIRED') AND EXISTS(SELECT 1 FROM card_assignments WHERE card_id=OLD.card_id AND returned_at IS NULL)
++BEGIN SELECT RAISE(ABORT,'return assignment before retiring or losing card'); END;
++CREATE TRIGGER employee_close_assignment_first BEFORE UPDATE OF status ON employees
++WHEN NEW.status='RESIGNED' AND EXISTS(SELECT 1 FROM card_assignments WHERE employee_id=OLD.employee_id AND returned_at IS NULL)
++BEGIN SELECT RAISE(ABORT,'return assignment before resignation'); END;
++
++CREATE TRIGGER employment_terms_overlap_insert BEFORE INSERT ON employment_terms
++WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id
++  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
++  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
++BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
++CREATE TRIGGER employment_terms_overlap_update BEFORE UPDATE ON employment_terms
++WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id AND t.term_id<>OLD.term_id
++  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
++  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
++BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
++CREATE TRIGGER minimum_wage_overlap_insert BEFORE INSERT ON minimum_wages
++WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
++BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
++CREATE TRIGGER minimum_wage_overlap_update BEFORE UPDATE ON minimum_wages
++WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE w.wage_rule_id<>OLD.wage_rule_id
++  AND NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
++BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
++
++-- Sessions may cross midnight, but cannot overlap for the same employee.
++CREATE TRIGGER attendance_no_overlap_insert BEFORE INSERT ON attendance_records
++WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
++  WHERE r.employee_id=NEW.employee_id AND r.status<>'VOID'
++  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
++  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
++BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
++CREATE TRIGGER attendance_no_overlap_update BEFORE UPDATE ON attendance_records
++WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
++  WHERE r.employee_id=NEW.employee_id AND r.record_id<>OLD.record_id AND r.status<>'VOID'
++  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
++  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
++BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
++CREATE TRIGGER attendance_no_delete BEFORE DELETE ON attendance_records
++BEGIN SELECT RAISE(ABORT,'void attendance rather than deleting'); END;
++CREATE TRIGGER attendance_identity_guard BEFORE UPDATE ON attendance_records
++WHEN OLD.employee_id<>NEW.employee_id OR OLD.branch_id<>NEW.branch_id
++BEGIN SELECT RAISE(ABORT,'void incorrect employee record and create replacement'); END;
++CREATE TRIGGER attendance_confirmed_edit_guard BEFORE UPDATE ON attendance_records
++WHEN OLD.confirmed_at IS NOT NULL AND (
++  NEW.work_date<>OLD.work_date OR NEW.check_in_at<>OLD.check_in_at OR NEW.check_out_at IS NOT OLD.check_out_at
++  OR NEW.check_in_event_id IS NOT OLD.check_in_event_id OR NEW.check_out_event_id IS NOT OLD.check_out_event_id
++  OR NEW.status<>OLD.status)
++BEGIN SELECT RAISE(ABORT,'unconfirm before changing confirmed attendance'); END;
++
++-- Breaks must fit within their closed session and cannot overlap when timed.
++CREATE TRIGGER break_validate_insert BEFORE INSERT ON break_records
++BEGIN
++  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
++    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
++    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
++    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id),0)<=r.check_out_at-r.check_in_at)
++    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
++  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
++    WHERE b.record_id=NEW.record_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
++    THEN RAISE(ABORT,'timed breaks overlap') END;
++END;
++CREATE TRIGGER break_validate_update BEFORE UPDATE ON break_records
++BEGIN
++  SELECT CASE WHEN OLD.record_id<>NEW.record_id THEN RAISE(ABORT,'break record cannot change session') END;
++  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
++    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
++    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
++    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id AND break_id<>OLD.break_id),0)<=r.check_out_at-r.check_in_at)
++    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
++  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
++    WHERE b.record_id=NEW.record_id AND b.break_id<>OLD.break_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
++    THEN RAISE(ABORT,'timed breaks overlap') END;
++END;
++CREATE TRIGGER break_validate_delete BEFORE DELETE ON break_records
++WHEN EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=OLD.record_id AND r.confirmed_at IS NOT NULL)
++BEGIN SELECT RAISE(ABORT,'unconfirm before changing breaks'); END;
++CREATE TRIGGER attendance_break_bounds_update BEFORE UPDATE OF check_in_at,check_out_at ON attendance_records
++WHEN EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id)
++BEGIN
++  SELECT CASE WHEN NEW.check_out_at IS NULL
++     OR NEW.check_out_at-NEW.check_in_at < (SELECT sum(duration_seconds) FROM break_records WHERE record_id=OLD.record_id)
++     OR EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id AND b.start_at IS NOT NULL
++          AND (b.start_at<NEW.check_in_at OR b.end_at>NEW.check_out_at))
++  THEN RAISE(ABORT,'existing breaks no longer fit revised session') END;
++END;
++
++CREATE TRIGGER attendance_event_link_insert BEFORE INSERT ON attendance_records
++BEGIN
++  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
++    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
++  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
++    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
++END;
++CREATE TRIGGER payroll_item_source_insert BEFORE INSERT ON payroll_items
++BEGIN
++  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
++    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
++  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
++    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
++END;
++
++CREATE TRIGGER attendance_event_link_update BEFORE UPDATE ON attendance_records
++BEGIN
++  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
++    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
++  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
++    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
++END;
++CREATE TRIGGER payroll_item_source_update BEFORE UPDATE ON payroll_items
++BEGIN
++  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
++    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
++  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
++    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
++END;
++
++-- Net time is derived; no duplicate stored duration that could become stale.
++CREATE VIEW v_attendance_summary AS
++SELECT r.record_id, r.branch_id, r.employee_id, e.employee_code, e.name AS employee_name,
++ r.work_date, r.check_in_at, r.check_out_at, r.status, r.confirmed_at,
++ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at END AS gross_seconds,
++ coalesce(b.break_seconds,0) AS break_seconds,
++ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at-coalesce(b.break_seconds,0) END AS worked_seconds,
++ coalesce(b.untimed_breaks,0) AS untimed_breaks,
++ r.revision
++FROM attendance_records r JOIN employees e ON e.employee_id=r.employee_id
++LEFT JOIN (SELECT record_id, sum(duration_seconds) AS break_seconds,
++ sum(CASE WHEN start_at IS NULL THEN 1 ELSE 0 END) AS untimed_breaks FROM break_records GROUP BY record_id) b
++ ON b.record_id=r.record_id;
++
++CREATE VIEW v_card_registry AS
++SELECT c.card_id,c.branch_id,c.uid,c.card_number,c.status AS card_status,
++ a.assignment_id,e.employee_id,e.name,e.phone,e.status AS employee_status,
++ CASE WHEN c.status<>'ENABLED' THEN c.status
++      WHEN a.assignment_id IS NULL THEN 'AVAILABLE'
++      WHEN e.status<>'ACTIVE' THEN 'EMPLOYEE_INACTIVE'
++      ELSE 'ASSIGNED' END AS display_status
++FROM rfid_cards c LEFT JOIN card_assignments a ON a.card_id=c.card_id AND a.returned_at IS NULL
++LEFT JOIN employees e ON e.employee_id=a.employee_id;
++
++CREATE VIEW v_latest_final_payroll AS
++SELECT p.* FROM payroll p WHERE p.status='FINAL'
++AND NOT EXISTS(SELECT 1 FROM payroll q WHERE q.employee_id=p.employee_id
++ AND q.period_start=p.period_start AND q.period_end=p.period_end
++ AND q.status='FINAL' AND q.revision>p.revision);
++
++INSERT INTO minimum_wages(wage_rule_id,effective_from,effective_to,hourly_wage_krw,source_url) VALUES
++ ('b93cf0ef-7891-47ee-a301-2e115b754160','2026-01-01','2027-01-01',10320,'https://www.law.go.kr/flDownload.do?flSeq=155278071'),
++ ('b93cf0ef-7891-47ee-a301-2e115b754161','2027-01-01','2028-01-01',10700,'https://www.law.go.kr/LSW/flDownload.do?flSeq=167847381');
++
++INSERT INTO app_settings(setting_key,value_json,note) VALUES
++ ('duplicate_window_seconds','3','Per UID, initial default'),
++ ('review_session_max_seconds','57600','16-hour anomaly threshold, not a legal limit'),
++ ('backup_retention_days','30','Backup rotation only; not legal data retention'),
++ ('timezone','"Asia/Seoul"','Local display and work date'),
++ ('sync_enabled','false','Project B not connected');
++
++
++-- Administrator role extension (fresh EMPTY DB).
++ALTER TABLE admin_users ADD COLUMN role TEXT NOT NULL DEFAULT 'ADMIN' CHECK(role IN ('SUPER_ADMIN','ADMIN'));
++
++ALTER TABLE admin_users ADD COLUMN deleted_at INTEGER CHECK(deleted_at IS NULL OR deleted_at>=0);
++
++ALTER TABLE admin_users ADD COLUMN deleted_by TEXT REFERENCES admin_users(admin_id);
++
++CREATE UNIQUE INDEX ux_single_super_admin ON admin_users(role)
++       WHERE role='SUPER_ADMIN';
++
++CREATE TRIGGER tr_admin_role_insert BEFORE INSERT ON admin_users
++       BEGIN
++         SELECT CASE WHEN EXISTS(SELECT 1 FROM admin_users
++           WHERE admin_id=NEW.admin_id OR username=NEW.username COLLATE NOCASE)
++           THEN RAISE(ABORT,'Administrator identity is reserved') END;
++         SELECT CASE WHEN NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL
++           THEN RAISE(ABORT,'New administrator cannot be deleted') END;
++         SELECT CASE WHEN NEW.role='SUPER_ADMIN' AND (NEW.is_active<>1 OR
++           EXISTS(SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN'))
++           THEN RAISE(ABORT,'Single active super administrator required') END;
++         SELECT CASE WHEN NEW.role='ADMIN' AND NOT EXISTS(
++           SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN' AND is_active=1)
++           THEN RAISE(ABORT,'Register super administrator first') END;
++       END;
++
++CREATE TRIGGER tr_admin_role_update BEFORE UPDATE ON admin_users
++       BEGIN
++         SELECT CASE WHEN NEW.role<>OLD.role
++           THEN RAISE(ABORT,'Administrator role is immutable') END;
++         SELECT CASE WHEN NEW.admin_id<>OLD.admin_id
++           THEN RAISE(ABORT,'Administrator identity is immutable') END;
++         SELECT CASE WHEN OLD.role='SUPER_ADMIN' AND
++           (NEW.is_active<>1 OR NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL)
++           THEN RAISE(ABORT,'Super administrator is protected') END;
++         SELECT CASE WHEN OLD.deleted_at IS NOT NULL AND (
++           NEW.deleted_at IS NOT OLD.deleted_at OR NEW.deleted_by IS NOT OLD.deleted_by
++           OR NEW.is_active<>0 OR NEW.username IS NOT OLD.username
++           OR NEW.password_hash IS NOT OLD.password_hash OR NEW.display_name IS NOT OLD.display_name)
++           THEN RAISE(ABORT,'Deleted administrator is immutable') END;
++         SELECT CASE WHEN (NEW.deleted_at IS NULL)<>(NEW.deleted_by IS NULL)
++           OR (NEW.deleted_at IS NOT NULL AND (NEW.is_active<>0 OR NOT EXISTS(
++               SELECT 1 FROM admin_users WHERE admin_id=NEW.deleted_by
++                AND role='SUPER_ADMIN' AND is_active=1)))
++           THEN RAISE(ABORT,'Invalid administrator deletion state') END;
++       END;
++
++CREATE TRIGGER tr_admin_no_delete BEFORE DELETE ON admin_users
++       BEGIN
++         SELECT RAISE(ABORT,'Physical administrator deletion is prohibited');
++       END;
++
++-- Employee extension (fresh EMPTY DB).
++ALTER TABLE employees ADD COLUMN position TEXT
++       CHECK(position IS NULL OR (length(trim(position)) BETWEEN 1 AND 80));
++
++ALTER TABLE employees ADD COLUMN revision INTEGER NOT NULL DEFAULT 1
++       CHECK(revision >= 1);
++
++CREATE UNIQUE INDEX ux_employee_branch_code_nocase
++       ON employees(branch_id, employee_code COLLATE NOCASE);
++
++CREATE INDEX ix_employee_branch_status_name
++       ON employees(branch_id, status, name, employee_id);
++
++CREATE TRIGGER tr_employee_v3_validate_insert BEFORE INSERT ON employees
++        WHEN (
++    length(trim(NEW.employee_code)) NOT BETWEEN 1 AND 64
++    OR NEW.employee_code <> trim(NEW.employee_code)
++    OR length(trim(NEW.name)) NOT BETWEEN 1 AND 100
++    OR length(NEW.hired_on) <> 10 OR NEW.hired_on < '0001-01-01'
++    OR date(NEW.hired_on, '+0 days') IS NOT NEW.hired_on
++    OR (NEW.resigned_on IS NOT NULL AND (
++        length(NEW.resigned_on) <> 10 OR NEW.resigned_on < '0001-01-01'
++        OR date(NEW.resigned_on, '+0 days') IS NOT NEW.resigned_on
++        OR NEW.resigned_on < NEW.hired_on))
++) OR NEW.revision <> 1
++        OR EXISTS(SELECT 1 FROM employees WHERE employee_id=NEW.employee_id
++           OR (branch_id=NEW.branch_id AND employee_code=NEW.employee_code COLLATE NOCASE))
++        BEGIN SELECT RAISE(ABORT,'Invalid employee data'); END;
++
++CREATE TRIGGER tr_employee_v3_validate_update BEFORE UPDATE ON employees
++        WHEN (
++    length(trim(NEW.employee_code)) NOT BETWEEN 1 AND 64
++    OR NEW.employee_code <> trim(NEW.employee_code)
++    OR length(trim(NEW.name)) NOT BETWEEN 1 AND 100
++    OR length(NEW.hired_on) <> 10 OR NEW.hired_on < '0001-01-01'
++    OR date(NEW.hired_on, '+0 days') IS NOT NEW.hired_on
++    OR (NEW.resigned_on IS NOT NULL AND (
++        length(NEW.resigned_on) <> 10 OR NEW.resigned_on < '0001-01-01'
++        OR date(NEW.resigned_on, '+0 days') IS NOT NEW.resigned_on
++        OR NEW.resigned_on < NEW.hired_on))
++)
++        BEGIN SELECT RAISE(ABORT,'Invalid employee data'); END;
++
++CREATE TRIGGER tr_employee_v3_identity_revision BEFORE UPDATE ON employees
++       WHEN NEW.employee_id IS NOT OLD.employee_id OR NEW.branch_id IS NOT OLD.branch_id
++         OR NEW.created_at IS NOT OLD.created_at OR NEW.revision <> OLD.revision + 1
++       BEGIN SELECT RAISE(ABORT,'Employee identity is immutable; increment revision'); END;
++
++ALTER TABLE employees ADD COLUMN workplace_code TEXT
++       CHECK(workplace_code IS NULL OR workplace_code IN ('SS_GN1','SS_GN2','BT_GN1','BT_GN2'));
++ALTER TABLE employees ADD COLUMN deleted_at INTEGER CHECK(deleted_at IS NULL OR deleted_at > 0);
++ALTER TABLE employees ADD COLUMN deleted_by TEXT REFERENCES admin_users(admin_id);
++CREATE INDEX ix_employee_visible ON employees(branch_id,deleted_at,employee_code);
++CREATE TRIGGER tr_employee_v4_insert BEFORE INSERT ON employees
++       WHEN NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL
++       BEGIN SELECT RAISE(ABORT,'New employee cannot be deleted'); END;
++CREATE TRIGGER tr_employee_v4_delete_state BEFORE UPDATE ON employees
++       WHEN OLD.deleted_at IS NOT NULL OR OLD.deleted_by IS NOT NULL
++         OR ((NEW.deleted_at IS NULL) <> (NEW.deleted_by IS NULL))
++         OR (NEW.deleted_at IS NOT NULL AND (
++              NEW.status='ACTIVE'
++              OR NOT EXISTS (SELECT 1 FROM admin_users WHERE admin_id=NEW.deleted_by AND is_active=1 AND deleted_at IS NULL)
++              OR EXISTS (SELECT 1 FROM attendance_records WHERE branch_id=OLD.branch_id
++                         AND employee_id=OLD.employee_id AND check_out_at IS NULL AND status<>'VOID')
++              OR EXISTS (SELECT 1 FROM card_assignments WHERE branch_id=OLD.branch_id
++                         AND employee_id=OLD.employee_id AND returned_at IS NULL)))
++       BEGIN SELECT RAISE(ABORT,'Invalid employee deletion state'); END;
++CREATE TRIGGER tr_employee_v4_no_delete BEFORE DELETE ON employees
++       BEGIN SELECT RAISE(ABORT,'Physical employee deletion prohibited'); END;
++
++PRAGMA user_version = 4;
++COMMIT;
+--- a/app/database/schema_versions.py
++++ b/app/database/schema_versions.py
+@@ -1,9 +1,9 @@
+ """Attendance schema compatibility and administrator security versions."""
+ LEGACY_SCHEMA_VERSION = 1
+ ADMIN_ROLE_SCHEMA_VERSION = 2
+-CURRENT_SCHEMA_VERSION = 3
+-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3})
+-ROLE_SCHEMA_VERSIONS = frozenset({2, 3})
++CURRENT_SCHEMA_VERSION = 4
++SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4})
++ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4})
+ ADMIN_ROLE_COLUMNS = frozenset({"role", "deleted_at", "deleted_by"})
+ ROLE_OBJECTS = frozenset({
+     ("index", "ux_single_super_admin"),
+@@ -19,6 +19,18 @@
+     ("trigger", "tr_employee_v3_validate_update"),
+     ("trigger", "tr_employee_v3_identity_revision"),
+ })
++
++
++PROFILE_COLUMNS = frozenset({"workplace_code", "deleted_at", "deleted_by"})
++PROFILE_OBJECTS = frozenset({
++    ("index", "ix_employee_visible"),
++    ("trigger", "tr_employee_v4_insert"),
++    ("trigger", "tr_employee_v4_delete_state"),
++    ("trigger", "tr_employee_v4_no_delete"),
++})
++
++def profile_schema_complete(conn):
++    return _complete(conn, "employees", PROFILE_COLUMNS, PROFILE_OBJECTS)
+ 
+ 
+ def schema_version(conn):
+@@ -44,4 +56,5 @@
+     version = schema_version(conn)
+     return (version == 1 or
+             (version in ROLE_SCHEMA_VERSIONS and role_schema_complete(conn)
+-             and (version != 3 or employee_schema_complete(conn))))
++             and (version < 3 or employee_schema_complete(conn))
++             and (version != 4 or profile_schema_complete(conn))))
+--- a/app/gui/application.py
++++ b/app/gui/application.py
+@@ -71,7 +71,7 @@
+         self._employee_service = None
+         if context is not None and session.role is not None and "employees" not in overrides:
+             from app.services.employee_service import EmployeeService
+-            self._employee_service = EmployeeService(self.session_access)
++            self._employee_service = EmployeeService(self.session_access, require_profile=True)
+             self._factories["employees"] = partial(
+                 self._factories["employees"], operation=self.employee_operation,
+                 authorize=self._require_access)
+@@ -261,13 +261,13 @@
+         """Route page operations through the session-bound service only."""
+         self._require_access()
+         if self._employee_service is None or method not in (
+-                "branch_info", "search", "get", "register", "update"):
++                "branch_info", "search", "get", "register", "update", "delete"):
+             raise SessionRequired("직원 관리 기능에 접근할 수 없습니다.")
+         call = lambda: getattr(self._employee_service, method)(*args, **kwargs)
+         # The write service checks the session before commit in its own
+         # transaction. Do not turn a committed write into a reported failure
+         # by issuing an extra, potentially failing post-commit read.
+-        if method in ("register", "update"):
++        if method in ("register", "update", "delete"):
+             try:
+                 return call()
+             except AuthError as exc:
+--- a/app/gui/pages/employees.py
++++ b/app/gui/pages/employees.py
+@@ -7,7 +7,7 @@
+ 
+ from app.gui.components import label, button, entry, combobox, panel
+ from app.gui.components.date_picker import DatePicker, MAX_DATE
+-from app.gui.components.dialogs import confirm_save
++from app.gui.components.dialogs import confirm_save, confirm_delete
+ from app.gui.components.table import DataTable, TableColumn
+ from app.gui.components.widgets import set_invalid
+ from app.gui.pages.base import BasePage
+@@ -15,17 +15,19 @@
+ from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS, NOTE_INK
+ from app.infrastructure.system_clock import today_kst
+ from app.models.auth import AuthError
+-from app.models.employee import EmployeeInput, EmployeeError, EmployeeValidationError, EmployeeConflict
++from app.models.employee import EmployeeInput, EmployeeError, EmployeeValidationError, EmployeeConflict, EMPLOYEE_POSITIONS, WORKPLACES
+ from app.services.employee_policy import normalize_employee
+ 
+ STATUSES = {"ACTIVE": "재직", "INACTIVE": "휴직 / 비활성", "RESIGNED": "퇴직"}
+ STATUS_CODES = {label: code for code, label in STATUSES.items()}
++WORKPLACE_CODES = {label: code for code, label in WORKPLACES.items()}
+ ALL_STATUS = "전체"
+ PAGE_LIMIT = 50
+ COLUMNS = (
+     TableColumn("code", "사번", 105, 70),
+     TableColumn("name", "이름", 135, 80),
+     TableColumn("position", "직책", 125, 75),
++    TableColumn("workplace", "소속 지점", 195, 95),
+     TableColumn("status", "재직 상태", 115, 80),
+ )
+ 
+@@ -59,6 +61,10 @@
+                                     max_date=lambda: MAX_DATE, before_open=before_calendar)
+                 self.pickers.append(widget)
+                 self.fields[key] = widget.field
++            elif kind in ("position", "workplace"):
++                options = EMPLOYEE_POSITIONS if kind == "position" else tuple(WORKPLACES.values())
++                widget = combobox(body, theme, values=options, textvariable=variable, width=12)
++                self.fields[key] = widget
+             elif kind == "status":
+                 widget = combobox(body, theme, values=STATUSES.values(), textvariable=variable, width=12)
+                 if employee is None:
+@@ -74,8 +80,8 @@
+         field("employee_code", "사번 *", data.employee_code, 0, 0)
+         field("name", "이름 *", data.name, 0, 2)
+         field("phone", "전화번호", data.phone, 1, 0)
+-        field("position", "직책", data.position, 1, 2)
+-        field("branch", "소속 지점", f"{branch[0]} · {branch[1]}", 2, 0, kind="readonly")
++        field("position", "직책", data.position, 1, 2, kind="position")
++        field("workplace_code", "소속 지점 *", WORKPLACES.get(data.workplace_code, ""), 2, 0, kind="workplace")
+         field("hired_on", "입사일 *", data.hired_on, 2, 2, kind="date")
+         field("status", "재직 상태", STATUSES.get(data.status, data.status), 3, 0, kind="status")
+         field("resigned_on", "퇴직일", data.resigned_on, 3, 2, kind="date")
+@@ -108,7 +114,8 @@
+         return EmployeeInput(v["employee_code"].get(), v["name"].get(), v["hired_on"].get(),
+                              v["phone"].get(), v["position"].get(),
+                              STATUS_CODES.get(v["status"].get(), ""),
+-                             v["resigned_on"].get())
++                             v["resigned_on"].get(),
++                             WORKPLACE_CODES.get(v["workplace_code"].get(), v["workplace_code"].get()))
+ 
+     def set_error(self, message="", field=None):
+         self.error.configure(text=message)
+@@ -139,6 +146,7 @@
+         self._offset = self._total = 0
+         self._filters = ("", None)
+         self.form = None
++        self._delete_pending = None
+         if operation is None:
+             # Legacy / context-free navigation remains data-free.
+             super().__init__(parent, theme, spec, navigate)
+@@ -173,8 +181,10 @@
+         self.search_button.grid(row=0, column=2)
+         self.edit_button = button(filters, "선택 직원 수정", self.open_selected, variant="secondary")
+         self.edit_button.grid(row=0, column=3, padx=(5,0))
++        self.delete_button = button(filters, "직원 삭제", self.delete_selected, variant="danger")
++        self.delete_button.grid(row=0, column=4, padx=(5,0))
+         label(filters, theme, "이름 · 사번 · 전화번호 · 직책 검색", font="small", fg=MUTED).grid(
+-            row=1, column=0, columnspan=4, sticky="w", pady=(3,0))
++            row=1, column=0, columnspan=5, sticky="w", pady=(3,0))
+         self.table = DataTable(self.list_panel, COLUMNS, height=5)
+         self.table.grid(row=2, column=0, sticky="nsew")
+         self.table.tree.bind("<<TreeviewSelect>>", self._selection_changed, add="+")
+@@ -203,6 +213,7 @@
+             widget.state(["!disabled" if permitted else "disabled"])
+         enable(self.new_button, ready)
+         enable(self.edit_button, ready and any(i in self._rows for i in self.table.selected_ids()))
++        enable(self.delete_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
+         enable(self.prev_button, ready and self._offset > 0)
+         enable(self.next_button, ready and self._offset + PAGE_LIMIT < self._total)
+         # Leave refresh enabled for a corrected/migrated DB, while visible.
+@@ -244,7 +255,7 @@
+         self._clear_list()
+         try:
+             self._branch = self.operation("branch_info")
+-            self.branch_label.configure(text="소속 지점: " + self._branch[0])
++            self.branch_label.configure(text="출퇴근 DB 지점: " + self._branch[0])
+             result = self.operation("search", keyword=keyword, status=status,
+                                     limit=PAGE_LIMIT, offset=offset)
+             # If a concurrent update shrank the last page, return to the first.
+@@ -265,7 +276,7 @@
+         self._filters = (keyword, status)
+         self._offset, self._total = result.offset, result.total
+         self._rows = {row.employee_id: row for row in result.items}
+-        self.table.set_rows((r.employee_id, (r.employee_code, r.name, r.position,
++        self.table.set_rows((r.employee_id, (r.employee_code, r.name, r.position, WORKPLACES.get(r.workplace_code, "미지정"),
+                              STATUSES.get(r.status, "확인 필요"))) for r in result.items)
+         for r in result.items:
+             self.table.tree.item(r.employee_id, tags=(r.status,))
+@@ -322,6 +333,48 @@
+             return False
+         return self._open_form(employee)
+ 
++    def delete_selected(self):
++        if not self._live() or self.form is not None or self._delete_pending is not None:
++            return False
++        ids = self.table.selected_ids()
++        employee = self._rows.get(ids[0]) if ids else None
++        if employee is None:
++            return False
++        token = object()
++        self._delete_pending = token
++        self._buttons()
++        try:
++            self.authorize()
++            if not confirm_delete(self, self.theme, "선택한 직원을 삭제하시겠습니까? 목록과 RFID 처리에서 제외되며 기존 근무·급여 이력은 보존됩니다."):
++                return False
++            if not self._live() or self._delete_pending is not token or self.form is not None:
++                return False
++            self.authorize()
++            self.operation("delete", employee.employee_id, expected_revision=employee.revision)
++        except AuthError:
++            if self._live():
++                self._auth_failed()
++            return False
++        except EmployeeError as exc:
++            if self._live():
++                self._message(str(exc), DANGER)
++            return False
++        except Exception:
++            if self._live():
++                self._message("삭제 여부를 확인할 수 없습니다. 목록을 다시 조회하세요.", DANGER)
++            return False
++        finally:
++            if self._delete_pending is token:
++                self._delete_pending = None
++                if self._live():
++                    self._buttons()
++        if self._live():
++            loaded = self.refresh()
++            if self._branch is not None:
++                self._message("직원 삭제 완료" if loaded else "삭제 완료 · 목록을 다시 조회하세요.",
++                              SUCCESS if loaded else NOTE_INK)
++        return True
++
+     def _before_calendar(self, picker):
+         if not self._live() or self.form is None or self.form.saving:
+             return False
+@@ -358,8 +411,10 @@
+         try:
+             self.authorize()
+             form.set_error()
+-            data = normalize_employee(form.data())  # Service repeats validation.
+             employee = form.employee
++            data = normalize_employee(form.data(), legacy_position=employee.position if employee else None)
++            if employee is None and not data.workplace_code:
++                raise EmployeeValidationError("workplace_code", "소속 지점을 선택하세요.")
+             if employee is None and (data.status != "ACTIVE"):
+                 raise EmployeeValidationError("status", "신규 직원은 재직 상태로 등록하세요.")
+             if employee is not None and data == employee.as_input():
+@@ -426,6 +481,7 @@
+ 
+     def on_hide(self):
+         self._visible = False
++        self._delete_pending = None
+         if self.operation is not None:
+             self._close_form()
+             self._branch = None
+--- a/app/models/employee.py
++++ b/app/models/employee.py
+@@ -1,6 +1,13 @@
+ """Employee records and validated service inputs, independent of Tkinter."""
+ from dataclasses import dataclass
+ 
++EMPLOYEE_POSITIONS = ("아르바이트", "계약직", "정규직")
++WORKPLACES = {
++    "SS_GN1": "슈퍼스타코인 강남 1호점",
++    "SS_GN2": "슈퍼스타코인 강남 2호점",
++    "BT_GN1": "벌툰 강남 1호점",
++    "BT_GN2": "벌툰 강남 2호점",
++}
+ EMPLOYEE_STATUSES = frozenset({"ACTIVE", "INACTIVE", "RESIGNED"})
+ 
+ 
+@@ -13,6 +20,7 @@
+     position: str | None = None
+     status: str = "ACTIVE"
+     resigned_on: str | None = None
++    workplace_code: str | None = None
+ 
+ 
+ @dataclass(frozen=True)
+@@ -30,10 +38,13 @@
+     created_at: int
+     updated_at: int
+     revision: int
++    workplace_code: str | None = None
++    deleted_at: int | None = None
++    deleted_by: str | None = None
+ 
+     def as_input(self):
+         return EmployeeInput(self.employee_code, self.name, self.hired_on,
+-                             self.phone, self.position, self.status, self.resigned_on)
++                             self.phone, self.position, self.status, self.resigned_on, self.workplace_code)
+ 
+ 
+ @dataclass(frozen=True)
+--- a/app/repositories/audit_repository.py
++++ b/app/repositories/audit_repository.py
+@@ -81,8 +81,11 @@
+         if table == "admin_users" and schema_version(self.conn) in ROLE_SCHEMA_VERSIONS:
+             rule = spec("admin_id", "is_active role deleted_at deleted_by",
+                         "username display_name password_hash", scope="NULL")
+-        if table == "employees" and schema_version(self.conn) == 3:
++        if table == "employees" and schema_version(self.conn) in (3, 4):
+             rule = spec("employee_id", "hired_on resigned_on status", "employee_code name phone position")
++            if schema_version(self.conn) == 4:
++                rule = spec("employee_id", "hired_on resigned_on status workplace_code deleted_at deleted_by",
++                            "employee_code name phone position")
+         cols = rule.fields + rule.private
+         select = ", ".join("t." + field for field in cols)
+         # rule, table and field names are all from the static registry above.
+--- a/app/repositories/dashboard_repository.py
++++ b/app/repositories/dashboard_repository.py
+@@ -1,4 +1,5 @@
+ """Read-only branch-scoped aggregate query; no DDL, changes, or commits."""
++from app.database.schema_versions import schema_version
+ from app.models.dashboard import DashboardSummary, kst_day_bounds
+ 
+ 
+@@ -13,12 +14,13 @@
+         # Each subquery is correlated only to the authenticated branch.
+         # DISTINCT is intentional: multiple shifts on the same civil day count
+         # one employee, including checkouts from yesterday's overnight shift.
+-        row = self.conn.execute("""
++        visible = " AND e.deleted_at IS NULL" if schema_version(self.conn) == 4 else ""
++        row = self.conn.execute(f"""
+             SELECT b.branch_code, b.name,
+               (SELECT count(*) FROM employees e
+-               WHERE e.branch_id=b.branch_id) AS total_employees,
++               WHERE e.branch_id=b.branch_id{visible}) AS total_employees,
+               (SELECT count(*) FROM employees e
+-               WHERE e.branch_id=b.branch_id AND e.status='ACTIVE'
++               WHERE e.branch_id=b.branch_id{visible} AND e.status='ACTIVE'
+                  AND e.hired_on<=:today AND (e.resigned_on IS NULL OR e.resigned_on>=:today)) AS active_employees,
+               (SELECT count(DISTINCT r.employee_id) FROM attendance_records r
+                WHERE r.branch_id=b.branch_id AND r.status<>'VOID'
+--- a/app/repositories/employee_repository.py
++++ b/app/repositories/employee_repository.py
+@@ -2,11 +2,13 @@
+ 
+ import sqlite3
+ import re
++from app.database.schema_versions import schema_version
+ 
+ 
+ class EmployeeRepository:
+     def __init__(self, conn: sqlite3.Connection) -> None:
+         self.conn = conn
++        self.profile = schema_version(conn) == 4
+ 
+     def get_employee(
+         self, branch_id: str, employee_id: str
+@@ -48,6 +50,14 @@
+         e.status, e.created_at, e.updated_at, e.revision
+         FROM employees e JOIN branches b ON b.branch_id=e.branch_id"""
+ 
++    def _admin_select(self):
++        if self.profile:
++            return self._ADMIN_SELECT.replace(" FROM employees e", ", e.workplace_code, e.deleted_at, e.deleted_by FROM employees e")
++        return self._ADMIN_SELECT
++
++    def _visible(self):
++        return " AND e.deleted_at IS NULL" if self.profile else ""
++
+     @staticmethod
+     def _record(row):
+         from app.models.employee import Employee
+@@ -55,12 +65,12 @@
+ 
+     def get(self, branch_id, employee_id):
+         return self._record(self.conn.execute(
+-            self._ADMIN_SELECT + " WHERE e.branch_id=? AND e.employee_id=?",
++            self._admin_select() + " WHERE e.branch_id=? AND e.employee_id=?" + self._visible(),
+             (branch_id, employee_id)).fetchone())
+ 
+-    def get_by_code(self, branch_id, code):
++    def get_by_code(self, branch_id, code, *, include_deleted=False):
+         return self._record(self.conn.execute(
+-            self._ADMIN_SELECT + " WHERE e.branch_id=? AND e.employee_code=? COLLATE NOCASE",
++            self._admin_select() + " WHERE e.branch_id=? AND e.employee_code=? COLLATE NOCASE" + ("" if include_deleted else self._visible()),
+             (branch_id, code)).fetchone())
+ 
+     def search(self, branch_id, *, keyword="", status=None, limit=100, offset=0):
+@@ -78,9 +88,10 @@
+               OR instr(lower(e.employee_code),lower(?))>0
+               OR instr(replace(replace(replace(replace(coalesce(e.phone,''),' ',''),'-',''),'(',''),')',''),?)>0
+               OR instr(lower(coalesce(e.position,'')),lower(?))>0)"""
++        where += self._visible()
+         params = (branch_id, status, status, keyword, keyword, phone_keyword, keyword)
+         count = self.conn.execute("SELECT count(*) FROM employees e" + where, params).fetchone()[0]
+-        rows = self.conn.execute(self._ADMIN_SELECT + where +
++        rows = self.conn.execute(self._admin_select() + where +
+             " ORDER BY e.employee_code COLLATE NOCASE,e.employee_id LIMIT ? OFFSET ?",
+             (*params, limit, offset))
+         return EmployeePage(tuple(self._record(row) for row in rows), count, limit, offset)
+@@ -91,25 +102,46 @@
+ 
+     def insert(self, branch_id, employee_id, data):
+         self._require_write()
+-        self.conn.execute("""INSERT INTO employees(employee_id,branch_id,employee_code,
+-            name,phone,position,hired_on,resigned_on,status)
+-            VALUES (?,?,?,?,?,?,?,?,?)""",
+-            (employee_id, branch_id, data.employee_code, data.name, data.phone,
+-             data.position, data.hired_on, data.resigned_on, data.status))
++        params = (employee_id, branch_id, data.employee_code, data.name, data.phone,
++                  data.position, data.hired_on, data.resigned_on, data.status)
++        if self.profile:
++            self.conn.execute("""INSERT INTO employees(employee_id,branch_id,employee_code,
++                name,phone,position,hired_on,resigned_on,status,workplace_code)
++                VALUES (?,?,?,?,?,?,?,?,?,?)""", (*params, data.workplace_code))
++        else:
++            self.conn.execute("""INSERT INTO employees(employee_id,branch_id,employee_code,
++                name,phone,position,hired_on,resigned_on,status)
++                VALUES (?,?,?,?,?,?,?,?,?)""", params)
+         return self.get(branch_id, employee_id)
+ 
+     def update(self, branch_id, employee_id, data, *, expected_revision):
+         self._require_write()
++        extra = ",workplace_code=?" if self.profile else ""
++        params = (data.employee_code, data.name, data.phone, data.position,
++                  data.hired_on, data.resigned_on, data.status)
++        if self.profile:
++            params += (data.workplace_code,)
+         cursor = self.conn.execute("""UPDATE employees SET employee_code=?,name=?,
+-            phone=?,position=?,hired_on=?,resigned_on=?,status=?,
++            phone=?,position=?,hired_on=?,resigned_on=?,status=?""" + extra + """,
+             updated_at=unixepoch(),revision=revision+1
+-            WHERE branch_id=? AND employee_id=? AND revision=?""",
+-            (data.employee_code, data.name, data.phone, data.position, data.hired_on,
+-             data.resigned_on, data.status, branch_id, employee_id, expected_revision))
++            WHERE branch_id=? AND employee_id=? AND revision=?""" +
++            (" AND deleted_at IS NULL" if self.profile else ""),
++            (*params, branch_id, employee_id, expected_revision))
+         if cursor.rowcount != 1:
+             from app.models.employee import EmployeeConflict
+             raise EmployeeConflict()
+         return self.get(branch_id, employee_id)
++
++    def soft_delete(self, branch_id, employee_id, *, expected_revision, admin_id):
++        self._require_write()
++        cursor = self.conn.execute("""UPDATE employees
++            SET deleted_at=unixepoch(),deleted_by=?,updated_at=unixepoch(),revision=revision+1,
++                status=CASE WHEN status='ACTIVE' THEN 'INACTIVE' ELSE status END
++            WHERE branch_id=? AND employee_id=? AND revision=? AND deleted_at IS NULL""",
++            (admin_id, branch_id, employee_id, expected_revision))
++        if cursor.rowcount != 1:
++            from app.models.employee import EmployeeConflict
++            raise EmployeeConflict()
+ 
+     def has_open_attendance(self, branch_id, employee_id):
+         return self.conn.execute("""SELECT 1 FROM attendance_records
+--- a/app/services/admin_audit_query.py
++++ b/app/services/admin_audit_query.py
+@@ -14,6 +14,7 @@
+ from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
+ from app.infrastructure.system_clock import KST, local_datetime, today_kst
+ from app.models.audit import AuditActor
++from app.models.employee import WORKPLACES
+ from app.models.auth import AdminPermissionDenied, SessionRequired, SUPER_ADMIN
+ from app.services.admin_session_access import AdminSessionAccess
+ from app.services.audit_service import AuditService
+@@ -50,13 +51,14 @@
+     "display_name": "이름", "password_hash": "비밀번호 (값 비공개)",
+ }
+ EMPLOYEE_REASONS = {s: s for s in (
+-    "직원 신규 등록", "직원 기본 정보 수정", "직원 재직 상태 변경",
++    "직원 신규 등록", "직원 기본 정보 수정", "직원 재직 상태 변경", "직원 논리적 삭제",
+ )}
+ EMPLOYEE_FIELD_LABELS = {
+     "employee_code": "사번 (값 비공개)", "name": "이름 (값 비공개)",
+     "phone": "전화번호 (값 비공개)", "position": "직책 (값 비공개)",
+     "hired_on": "입사일", "resigned_on": "퇴직일", "status": "재직 상태",
+-    "branch_id": "소속 지점",
++    "branch_id": "단말기 지점", "workplace_code": "소속 지점",
++    "deleted_at": "삭제 시각", "deleted_by": "삭제 관리자",
+ }
+ EMPLOYEE_STATUS_LABELS = {"ACTIVE": "재직", "INACTIVE": "휴직 / 비활성", "RESIGNED": "퇴직"}
+ PAGE_SIZE = 100
+@@ -208,6 +210,15 @@
+     status = obj.get("status")
+     if isinstance(status, str) and status in EMPLOYEE_STATUS_LABELS:
+         fields.append("재직 상태: " + EMPLOYEE_STATUS_LABELS[status])
++    workplace = obj.get("workplace_code")
++    if isinstance(workplace, str) and workplace in WORKPLACES:
++        fields.append("소속 지점: " + WORKPLACES[workplace])
++    if "deleted_at" in obj:
++        stamp = obj["deleted_at"]
++        if stamp is None:
++            fields.append("삭제 여부: 아니오")
++        elif type(stamp) is int and stamp > 0:
++            fields.append("삭제 여부: 예")
+     for key in ("hired_on", "resigned_on"):
+         if key not in obj:
+             continue
+@@ -239,6 +250,8 @@
+                          "UPDATE": ("직원 정보 변경", "warning")}.get(
+                              log.action, ("기타 이벤트", "warning"))
+         reason = EMPLOYEE_REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
++        if reason == "직원 논리적 삭제":
++            event, status = "직원 삭제", "warning"
+     else:
+         target = _identity(log.target_id, accounts)
+         reason = REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
+--- a/app/services/employee_policy.py
++++ b/app/services/employee_policy.py
+@@ -3,7 +3,7 @@
+ import re
+ import unicodedata
+ 
+-from app.models.employee import EMPLOYEE_STATUSES, EmployeeInput, EmployeeValidationError
++from app.models.employee import EMPLOYEE_STATUSES, EMPLOYEE_POSITIONS, WORKPLACES, EmployeeInput, EmployeeValidationError
+ 
+ 
+ def text(value, field, max_length, *, optional=False):
+@@ -36,23 +36,27 @@
+     value = text(value, "phone", 40, optional=True)
+     if value is None:
+         return None
+-    # Store a canonical searchable text representation; never cast to int.
+-    # Accept domestic and international numbers with spaces/hyphens/parentheses.
+-    unwrapped = re.sub(r"\(([0-9]+)\)", r"\1", value)
+-    if not re.fullmatch(r"\+?[0-9]+(?:[ -][0-9]+)*", unwrapped):
+-        raise EmployeeValidationError("phone", "전화번호는 숫자와 전화번호 구분 기호를 사용하세요.")
+-    digits = "".join(c for c in value if c in "0123456789")
+-    if not 7 <= len(digits) <= 15 or (value.startswith("+") and digits.startswith("0")):
+-        raise EmployeeValidationError("phone", "전화번호는 7~15자리의 유효한 형식을 입력하세요.")
+-    return ("+" if value.startswith("+") else "") + digits
++    # Requested Korean/Japanese business policy: exact 11 digits and one
++    # of the configured prefixes, either contiguous or canonical hyphens.
++    flat = re.fullmatch(r"(010|070|080|090)([0-9]{4})([0-9]{4})", value)
++    dashed = re.fullmatch(r"(010|070|080|090)-([0-9]{4})-([0-9]{4})", value)
++    match = flat or dashed
++    if match is None:
++        raise EmployeeValidationError("phone", "전화번호는 010·070·080·090으로 시작하는 11자리 숫자 또는 3-4-4 형식으로 입력하세요.")
++    return "-".join(match.groups())
+ 
+ 
+-def normalize_employee(data):
++def normalize_employee(data, *, legacy_position=None):
+     if not isinstance(data, EmployeeInput):
+         raise EmployeeValidationError("employee", "직원 정보 입력값이 필요합니다.")
+     code = text(data.employee_code, "employee_code", 64)
+     name = text(data.name, "name", 100)
+     position = text(data.position, "position", 80, optional=True)
++    if position is not None and position not in EMPLOYEE_POSITIONS and position != legacy_position:
++        raise EmployeeValidationError("position", "직책은 아르바이트, 계약직, 정규직 중 선택하세요.")
++    workplace = text(data.workplace_code, "workplace_code", 20, optional=True)
++    if workplace is not None and workplace not in WORKPLACES:
++        raise EmployeeValidationError("workplace_code", "지정된 소속 지점을 선택하세요.")
+     phone = normalize_phone(data.phone)
+     hired = iso_date(data.hired_on, "hired_on")
+     resigned = iso_date(data.resigned_on, "resigned_on", optional=True)
+@@ -65,7 +69,7 @@
+         raise EmployeeValidationError("resigned_on", "퇴직 상태에는 퇴직일이 필요합니다.")
+     # Retain the existing attendance policy: a planned resignation date may
+     # coexist with ACTIVE/INACTIVE; tags after that date are already denied.
+-    return EmployeeInput(code, name, hired, phone, position, status, resigned)
++    return EmployeeInput(code, name, hired, phone, position, status, resigned, workplace)
+ 
+ 
+ def validate_search(keyword, status, limit, offset):
+--- a/app/services/employee_service.py
++++ b/app/services/employee_service.py
+@@ -3,7 +3,7 @@
+ import sqlite3
+ from uuid import uuid4
+ 
+-from app.database.schema_versions import schema_version, employee_schema_complete
++from app.database.schema_versions import schema_version, employee_schema_complete, profile_schema_complete
+ from app.models.audit import AuditActor
+ from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
+ from app.models.employee import (
+@@ -23,16 +23,19 @@
+     repository has legacy RFID reads, but administrative operations use v3.
+     """
+ 
+-    def __init__(self, access: AdminSessionAccess):
++    def __init__(self, access: AdminSessionAccess, *, require_profile=False):
+         if not isinstance(access, AdminSessionAccess):
+             raise SessionRequired("관리자 로그인이 필요합니다.")
+         self._access = access
++        self._require_profile = require_profile
+ 
+     @contextmanager
+     def _scope(self, *, write=False):
+         with self._access.authorized_connection(write=write) as (conn, session):
+-            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) != 3 or not employee_schema_complete(conn):
++            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (3, 4) or not employee_schema_complete(conn):
+                 raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v3)이 필요합니다.")
++            if (self._require_profile or schema_version(conn) == 4) and (schema_version(conn) != 4 or not profile_schema_complete(conn)):
++                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
+             try:
+                 yield EmployeeRepository(conn), session
+             except sqlite3.Error:
+@@ -74,7 +77,11 @@
+         with self._scope(write=True) as (repo, session):
+             data = normalize_employee(data)
+             branch = session.branch_id
+-            if repo.get_by_code(branch, data.employee_code) is not None:
++            if not repo.profile and data.workplace_code is not None:
++                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
++            if repo.profile and data.workplace_code is None:
++                raise EmployeeValidationError("workplace_code", "소속 지점을 선택하세요.")
++            if repo.get_by_code(branch, data.employee_code, include_deleted=True) is not None:
+                 raise DuplicateEmployeeCode()
+             employee_id = str(uuid4())
+             audit = AuditService(repo.conn, branch, AuditActor.admin(session.admin_id))
+@@ -88,14 +95,18 @@
+             employee_id = text(employee_id, "employee_id", 128)
+             if type(expected_revision) is not int or expected_revision < 1:
+                 raise EmployeeValidationError("revision", "직원 정보의 버전을 확인하세요.")
+-            data = normalize_employee(data)
+             branch = session.branch_id
+             before = repo.get(branch, employee_id)
+             if before is None:
+                 raise EmployeeNotFound()
+             if before.revision != expected_revision:
+                 raise EmployeeConflict()
+-            duplicate = repo.get_by_code(branch, data.employee_code)
++            data = normalize_employee(data, legacy_position=before.position)
++            if not repo.profile and data.workplace_code is not None:
++                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
++            if repo.profile and before.workplace_code is not None and data.workplace_code is None:
++                raise EmployeeValidationError("workplace_code", "소속 지점을 선택하세요.")
++            duplicate = repo.get_by_code(branch, data.employee_code, include_deleted=True)
+             if duplicate is not None and duplicate.employee_id != employee_id:
+                 raise DuplicateEmployeeCode()
+             if before.as_input() == data:
+@@ -117,3 +128,25 @@
+             with audit.track("employees", employee_id, "UPDATE", reason):
+                 result = repo.update(branch, employee_id, data, expected_revision=expected_revision)
+             return result
++
++    def delete(self, employee_id, *, expected_revision):
++        """Logical deletion only. Preserve contracts, pay and attendance history."""
++        with self._scope(write=True) as (repo, session):
++            if not repo.profile:
++                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
++            employee_id = text(employee_id, "employee_id", 128)
++            if type(expected_revision) is not int or expected_revision < 1:
++                raise EmployeeValidationError("revision", "직원 정보의 버전을 확인하세요.")
++            employee = repo.get(session.branch_id, employee_id)
++            if employee is None:
++                raise EmployeeNotFound()
++            if employee.revision != expected_revision:
++                raise EmployeeConflict()
++            if repo.has_open_attendance(session.branch_id, employee_id):
++                raise EmployeeStateError("미종료 근무 기록을 먼저 처리하세요.")
++            if repo.has_active_assignment(session.branch_id, employee_id):
++                raise EmployeeStateError("삭제 전 RFID 카드 할당을 회수하세요.")
++            audit = AuditService(repo.conn, session.branch_id, AuditActor.admin(session.admin_id))
++            with audit.track("employees", employee_id, "UPDATE", "직원 논리적 삭제"):
++                repo.soft_delete(session.branch_id, employee_id,
++                                 expected_revision=expected_revision, admin_id=session.admin_id)
+--- /dev/null
++++ b/scripts/migrate_employee_profiles.py
+@@ -0,0 +1,38 @@
++"""STEP 19.7.1: migrate an existing offline v3 SQLite database to v4."""
++import argparse
++import sqlite3
++import sys
++
++from app.database.admin_roles_migration import MigrationError
++from app.database.employee_profile_migration import check_migration, migrate
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--db", required=True, help="Existing database file")
++    parser.add_argument("--backup", help="New, non-existing .db backup path")
++    mode = parser.add_mutually_exclusive_group(required=True)
++    mode.add_argument("--check", action="store_true", help="Read-only preflight")
++    mode.add_argument("--apply", action="store_true",
++                      help="Confirm CLI, employee GUI and admin GUI are stopped")
++    args = parser.parse_args(argv)
++    if args.check and args.backup:
++        parser.error("--backup is available only with --apply")
++    try:
++        if args.check:
++            version, count = check_migration(args.db)
++            print(f"MIGRATION_CHECK_OK schema={version} employees={count} (no migration)")
++        else:
++            result = migrate(args.db, backup=args.backup)
++            print(f"{'MIGRATION_OK' if result.migrated else 'ALREADY_MIGRATED'} schema=4 employees={result.employee_count}")
++            if result.backup:
++                print(f"PRE_MIGRATION_BACKUP={result.backup}")
++        return 0
++    except (MigrationError, sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
++        print("MIGRATION_ERROR: " + (str(exc) if isinstance(exc, MigrationError) else
++              "DB 상태·잠금·파일 권한을 확인하세요. 생성된 백업은 보존됩니다."), file=sys.stderr)
++        return 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+--- a/tests/test_admin_employee_gui.py
++++ b/tests/test_admin_employee_gui.py
+@@ -51,7 +51,7 @@
+     def test_create_edit_status_and_safe_audit_projection(self):
+         e = self.service.register(DATA)
+         e = self.service.update(e.employee_id, replace(e.as_input(), name="Private Other",
+-                                employee_code="PRIVATECODE", phone="01098765432", position="PRIVATEPOSITION"),
++                                employee_code="PRIVATECODE", phone="01098765432", position="계약직"),
+                                 expected_revision=e.revision)
+         e = self.service.update(e.employee_id, replace(e.as_input(), status="INACTIVE"),
+                                 expected_revision=e.revision)
+@@ -71,7 +71,7 @@
+         self.assertTrue(any("전화번호 (값 비공개)" in r.detail for r in rows))
+         stored = self.query("SELECT before_json,after_json,reason FROM audit_logs WHERE target_table='employees'")
+         for secret in (DATA.name, DATA.phone, "01012340000", "Private Other",
+-                       "PRIVATECODE", "01098765432", "PRIVATEPOSITION", DATA.employee_code):
++                       "PRIVATECODE", "010-9876-5432", "계약직", DATA.employee_code):
+             self.assertNotIn(secret, repr(stored))
+             self.assertNotIn(secret, repr(rows))
+ 
+@@ -139,7 +139,7 @@
+         self.form = self.page.form
+         self.form.saving = False
+         self.form.employee = None
+-        self.form.data.return_value = DATA
++        self.form.data.return_value = replace(DATA, workplace_code="SS_GN1")
+         self.page._close_form = Mock()
+         self.page.keyword = Mock()
+         self.page.status = Mock()
+@@ -157,7 +157,7 @@
+         with patch("app.gui.pages.employees.confirm_save", return_value=True):
+             self.assertTrue(self.page.save())
+         from app.services.employee_policy import normalize_employee
+-        self.page.operation.assert_called_once_with("register", normalize_employee(DATA))
++        self.page.operation.assert_called_once_with("register", normalize_employee(replace(DATA, workplace_code="SS_GN1")))
+         self.page._close_form.assert_called_once()
+         self.page.keyword.set.assert_called_once_with(DATA.employee_code)
+ 
+@@ -204,7 +204,7 @@
+ 
+ @unittest.skipIf(tk is None, "Tkinter unavailable")
+ class EmployeeRealGuiTests(Fixture):
+-    VERSION = 3
++    VERSION = 4
+ 
+     def setUp(self):
+         super().setUp()
+@@ -239,7 +239,7 @@
+ 
+     def fill(self, form, *, code="G001", name="Test Employee"):
+         for key, value in (("employee_code", code), ("name", name), ("phone", "010-1234-5678"),
+-                           ("position", "직원"), ("hired_on", "2026-01-01")):
++                           ("position", "아르바이트"), ("workplace_code", "슈퍼스타코인 강남 1호점"), ("hired_on", "2026-01-01")):
+             form.values[key].set(value)
+ 
+     def rows(self):
+@@ -256,7 +256,7 @@
+         app, page = self.login()
+         page.new_button.invoke()
+         form = page.form
+-        self.assertEqual(str(form.fields["branch"].cget("state")), "readonly")
++        self.assertEqual(str(form.fields["workplace_code"].cget("state")), "readonly")
+         self.assertEqual(form.values["status"].get(), "재직")
+         self.fill(form)
+         with patch("app.gui.pages.employees.confirm_save", return_value=False):
+@@ -268,7 +268,7 @@
+         self.fill(page.form)
+         with patch("app.gui.pages.employees.confirm_save", return_value=True):
+             self.assertTrue(page.save())
+-        self.assertEqual(self.rows(), [("G001","Test Employee","01012345678","직원","ACTIVE",None,1)])
++        self.assertEqual(self.rows(), [("G001","Test Employee","010-1234-5678","아르바이트","ACTIVE",None,1)])
+         form = self.select(page)
+         form.values["name"].set("Changed")
+         with patch("app.gui.pages.employees.confirm_save", return_value=True):
+@@ -282,6 +282,34 @@
+         self.assertEqual(len(audit.table.tree.get_children()), 2)
+         self.assertNotIn("Changed", repr(audit._rows))
+ 
++    def test_profile_dropdown_phone_validation_and_delete(self):
++        from app.models.employee import EMPLOYEE_POSITIONS, WORKPLACES
++        _, page = self.login()
++        page.open_new()
++        form = page.form
++        self.assertEqual(tuple(form.fields["position"]["values"]), EMPLOYEE_POSITIONS)
++        self.assertEqual(tuple(form.fields["workplace_code"]["values"]), tuple(WORKPLACES.values()))
++        self.fill(form)
++        form.values["phone"].set("01000000000000")
++        with patch("app.gui.pages.employees.confirm_save") as confirm:
++            self.assertFalse(page.save())
++        confirm.assert_not_called()
++        form.values["phone"].set("08012345678")
++        with patch("app.gui.pages.employees.confirm_save", return_value=True):
++            self.assertTrue(page.save())
++        self.assertEqual(self.rows()[0][2], "080-1234-5678")
++        self.assertEqual(self.query("SELECT workplace_code FROM employees"), [("SS_GN1",)])
++        row, = page.table.tree.get_children()
++        page.table.tree.selection_set(row)
++        self.root.update()
++        with patch("app.gui.pages.employees.confirm_delete", return_value=False):
++            self.assertFalse(page.delete_selected())
++        self.assertEqual(len(page.table.tree.get_children()), 1)
++        with patch("app.gui.pages.employees.confirm_delete", return_value=True):
++            self.assertTrue(page.delete_selected())
++        self.assertFalse(page.table.tree.get_children())
++        self.assertEqual(self.query("SELECT count(*) FROM employees WHERE deleted_at IS NOT NULL"), [(1,)])
++
+     def test_validation_duplicate_and_conflict(self):
+         app, page = self.login()
+         page.open_new()
+--- a/tests/test_admin_employee_management.py
++++ b/tests/test_admin_employee_management.py
+@@ -36,7 +36,7 @@
+ from test_admin_roles_v2 import create_db
+ from test_admin_login import PASSWORD, NEW_PASSWORD
+ 
+-DATA = EmployeeInput("E001", "Fixture 직원", "2026-01-01", "010-1234-0000", "직원")
++DATA = EmployeeInput("E001", "Fixture 직원", "2026-01-01", "010-1234-0000", "아르바이트")
+ NOW = 1798500000
+ 
+ 
+@@ -254,9 +254,9 @@
+ class ValidationTests(unittest.TestCase):
+     def test_validation_normalizes_text_phone_iso_dates(self):
+         result=normalize_employee(EmployeeInput(" 001 ", " 홍길동 ", "2024-02-29",
+-                                                  " +82 (10) 1234-5678 ", " 팀장 "))
++                                                  " 01012345678 ", " 계약직 "))
+         self.assertEqual((result.employee_code,result.name,result.phone,result.position),
+-                         ("001","홍길동","+821012345678","팀장"))
++                         ("001","홍길동","010-1234-5678","계약직"))
+         self.assertIsNone(normalize_employee(replace(DATA,phone="",position="")).phone)
+         self.assertEqual(normalize_employee(replace(DATA,status="ACTIVE",resigned_on="2027-01-01")).resigned_on,"2027-01-01")
+ 
+@@ -286,7 +286,7 @@
+     def test_create_search_update_noop_audit_privacy(self):
+         e=self.service.register(DATA)
+         self.assertEqual(str(UUID(e.employee_id)),e.employee_id)
+-        self.assertEqual(e.phone,"01012340000")
++        self.assertEqual(e.phone,"010-1234-0000")
+         self.assertEqual(self.service.get_by_code("e001"),e)
+         self.assertEqual(self.service.search(keyword="fixture").items,(e,))
+         self.assertEqual(self.service.search(keyword="010-1234").items,(e,))
+@@ -294,7 +294,7 @@
+         self.assertEqual(self.service.search(keyword="' OR 1=1 --").total,0)
+         self.assertEqual(self.service.search(status="INACTIVE").total,0)
+         self.assertEqual(self.service.update(e.employee_id,e.as_input(),expected_revision=1),e)
+-        changed=self.service.update(e.employee_id,replace(e.as_input(),name="Private Name",position="팀장"),expected_revision=1)
++        changed=self.service.update(e.employee_id,replace(e.as_input(),name="Private Name",position="계약직"),expected_revision=1)
+         self.assertEqual(changed.revision,2)
+         self.assertEqual(changed.employee_id,e.employee_id)
+         self.assertEqual(changed.created_at,e.created_at)
+--- /dev/null
++++ b/tests/test_admin_employee_profiles.py
+@@ -0,0 +1,203 @@
++"""STEP 19.7.1 v4 profile migration, validation, soft deletion and GUI logic."""
++from contextlib import closing
++from dataclasses import replace
++from pathlib import Path
++import sqlite3
++import unittest
++from unittest.mock import Mock, patch
++
++from app.database.connection import get_connection
++from app.database.employee_profile_migration import migrate, check_migration
++from app.database.admin_roles_migration import MigrationError
++from app.database.schema_versions import supports_attendance_schema
++from app.models.employee import (EmployeeValidationError, EmployeeNotFound, EmployeeConflict,
++    DuplicateEmployeeCode, EmployeeStateError, EmployeeUnavailable, WORKPLACES, EMPLOYEE_POSITIONS)
++from app.services.employee_policy import normalize_phone, normalize_employee
++from app.services.employee_service import EmployeeService
++from app.services.admin_audit_query import AdminAuditQueryService, AuditQuery
++from app.repositories.dashboard_repository import DashboardRepository
++from app.services.backup_service import create_snapshot, verify_snapshot
++from test_admin_employee_management import Fixture, DATA, NOW
++from test_admin_login import tk
++
++PROFILE = replace(DATA, workplace_code="SS_GN1", position="아르바이트")
++
++
++class ProfileMigrationTests(Fixture):
++    VERSION = 3
++
++    def test_migrate_backup_preserves_legacy_employee_and_branch(self):
++        _, access = self.setup_admin()
++        self.write("""INSERT INTO employees(employee_id,branch_id,employee_code,name,phone,position,hired_on)
++            VALUES('legacy','b','E001','Legacy','01000000000000','직원','2026-01-01')""")
++        before = self.query("SELECT employee_id,branch_id,employee_code,name,phone,position,revision FROM employees")
++        branches = self.query("SELECT * FROM branches")
++        self.assertEqual(check_migration(self.db), (3, 1))
++        self.assertEqual(self.query("PRAGMA user_version"), [(3,)])
++        result = migrate(self.db)
++        self.assertTrue(result.migrated)
++        self.assertEqual(self.query("PRAGMA user_version"), [(4,)])
++        self.assertEqual(self.query("SELECT employee_id,branch_id,employee_code,name,phone,position,revision FROM employees"),before)
++        self.assertEqual(self.query("SELECT * FROM branches"), branches)
++        self.assertEqual(self.query("SELECT workplace_code,deleted_at,deleted_by FROM employees"),[(None,None,None)])
++        with closing(sqlite3.connect(result.backup)) as conn:
++            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0],3)
++        self.assertFalse(migrate(self.db).migrated)
++        self.integrity()
++        self.assertIsNotNone(EmployeeService(access, require_profile=True).get("legacy"))
++
++    def test_v3_gui_gate(self):
++        _, access = self.setup_admin()
++        with self.assertRaises(EmployeeUnavailable):
++            EmployeeService(access, require_profile=True).branch_info()
++
++    def test_partial_and_rollback(self):
++        with patch("app.database.employee_profile_migration.PROFILE_GUARDS_SQL", ("INVALID SQL",)):
++            with self.assertRaises(sqlite3.Error):
++                migrate(self.db)
++        self.assertEqual(self.query("PRAGMA user_version"),[(3,)])
++        self.assertNotIn("workplace_code",[r[1] for r in self.query("PRAGMA table_info(employees)")])
++        self.write("ALTER TABLE employees ADD COLUMN workplace_code TEXT")
++        with self.assertRaises(MigrationError):
++            check_migration(self.db)
++
++
++class ProfileValidationTests(unittest.TestCase):
++    def test_phone_policy(self):
++        for prefix in ("010","070","080","090"):
++            with self.subTest(prefix=prefix):
++                self.assertEqual(normalize_phone(prefix+"12345678"),prefix+"-1234-5678")
++                self.assertEqual(normalize_phone(prefix+"-0000-0000"),prefix+"-0000-0000")
++        self.assertIsNone(normalize_phone(""))
++        for wrong in ("01000000000000","0101234567","010-000-0000","010-1234-56789",
++                      "02012345678","05012345678","+819012345678","010 1234 5678",
++                      "010-12345678","010１２３４５６７８","010--1234-5678"):
++            with self.subTest(wrong=wrong), self.assertRaises(EmployeeValidationError):
++                normalize_phone(wrong)
++
++    def test_enumerated_position_and_workplace(self):
++        for code in WORKPLACES:
++            for position in EMPLOYEE_POSITIONS:
++                self.assertEqual(normalize_employee(replace(PROFILE,position=position,workplace_code=code)).workplace_code,code)
++        for field,value in (("workplace_code","OTHER"),("position","任意")):
++            with self.assertRaises(EmployeeValidationError):
++                normalize_employee(replace(PROFILE,**{field:value}))
++
++
++class ProfileServiceTests(Fixture):
++    VERSION = 4
++
++    def setUp(self):
++        super().setUp()
++        self.owner,self.access=self.setup_admin()
++        self.service=EmployeeService(self.access,require_profile=True)
++
++    def test_register_edit_workplace_keeps_rfid_branch_and_audit(self):
++        e=self.service.register(replace(PROFILE,phone="09012345678"))
++        self.assertEqual((e.phone,e.branch_id,e.workplace_code),("090-1234-5678","b","SS_GN1"))
++        e=self.service.update(e.employee_id,replace(e.as_input(),workplace_code="BT_GN2",position="계약직"),expected_revision=e.revision)
++        self.assertEqual((e.branch_id,e.workplace_code),("b","BT_GN2"))
++        self.assertEqual(self.service.get_by_code(DATA.employee_code),e)
++        self.assertEqual(self.service.search(keyword="0901234").items,(e,))
++        logs=AdminAuditQueryService(self.access).load(AuditQuery(category="employees")).rows
++        self.assertTrue(any("벌툰 강남 2호점" in row.detail for row in logs))
++        self.assertNotIn("090-1234-5678",repr(logs))
++        with self.assertRaises(EmployeeValidationError):
++            self.service.register(replace(PROFILE,employee_code="E002",workplace_code=None))
++        self.integrity()
++
++    def test_soft_delete_hides_protects_and_reserves_code(self):
++        e=self.service.register(PROFILE)
++        with self.assertRaises(EmployeeConflict):
++            self.service.delete(e.employee_id,expected_revision=2)
++        self.service.delete(e.employee_id,expected_revision=e.revision)
++        self.assertEqual(self.service.search().total,0)
++        with self.assertRaises(EmployeeNotFound):
++            self.service.get(e.employee_id)
++        with self.assertRaises(EmployeeNotFound):
++            self.service.get_by_code(e.employee_code)
++        with self.assertRaises(DuplicateEmployeeCode):
++            self.service.register(PROFILE)
++        row=self.query("SELECT status,deleted_at,deleted_by,revision FROM employees")[0]
++        self.assertEqual((row[0],row[2],row[3]),("INACTIVE",self.owner.admin_id,2))
++        self.assertGreater(row[1],0)
++        with self.assertRaises(sqlite3.IntegrityError):
++            self.write("DELETE FROM employees")
++        with self.assertRaises(sqlite3.IntegrityError):
++            self.write("UPDATE employees SET deleted_at=NULL,deleted_by=NULL,revision=revision+1")
++        logs=AdminAuditQueryService(self.access).load(AuditQuery(category="employees")).rows
++        self.assertTrue(any(row.event=="직원 삭제" and "삭제 여부: 예" in row.detail for row in logs))
++        with closing(get_connection(self.db,read_only=True)) as conn:
++            self.assertEqual(DashboardRepository(conn).summary("b",NOW,86399).total_employees,0)
++            self.assertTrue(supports_attendance_schema(conn))
++        self.integrity()
++
++    def test_delete_guard_and_preserve_attendance(self):
++        e=self.service.register(PROFILE)
++        self.assign(e.employee_id,self.owner.admin_id)
++        self.assertEqual(self.tag(NOW,100,"CHECK_IN").outcome,"CHECK_IN")
++        with self.assertRaises(EmployeeStateError):
++            self.service.delete(e.employee_id,expected_revision=1)
++        self.assertEqual(self.tag(NOW+600,700,"CHECK_OUT").outcome,"CHECK_OUT")
++        with self.assertRaises(EmployeeStateError):
++            self.service.delete(e.employee_id,expected_revision=1)
++        before=self.query("SELECT * FROM attendance_records")
++        self.write("UPDATE card_assignments SET returned_at=?,returned_by=?,return_reason='fixture' WHERE assignment_id='as'",(NOW+1000,self.owner.admin_id))
++        self.service.delete(e.employee_id,expected_revision=1)
++        self.assertEqual(self.query("SELECT * FROM attendance_records"),before)
++        self.assertEqual(self.tag(NOW+1100,1200,"CHECK_IN").outcome,"INACTIVE")
++        self.integrity()
++
++    def test_delete_audit_failure_rolls_back(self):
++        e=self.service.register(PROFILE)
++        self.write("""CREATE TRIGGER reject_delete BEFORE INSERT ON audit_logs
++                   WHEN NEW.reason='직원 논리적 삭제' BEGIN SELECT RAISE(ABORT,'fixture'); END""")
++        with self.assertRaises(EmployeeUnavailable):
++            self.service.delete(e.employee_id,expected_revision=1)
++        self.assertEqual(self.service.get(e.employee_id),e)
++
++    def test_v4_backup(self):
++        self.service.register(PROFILE)
++        result=create_snapshot(self.db,self.folder/"backups")
++        self.assertEqual(verify_snapshot(result.snapshot.folder).schema_version,4)
++
++
++class DeleteCallbackTests(unittest.TestCase):
++    def test_confirm_and_cancel(self):
++        if tk is None:
++            self.skipTest("Tkinter unavailable")
++        from app.gui.pages.employees import EmployeesPage
++        page=object.__new__(EmployeesPage)
++        page._visible=True; page.form=None; page._delete_pending=None
++        page._branch=("BR","Test"); page.theme=Mock()
++        page.operation=Mock(); page.authorize=Mock(); page._buttons=Mock()
++        page.refresh=Mock(return_value=True); page._message=Mock()
++        page.table=Mock(); page.table.selected_ids.return_value=("e",)
++        page._rows={"e":Mock(employee_id="e",revision=7)}
++        with patch("app.gui.pages.employees.confirm_delete",return_value=False):
++            self.assertFalse(page.delete_selected())
++        page.operation.assert_not_called()
++        with patch("app.gui.pages.employees.confirm_delete",return_value=True):
++            self.assertTrue(page.delete_selected())
++        page.operation.assert_called_once_with("delete","e",expected_revision=7)
++
++    def test_confirm_timeout_no_write(self):
++        if tk is None:
++            self.skipTest("Tkinter unavailable")
++        from app.gui.pages.employees import EmployeesPage
++        page=object.__new__(EmployeesPage)
++        page._visible=True; page.form=None; page._delete_pending=None
++        page.theme=Mock(); page.operation=Mock(); page.authorize=Mock(); page._buttons=Mock()
++        page.table=Mock(); page.table.selected_ids.return_value=("e",)
++        page._rows={"e":Mock(employee_id="e",revision=7)}
++        def timeout(*args):
++            page._visible=False
++            page._delete_pending=None
++            return True
++        with patch("app.gui.pages.employees.confirm_delete",side_effect=timeout):
++            self.assertFalse(page.delete_selected())
++        page.operation.assert_not_called()
++
++
++if __name__=="__main__":
++    unittest.main()
+--- a/tests/test_admin_integration.py
++++ b/tests/test_admin_integration.py
+@@ -220,7 +220,7 @@
+             self.route(app,key)
+         system = app.pages["system"]
+         self.assertEqual(system.snapshot.last_backup_at,datetime.fromisoformat(snap.created_at))
+-        self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1/v2/v3)")
++        self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1/v2/v3/v4)")
+         self.assertIn("KST",system.values["backup_at"].cget("text"))
+         self.assertIs(self.route(app,"home"),home)
+         self.assertIs(self.route(app,"system"),system)

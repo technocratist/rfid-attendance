@@ -36,7 +36,7 @@ from scripts.migrate_employees import main as migration_cli
 from test_admin_roles_v2 import create_db
 from test_admin_login import PASSWORD, NEW_PASSWORD
 
-DATA = EmployeeInput("E001", "Fixture 직원", "2026-01-01", "010-1234-0000", "직원")
+DATA = EmployeeInput("E001", "Fixture 직원", "2026-01-01", "010-1234-0000", "아르바이트")
 NOW = 1798500000
 
 
@@ -254,9 +254,9 @@ class RepositoryTests(Fixture):
 class ValidationTests(unittest.TestCase):
     def test_validation_normalizes_text_phone_iso_dates(self):
         result=normalize_employee(EmployeeInput(" 001 ", " 홍길동 ", "2024-02-29",
-                                                  " +82 (10) 1234-5678 ", " 팀장 "))
+                                                  " 01012345678 ", " 계약직 "))
         self.assertEqual((result.employee_code,result.name,result.phone,result.position),
-                         ("001","홍길동","+821012345678","팀장"))
+                         ("001","홍길동","010-1234-5678","계약직"))
         self.assertIsNone(normalize_employee(replace(DATA,phone="",position="")).phone)
         self.assertEqual(normalize_employee(replace(DATA,status="ACTIVE",resigned_on="2027-01-01")).resigned_on,"2027-01-01")
 
@@ -286,7 +286,7 @@ class ServiceTests(Fixture):
     def test_create_search_update_noop_audit_privacy(self):
         e=self.service.register(DATA)
         self.assertEqual(str(UUID(e.employee_id)),e.employee_id)
-        self.assertEqual(e.phone,"01012340000")
+        self.assertEqual(e.phone,"010-1234-0000")
         self.assertEqual(self.service.get_by_code("e001"),e)
         self.assertEqual(self.service.search(keyword="fixture").items,(e,))
         self.assertEqual(self.service.search(keyword="010-1234").items,(e,))
@@ -294,7 +294,7 @@ class ServiceTests(Fixture):
         self.assertEqual(self.service.search(keyword="' OR 1=1 --").total,0)
         self.assertEqual(self.service.search(status="INACTIVE").total,0)
         self.assertEqual(self.service.update(e.employee_id,e.as_input(),expected_revision=1),e)
-        changed=self.service.update(e.employee_id,replace(e.as_input(),name="Private Name",position="팀장"),expected_revision=1)
+        changed=self.service.update(e.employee_id,replace(e.as_input(),name="Private Name",position="계약직"),expected_revision=1)
         self.assertEqual(changed.revision,2)
         self.assertEqual(changed.employee_id,e.employee_id)
         self.assertEqual(changed.created_at,e.created_at)

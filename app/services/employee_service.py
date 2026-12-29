@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import sqlite3
 from uuid import uuid4
 
-from app.database.schema_versions import schema_version, employee_schema_complete
+from app.database.schema_versions import schema_version, employee_schema_complete, profile_schema_complete
 from app.models.audit import AuditActor
 from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
 from app.models.employee import (
@@ -23,16 +23,19 @@ class EmployeeService:
     repository has legacy RFID reads, but administrative operations use v3.
     """
 
-    def __init__(self, access: AdminSessionAccess):
+    def __init__(self, access: AdminSessionAccess, *, require_profile=False):
         if not isinstance(access, AdminSessionAccess):
             raise SessionRequired("관리자 로그인이 필요합니다.")
         self._access = access
+        self._require_profile = require_profile
 
     @contextmanager
     def _scope(self, *, write=False):
         with self._access.authorized_connection(write=write) as (conn, session):
-            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) != 3 or not employee_schema_complete(conn):
+            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (3, 4) or not employee_schema_complete(conn):
                 raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v3)이 필요합니다.")
+            if (self._require_profile or schema_version(conn) == 4) and (schema_version(conn) != 4 or not profile_schema_complete(conn)):
+                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
             try:
                 yield EmployeeRepository(conn), session
             except sqlite3.Error:
@@ -74,7 +77,11 @@ class EmployeeService:
         with self._scope(write=True) as (repo, session):
             data = normalize_employee(data)
             branch = session.branch_id
-            if repo.get_by_code(branch, data.employee_code) is not None:
+            if not repo.profile and data.workplace_code is not None:
+                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
+            if repo.profile and data.workplace_code is None:
+                raise EmployeeValidationError("workplace_code", "소속 지점을 선택하세요.")
+            if repo.get_by_code(branch, data.employee_code, include_deleted=True) is not None:
                 raise DuplicateEmployeeCode()
             employee_id = str(uuid4())
             audit = AuditService(repo.conn, branch, AuditActor.admin(session.admin_id))
@@ -88,14 +95,18 @@ class EmployeeService:
             employee_id = text(employee_id, "employee_id", 128)
             if type(expected_revision) is not int or expected_revision < 1:
                 raise EmployeeValidationError("revision", "직원 정보의 버전을 확인하세요.")
-            data = normalize_employee(data)
             branch = session.branch_id
             before = repo.get(branch, employee_id)
             if before is None:
                 raise EmployeeNotFound()
             if before.revision != expected_revision:
                 raise EmployeeConflict()
-            duplicate = repo.get_by_code(branch, data.employee_code)
+            data = normalize_employee(data, legacy_position=before.position)
+            if not repo.profile and data.workplace_code is not None:
+                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
+            if repo.profile and before.workplace_code is not None and data.workplace_code is None:
+                raise EmployeeValidationError("workplace_code", "소속 지점을 선택하세요.")
+            duplicate = repo.get_by_code(branch, data.employee_code, include_deleted=True)
             if duplicate is not None and duplicate.employee_id != employee_id:
                 raise DuplicateEmployeeCode()
             if before.as_input() == data:
@@ -117,3 +128,25 @@ class EmployeeService:
             with audit.track("employees", employee_id, "UPDATE", reason):
                 result = repo.update(branch, employee_id, data, expected_revision=expected_revision)
             return result
+
+    def delete(self, employee_id, *, expected_revision):
+        """Logical deletion only. Preserve contracts, pay and attendance history."""
+        with self._scope(write=True) as (repo, session):
+            if not repo.profile:
+                raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
+            employee_id = text(employee_id, "employee_id", 128)
+            if type(expected_revision) is not int or expected_revision < 1:
+                raise EmployeeValidationError("revision", "직원 정보의 버전을 확인하세요.")
+            employee = repo.get(session.branch_id, employee_id)
+            if employee is None:
+                raise EmployeeNotFound()
+            if employee.revision != expected_revision:
+                raise EmployeeConflict()
+            if repo.has_open_attendance(session.branch_id, employee_id):
+                raise EmployeeStateError("미종료 근무 기록을 먼저 처리하세요.")
+            if repo.has_active_assignment(session.branch_id, employee_id):
+                raise EmployeeStateError("삭제 전 RFID 카드 할당을 회수하세요.")
+            audit = AuditService(repo.conn, session.branch_id, AuditActor.admin(session.admin_id))
+            with audit.track("employees", employee_id, "UPDATE", "직원 논리적 삭제"):
+                repo.soft_delete(session.branch_id, employee_id,
+                                 expected_revision=expected_revision, admin_id=session.admin_id)

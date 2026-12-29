@@ -3,7 +3,7 @@ from datetime import date
 import re
 import unicodedata
 
-from app.models.employee import EMPLOYEE_STATUSES, EmployeeInput, EmployeeValidationError
+from app.models.employee import EMPLOYEE_STATUSES, EMPLOYEE_POSITIONS, WORKPLACES, EmployeeInput, EmployeeValidationError
 
 
 def text(value, field, max_length, *, optional=False):
@@ -36,23 +36,27 @@ def normalize_phone(value):
     value = text(value, "phone", 40, optional=True)
     if value is None:
         return None
-    # Store a canonical searchable text representation; never cast to int.
-    # Accept domestic and international numbers with spaces/hyphens/parentheses.
-    unwrapped = re.sub(r"\(([0-9]+)\)", r"\1", value)
-    if not re.fullmatch(r"\+?[0-9]+(?:[ -][0-9]+)*", unwrapped):
-        raise EmployeeValidationError("phone", "전화번호는 숫자와 전화번호 구분 기호를 사용하세요.")
-    digits = "".join(c for c in value if c in "0123456789")
-    if not 7 <= len(digits) <= 15 or (value.startswith("+") and digits.startswith("0")):
-        raise EmployeeValidationError("phone", "전화번호는 7~15자리의 유효한 형식을 입력하세요.")
-    return ("+" if value.startswith("+") else "") + digits
+    # Requested Korean/Japanese business policy: exact 11 digits and one
+    # of the configured prefixes, either contiguous or canonical hyphens.
+    flat = re.fullmatch(r"(010|070|080|090)([0-9]{4})([0-9]{4})", value)
+    dashed = re.fullmatch(r"(010|070|080|090)-([0-9]{4})-([0-9]{4})", value)
+    match = flat or dashed
+    if match is None:
+        raise EmployeeValidationError("phone", "전화번호는 010·070·080·090으로 시작하는 11자리 숫자 또는 3-4-4 형식으로 입력하세요.")
+    return "-".join(match.groups())
 
 
-def normalize_employee(data):
+def normalize_employee(data, *, legacy_position=None):
     if not isinstance(data, EmployeeInput):
         raise EmployeeValidationError("employee", "직원 정보 입력값이 필요합니다.")
     code = text(data.employee_code, "employee_code", 64)
     name = text(data.name, "name", 100)
     position = text(data.position, "position", 80, optional=True)
+    if position is not None and position not in EMPLOYEE_POSITIONS and position != legacy_position:
+        raise EmployeeValidationError("position", "직책은 아르바이트, 계약직, 정규직 중 선택하세요.")
+    workplace = text(data.workplace_code, "workplace_code", 20, optional=True)
+    if workplace is not None and workplace not in WORKPLACES:
+        raise EmployeeValidationError("workplace_code", "지정된 소속 지점을 선택하세요.")
     phone = normalize_phone(data.phone)
     hired = iso_date(data.hired_on, "hired_on")
     resigned = iso_date(data.resigned_on, "resigned_on", optional=True)
@@ -65,7 +69,7 @@ def normalize_employee(data):
         raise EmployeeValidationError("resigned_on", "퇴직 상태에는 퇴직일이 필요합니다.")
     # Retain the existing attendance policy: a planned resignation date may
     # coexist with ACTIVE/INACTIVE; tags after that date are already denied.
-    return EmployeeInput(code, name, hired, phone, position, status, resigned)
+    return EmployeeInput(code, name, hired, phone, position, status, resigned, workplace)
 
 
 def validate_search(keyword, status, limit, offset):

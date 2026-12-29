@@ -71,7 +71,7 @@ class AdminApplication(tk.Frame):
         self._employee_service = None
         if context is not None and session.role is not None and "employees" not in overrides:
             from app.services.employee_service import EmployeeService
-            self._employee_service = EmployeeService(self.session_access)
+            self._employee_service = EmployeeService(self.session_access, require_profile=True)
             self._factories["employees"] = partial(
                 self._factories["employees"], operation=self.employee_operation,
                 authorize=self._require_access)
@@ -261,13 +261,13 @@ class AdminApplication(tk.Frame):
         """Route page operations through the session-bound service only."""
         self._require_access()
         if self._employee_service is None or method not in (
-                "branch_info", "search", "get", "register", "update"):
+                "branch_info", "search", "get", "register", "update", "delete"):
             raise SessionRequired("직원 관리 기능에 접근할 수 없습니다.")
         call = lambda: getattr(self._employee_service, method)(*args, **kwargs)
         # The write service checks the session before commit in its own
         # transaction. Do not turn a committed write into a reported failure
         # by issuing an extra, potentially failing post-commit read.
-        if method in ("register", "update"):
+        if method in ("register", "update", "delete"):
             try:
                 return call()
             except AuthError as exc:
