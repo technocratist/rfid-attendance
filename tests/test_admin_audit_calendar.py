@@ -134,13 +134,13 @@ class CalendarRealGuiTests(unittest.TestCase):
         self.root.update()
         popup = self.picker.popup
         self.assertIsNotNone(popup)
-        self.assertEqual(str(self.picker.field.cget("state")), "readonly")
+        self.assertTrue(self.picker.field.instate(["readonly"]))
         for day in (date(2026, 12, 30), date(2026, 12, 31), date(2027, 1, 1)):
             widget = popup.day_buttons[day]
-            self.assertEqual(widget.cget("state"), "disabled")
+            self.assertEqual(str(widget.cget("state")), "disabled")
             widget.invoke()
             self.assertEqual(self.value.get(), "")
-        self.assertEqual(popup.nav_buttons[1].cget("state"), "disabled")
+        self.assertEqual(str(popup.nav_buttons[1].cget("state")), "disabled")
         self.assertFalse(popup.choose(date(2027, 1, 1)))
         popup.day_buttons[TODAY].invoke()
         self.root.update()
@@ -168,10 +168,10 @@ class CalendarRealGuiTests(unittest.TestCase):
         popup = self.picker.open()
         self.today = date(2026, 12, 30)
         popup._refresh_limits()
-        self.assertEqual(popup.day_buttons[self.today].cget("state"), "normal")
+        self.assertEqual(str(popup.day_buttons[self.today].cget("state")), "normal")
         self.today = TODAY
         self.assertFalse(popup.choose(date(2026, 12, 30)))
-        self.assertEqual(popup.day_buttons[date(2026, 12, 30)].cget("state"), "disabled")
+        self.assertEqual(str(popup.day_buttons[date(2026, 12, 30)].cget("state")), "disabled")
         self.assertEqual(self.value.get(), "")
         self.today = date(2027, 1, 1)
         popup._refresh_limits()

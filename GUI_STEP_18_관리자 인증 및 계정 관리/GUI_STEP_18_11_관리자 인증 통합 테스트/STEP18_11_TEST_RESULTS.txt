@@ -1,0 +1,69 @@
+STEP 18.11 — 관리자 인증 통합 테스트 결과
+검증 환경: Linux / Python 3.12.16 / SQLite 3.55.0 / 그래픽 디스플레이 없음
+실제 운영 DB는 테스트에 사용하지 않음.
+
+1. 신규/변경 테스트
+
+명령: python -m unittest discover -s tests -p "test_admin_auth_integration.py" -v
+전체 10 / 성공 7 / 실패 0 / 오류 0 / Skip 3
+Ran 10 tests in 19.742s
+OK (skipped=3)
+
+명령: python -m unittest discover -s tests -p "test_admin_audit_calendar.py" -v
+전체 15 / 성공 11 / 실패 0 / 오류 0 / Skip 4
+Ran 15 tests in 0.019s
+OK (skipped=4)
+
+실제 Tkinter GUI 테스트는 디스플레이가 없어 건너뛰었음. Windows에서 --require-gui 및 수동 검증 필요.
+
+2. 전체 회귀 테스트 (최초 실행)
+
+명령: python -m unittest discover -s tests -v
+전체 1010 / 성공 902 / 실패 1 / 오류 1 / Skip 106
+Ran 1010 tests in 364.419s
+FAILED (failures=1, errors=1, skipped=106)
+
+실패/오류 원인:
+- test_rich_cli_output: ModuleNotFoundError: No module named 'rich'
+- test_packaged_cli.DeploymentTests.test_self_test_works_without_config_or_external_db:
+  CLI_CONFIG_ERROR (ModuleNotFoundError), 11 != 0
+두 항목은 실행 환경 Python의 패키지 검색 경로에 기존 Rich가 없는 문제로 발생했습니다.
+
+전체 회귀 로그에서 기존 관리자 전용 실행기가 수집하는 모듈의 결과를 별도로 집계:
+535개 중 성공 442 / 실패 0 / 오류 0 / Skip 93.
+이는 전체 회귀 결과의 부분집합이며 관리자 전용 실행기를 별도로 실행한 결과는 아님.
+
+Skip 106개: GUI 디스플레이 없음 104개, Windows GUI EXE 미빌드 1개, Windows PowerShell 필요 1개.
+
+3. 누락된 기존 의존성 경로 보정 후 실패 범위 재검증
+
+환경에 설치되어 있던 Rich 13.9.4(기존 requirements-step16.1.txt와 동일한 버전)를 사용.
+새 패키지 설치나 앱 코드 변경 없음.
+Linux 개발 환경에서만 PYTHONPATH=/usr/lib/python3/dist-packages 임시 적용.
+
+명령: PYTHONPATH=/usr/lib/python3/dist-packages python -m unittest discover -s tests -p 'test_rich_cli_output.py' -v
+전체 16 / 성공 16 / 실패 0 / 오류 0 / Skip 0
+Ran 16 tests in 0.080s
+OK
+
+명령: PYTHONPATH=/usr/lib/python3/dist-packages python -m unittest discover -s tests -p 'test_packaged_cli.py' -v
+전체 24 / 성공 24 / 실패 0 / 오류 0 / Skip 0
+Ran 24 tests in 2.225s
+OK
+
+Rich 경로 보정 후 정상 수집되는 전체 테스트 수: 1025개.
+기존 전체 실행에서 모듈 import 오류(가상 테스트 1개)로 세어졌던 rich 테스트는 실제 16개임.
+최초 전체 회귀 + 실패 범위 재검증 결과를 중복 제외하여 합산하면 실행 가능한 919개 모두 통과, Skip 106개.
+단, 경로 보정 후 전체 테스트를 한 번에 다시 실행하지는 않았으며, Windows에서 전체 테스트를 수행해야 함.
+
+4. Windows 검증 명령 (기존 가상환경에서, 프로젝트 루트)
+
+python -m unittest discover -s tests -p "test_admin_audit_calendar.py" -v
+python -m unittest discover -s tests -p "test_admin_auth_integration.py" -v
+python -m scripts.run_admin_gui_tests --require-gui
+python -m unittest discover -s tests -v
+
+기존 Rich 의존성이 누락된 경우에만, 기존 가상환경에서 다음 명령으로 설치:
+python -m pip install -r requirements-step16.1.txt
+
+STEP 18.11은 Windows GUI 검증 후 릴리스 승인.

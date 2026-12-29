@@ -1,0 +1,93 @@
+STEP 18.11. 관리자 인증 통합 테스트 개발 완료
+
+1. 주요 개발 내용
+개발 항목	검증 내용	상태
+최초 관리자 회원가입	최초 계정 생성 및 이후 공개 회원가입 차단	완료
+아이디 중복 검증	동일 아이디 및 대소문자 변형 중복 차단	완료
+비밀번호 검증	해싱, 정상·잘못된 비밀번호 검증	완료
+최고 관리자 권한	계정 관리 권한 및 최고 관리자 보호	완료
+일반 관리자 권한	관리자 계정 관리 및 감사 로그 접근 차단	완료
+계정 상태 관리	활성화·비활성화 및 로그인 제한	완료
+계정 논리 삭제	삭제 계정 로그인 및 아이디 재사용 차단	완료
+비밀번호 변경	기존 비밀번호 무효화 및 재로그인	완료
+로그인 실패 제한	5회 실패 시 5분간 로그인 잠금	완료
+세션 만료	사용자 활동 감지 및 자동 로그아웃	완료
+접근 제어	만료된 세션 및 이전 세션 접근 차단	완료
+감사 로그	로그인·로그아웃·계정 변경 이력 검증	완료
+감사 로그 저장 장애	인증 트랜잭션 롤백 및 세션 종료 검증	완료
+DB 마이그레이션	v1 → v2 전환 시 기존 계정 및 기록 보존	완료
+직원용 출퇴근 처리	관리자 인증 상태와 독립적인 출퇴근 처리 검증	완료
+실제 Tkinter 통합 테스트	회원가입·로그인·계정 관리·감사 로그·세션 만료 화면 검증	Windows 검증 필요
+
+2. 관리자 권한 검증
+기존 STEP 18.8.1에서 구현한 권한 정책을 통합 테스트에 반영했습니다.
+기능	최고 관리자	일반 관리자	미인증 사용자
+관리자 대시보드	O	O	X
+자신의 비밀번호 변경	O	O	X
+추가 관리자 등록	O	X	X
+일반 관리자 활성화·비활성화	O	X	X
+일반 관리자 계정 삭제	O	X	X
+감사 로그 조회	O	X	X
+최고 관리자 비활성화	X	X	X
+최고 관리자 삭제	X	X	X
+
+GUI에서 메뉴를 숨기는 것뿐만 아니라 Service를 직접 호출하는 경우에도 권한 위반 요청이 차단되는지 검증합니다.
+
+3. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── tests/
+│   ├── test_admin_auth_integration.py   # 신규
+│   └── test_admin_audit_calendar.py     # 수정
+├── STEP18_11_README.md
+├── STEP18_11_TEST_RESULTS.txt
+└── STEP18_11_FROM_CALENDAR.patch
+
+직전 감사 로그 달력 테스트에서 발생했던 Windows Tkinter의 readonly 상태 비교 오류도 함께 수정했습니다.
+
+DB 및 기존 기능 변경 사항
+없습니다.
+- SQLite 스키마 v2 유지
+- 기존 관리자 계정 및 비밀번호 유지
+- 기존 Service 및 Repository 유지
+- 기존 직원용 RFID CLI·GUI 유지
+- WAL 설정 변경 없음
+- 추가 패키지 도입 없음
+- 운영 DB 변경 없음
+
+// 감사 로그 달력 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_audit_calendar.py" -v
+// 18.11 전용 통합 테스트
+python -m unittest discover -s tests -p "test_admin_auth_integration.py" -v
+// 관리자 GUI 전체 통합
+python -m scripts.run_admin_gui_tests --require-gui
+// 전체 프로젝트 회귀
+python -m unittest discover -s tests -v
+
+// 수동 테스트 $testDb 사용
+python admin_gui.py --db "$testDb" --branch-code BR --idle-timeout-seconds 10
+
+관리자 인증 최종 검증 체크리스트
+
+[ ] 최고 관리자 로그인
+[ ] 일반 관리자 신규 등록
+[ ] 중복 아이디 등록 차단
+[ ] 일반 관리자 로그인
+[ ] 일반 관리자의 관리자 계정 관리 접근 차단
+[ ] 일반 관리자의 감사 로그 접근 차단
+[ ] 계정 비활성화 후 로그인 차단
+[ ] 계정 재활성화 후 정상 로그인
+[ ] 논리 삭제 후 로그인 및 아이디 재사용 차단
+[ ] 비밀번호 변경 후 재로그인
+[ ] 수동 로그아웃
+[ ] 10초 미사용 시 자동 로그아웃
+[ ] 달력 및 팝업 실행 중 세션 만료
+[ ] 자동 로그아웃 이후 재로그인
+[ ] 감사 로그 조회 및 기간별 검색
+[ ] 미래 날짜 선택 차단
+[ ] 연속 로그인 실패 5회 및 잠금 검증
+
+로그인 실패 제한 테스트는 5분간 로그인 잠금이 발생하므로 마지막에 수행하는 것을 권장합니다. 계정 삭제 및 잠금 테스트는 반드시 테스트 DB에서 수행하십시오.
+
+
+
+git commit -m "test(auth): verify administrator authentication lifecycle and audit integration"
