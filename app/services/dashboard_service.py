@@ -6,6 +6,7 @@ import time
 from app.database.connection import get_connection
 from app.repositories.dashboard_repository import DashboardRepository
 from app.repositories.settings_repository import SettingsRepository
+from app.models.auth import SessionRequired
 
 
 class DashboardUnavailable(RuntimeError):
@@ -30,9 +31,14 @@ class DashboardService:
                     if conn.execute("PRAGMA user_version").fetchone()[0] != 1:
                         raise RuntimeError("Unsupported schema")
                     maximum = SettingsRepository(conn).positive_int("review_session_max_seconds")
-                    return DashboardRepository(conn).summary(session.branch_id, as_of, maximum)
+                    summary = DashboardRepository(conn).summary(session.branch_id, as_of, maximum)
                 finally:
                     if conn.in_transaction:
                         conn.rollback()
         except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, OverflowError):
             raise DashboardUnavailable() from None
+        # Authorization can change while a read is running. Never return a
+        # snapshot to a different (or no longer valid) session.
+        if self._auth.require_session() is not session:
+            raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
+        return summary

@@ -405,15 +405,15 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(again.status_bar._clock_job)
         self.assertEqual(again.active_key,"home")
 
-    def test_actual_db_schema_error_fails_closed_on_navigation(self):
+    def test_actual_db_schema_error_fails_closed_on_refresh(self):
         app=self.login()
         page=self.route(app,"system")
         with closing(get_connection(self.project.db)) as conn:
             conn.execute("PRAGMA user_version=99")
         page.refresh_button.invoke()
-        self.assertEqual(page.snapshot.db_state,"SCHEMA_MISMATCH")
-        self.assertIn("v99",page.values["schema"].cget("text"))
-        app.nav_buttons["cards"].invoke()
+        self.assertIsNone(page.snapshot)
+        self.assertTrue(all(page.values[key].cget("text") == "—" for key in ("db", "schema", "backup")))
+        self.assertFalse(app.winfo_ismapped())
         self.root.update()
         self.assertIsNone(self.controller.app)
         self.assertFalse(app.winfo_exists())

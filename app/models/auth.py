@@ -106,9 +106,12 @@ class AdminCredential:
 
 @dataclass(frozen=True)
 class AdminSession:
+    """Public, immutable, process-local identity snapshot; no password or token."""
     admin_id: str
     display_name: str
     branch_id: str
+    username: str = ""
+    authenticated_at: int | None = None
 
 
 @dataclass(frozen=True)

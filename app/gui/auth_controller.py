@@ -1,9 +1,15 @@
 """Authentication gate for the Tk admin shell. No protected view before login."""
+from tkinter import TclError
+
+from app.services.admin_session_access import AdminSessionAccess
 from app.gui.application import AdminApplication
 from app.gui.page_navigator import PageTransitionError
 from app.gui.auth_views import LoginFrame, PasswordChangeDialog, RegistrationFrame
 from app.models.auth import (AuthError, AuthSetupRequired, AuthUnavailable,
                              RegistrationClosed, SessionRequired)
+
+
+SESSION_CHECK_INTERVAL_MS = 5000
 
 
 class AuthController:
@@ -18,10 +24,48 @@ class AuthController:
         self.registration_frame = None
         self.app = None
         self.dialog = None
+        self._session_access = None
+        self._session_check_job = None
+        self._dialog_token = None
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._show_initial()
 
+    def _clear_session_binding(self):
+        self._session_access = None
+        self._dialog_token = None
+        if self._session_check_job is not None:
+            try:
+                self.root.after_cancel(self._session_check_job)
+            except TclError:
+                pass
+            self._session_check_job = None
+
+    def _logout_bound(self, access, message=""):
+        # A delayed callback from a previous login must not affect a new one.
+        if self._session_access is access:
+            self.show_login(message)
+
+    def _schedule_session_check(self, access):
+        if self._session_access is access and self.app is not None:
+            self._session_check_job = self.root.after(
+                SESSION_CHECK_INTERVAL_MS, lambda: self._check_session(access))
+
+    def _check_session(self, access):
+        if self._session_access is not access or self.app is None:
+            return
+        self._session_check_job = None
+        try:
+            access.require_session()
+        except AuthError as exc:
+            self._logout_bound(access, str(exc))
+            return
+        except Exception:
+            self._logout_bound(access, "관리자 세션을 확인할 수 없습니다. 다시 로그인하세요.")
+            return
+        self._schedule_session_check(access)
+
     def _destroy_views(self):
+        self._clear_session_binding()
         for name in ("dialog", "app", "login_frame", "registration_frame"):
             view = getattr(self, name)
             if view is not None:
@@ -108,7 +152,7 @@ class AuthController:
         if self.login_frame is None or not self.login_frame.ready:
             return "현재 로그인할 수 없습니다. 관리자 인증 상태를 확인하세요."
         try:
-            self.auth.login(username, password)
+            session = self.auth.login(username, password)
         except AuthError as exc:
             self.auth.logout()
             return str(exc)
@@ -120,10 +164,17 @@ class AuthController:
         before = None
         try:
             before = set(self.root.winfo_children())
-            self.app = AdminApplication(self.root, authorize=self.auth.require_session,
-                                        on_logout=self.show_login, on_change_password=self.open_change,
-                                        initial=self.initial, context=self.context)
+            access = AdminSessionAccess(self.auth, session)
+            self._session_access = access
+            self.app = AdminApplication(
+                self.root, authorize=access.require_session,
+                on_logout=lambda message="": self._logout_bound(access, message),
+                on_change_password=lambda: self.open_change(expected_access=access),
+                initial=self.initial, context=self.context)
+            access.require_session()
+            self._schedule_session_check(access)
         except Exception as exc:
+            self._clear_session_binding()
             self.auth.logout()
             self.app = None
             try:
@@ -146,26 +197,41 @@ class AuthController:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         return None
 
-    def open_change(self):
+    def open_change(self, *, expected_access=None):
+        access = self._session_access
+        if access is None or self.app is None:
+            return
+        if expected_access is not None and expected_access is not access:
+            return
         try:
-            self.auth.require_session()
+            access.require_session()
         except AuthError as exc:
-            self.show_login(str(exc))
+            self._logout_bound(access, str(exc))
             return
         if self.dialog is not None and self.dialog.winfo_exists():
             self.dialog.lift()
             return
-        self.dialog = PasswordChangeDialog(self.root, self.app.theme, self.submit_change)
+        token = object()
+        self._dialog_token = token
+        self.dialog = PasswordChangeDialog(
+            self.root, self.app.theme,
+            lambda current, new: self.submit_change(
+                current, new, expected_access=access, dialog_token=token))
 
-    def submit_change(self, current, new):
+    def submit_change(self, current, new, *, expected_access=None, dialog_token=None):
+        access = self._session_access
+        if (access is None or expected_access is not access or
+                dialog_token is None or self._dialog_token is not dialog_token or
+                self.dialog is None or not self.dialog.winfo_exists()):
+            return "관리자 세션이 변경되었습니다. 다시 로그인하세요."
         try:
-            self.auth.change_password(current, new)
+            access.change_password(current, new)
         except (SessionRequired, AuthUnavailable) as exc:
-            self.show_login(str(exc))
+            self._logout_bound(access, str(exc))
             return None
         except AuthError as exc:
             return str(exc)
-        self.show_login("비밀번호 변경이 완료되었습니다. 새 비밀번호로 다시 로그인하세요.")
+        self._logout_bound(access, "비밀번호 변경이 완료되었습니다. 새 비밀번호로 다시 로그인하세요.")
         return None
 
     def close(self):

@@ -4,6 +4,7 @@ from app.gui.pages.base import BasePage
 from app.gui.pages.placeholder import PlaceholderPage
 from app.gui.styles import WHITE, MUTED, DANGER, NOTE_INK, SPACE_SM, SPACE_MD, SPACE_LG
 from app.gui.system_status_view import db_display, schema_text, backup_display, backup_time, clock_text
+from app.models.auth import AuthError
 
 
 class SystemPage(PlaceholderPage):
@@ -66,6 +67,12 @@ class SystemPage(PlaceholderPage):
         self.refresh_button.state(["disabled"])
         try:
             self._render(self.status_loader())
+        except AuthError:
+            self.snapshot = None
+            for value in self.values.values():
+                value.configure(text="—", fg=MUTED)
+            self.values["error"].configure(text="관리자 인증 확인 실패 · 다시 로그인하세요.", fg=DANGER)
+            return False
         finally:
             self.refresh_button.state(["!disabled"])
         return True

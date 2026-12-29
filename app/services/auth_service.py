@@ -190,13 +190,13 @@ class AuthService:
         return account
 
     def register_additional_admin(self, username: str, display_name: str, password: str,
-                                  password_confirmation: str) -> AdminAccount:
+                                  password_confirmation: str, *, expected_session=None) -> AdminAccount:
         """Only a currently authenticated admin can add an account.
 
         Revalidate the same session and duplicate constraint inside the final
         write transaction after hashing; do not accept a caller-supplied actor.
         """
-        original_session = self.require_session()  # Reject before validation or hashing.
+        original_session = self.require_session(expected_session=expected_session)  # Reject before validation or hashing.
         username = normalize_username(username)
         display_name = normalize_display_name(display_name)
         normalized = validate_registration_password(password, password_confirmation)
@@ -204,21 +204,21 @@ class AuthService:
             with self._connection() as repo:
                 if self._session is not original_session:
                     raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
-                self._assert_current(repo)
+                self._assert_current(repo, expected_session=original_session)
                 if repo.username_exists(username):
                     raise DuplicateAdminUsername()
             encoded = hash_password(normalized)
             with self._connection(write=True) as repo:
                 if self._session is not original_session:
                     raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
-                actor = self._assert_current(repo)
+                actor = self._assert_current(repo, expected_session=original_session)
                 account = self._create_registered_account(
                     repo, username, display_name, encoded,
                     AuditActor.admin(actor.account.admin_id), "추가 관리자 계정 등록")
             return account
         except AuthUnavailable:
             # A failed or uncertain DB/commit invalidates the in-memory session.
-            self.logout()
+            self.logout(expected_session=original_session)
             raise
 
     def _attempt_state(self, repo):
@@ -287,36 +287,66 @@ class AuthService:
         if error is not None:
             raise error
         account = credential.account
-        self._session = AdminSession(account.admin_id, account.display_name, self.branch_id)
+        self._session = AdminSession(account.admin_id, account.display_name, self.branch_id,
+                                     account.username, int(self._now()))
         self._session_hash = credential.password_hash
         return self._session
 
-    def logout(self):
+    def logout(self, *, expected_session=None):
+        """Clear memory, but never let an old bound caller clear a later session."""
+        if expected_session is not None and self._session is not expected_session:
+            return False
         self._session = None
         self._session_hash = None
+        return True
 
-    def _assert_current(self, repo):
-        if self._session is None:
+    def _local_session(self, expected_session=None):
+        current = self._session
+        if current is None:
             raise SessionRequired("관리자 로그인이 필요합니다.")
-        admin = repo.get_credential_by_id(self._session.admin_id)
-        branch = repo.conn.execute("SELECT 1 FROM branches WHERE branch_id=?", (self.branch_id,)).fetchone()
+        # Identity, not equality: logging out and back in as the same admin
+        # yields a new session even if all its public fields match.
+        if expected_session is not None and current is not expected_session:
+            raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
+        return current
+
+    def _assert_current(self, repo, *, expected_session=None):
+        session = self._local_session(expected_session)
+        expected_hash = self._session_hash
+        admin = repo.get_credential_by_id(session.admin_id)
+        branch = repo.conn.execute("SELECT 1 FROM branches WHERE branch_id=?", (session.branch_id,)).fetchone()
+        if self._session is not session:
+            raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
         if (admin is None or not admin.account.is_active or branch is None
-                or admin.account.admin_id != self._session.admin_id or admin.password_hash != self._session_hash):
-            self.logout()
+                or self.branch_id != session.branch_id
+                or admin.account.admin_id != session.admin_id
+                or admin.account.username != session.username
+                or admin.account.display_name != session.display_name
+                or admin.password_hash != expected_hash):
+            self.logout(expected_session=session)
             raise SessionRequired("계정 정보가 변경되었습니다. 다시 로그인하세요.")
         return admin
 
-    def require_session(self):
+    def require_session(self, *, expected_session=None):
+        """Validate the specific issued in-memory session against the current DB.
+
+        Unauthenticated and stale callers fail before opening a database connection.
+        This does not implement a time/idle expiration policy (STEP 18.9).
+        """
+        session = self._local_session(expected_session)
         try:
             with self._connection() as repo:
-                self._assert_current(repo)
+                self._assert_current(repo, expected_session=session)
+            return self._local_session(session)
         except AuthError:
-            self.logout()
+            self.logout(expected_session=session)
             raise
-        return self._session
+        except Exception:
+            self.logout(expected_session=session)
+            raise AuthUnavailable("관리자 세션을 확인할 수 없습니다. 다시 로그인하세요.") from None
 
-    def change_password(self, current, new):
-        original_session = self.require_session()
+    def change_password(self, current, new, *, expected_session=None):
+        original_session = self.require_session(expected_session=expected_session)
         normalized_new = validate_new_password(new)
         # Expensive derivation of the new password happens before the write lock.
         encoded = hash_password(normalized_new)
@@ -325,7 +355,7 @@ class AuthService:
             with self._connection(write=True) as repo:
                 if self._session is not original_session:
                     raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
-                admin = self._assert_current(repo)
+                admin = self._assert_current(repo, expected_session=original_session)
                 state = self._attempt_state(repo)
                 if not verify_password(current, admin.password_hash):
                     error = self._record_failure(repo, state)
@@ -339,12 +369,12 @@ class AuthService:
                         repo.replace_password_hash(admin_id, admin.password_hash, encoded)
                     repo.set_throttle(AuthThrottle())
         except AdminAccountConflict:
-            self.logout()
+            self.logout(expected_session=original_session)
             raise AuthUnavailable("계정 상태가 변경되었습니다. 다시 로그인하세요.") from None
         except AuthUnavailable:
             # When commit status is uncertain, do not keep a potentially stale session.
-            self.logout()
+            self.logout(expected_session=original_session)
             raise
         if error is not None:
             raise error
-        self.logout()
+        self.logout(expected_session=original_session)

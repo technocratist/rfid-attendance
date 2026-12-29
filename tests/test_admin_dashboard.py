@@ -117,7 +117,7 @@ class DashboardDatabaseTests(unittest.TestCase):
 
     def test_exact_branch_snapshot(self):
         s = self.service.load()
-        self.auth.require_session.assert_called_once_with()
+        self.assertEqual(self.auth.require_session.call_count, 2)
         self.assertEqual((s.branch_code, s.branch_name), ("BR1", "Main"))
         self.assertEqual((s.total_employees,s.active_employees), (12,9))
         self.assertEqual((s.check_in_today,s.check_out_today,s.working_now), (3,2,3))
@@ -310,10 +310,11 @@ class RealDashboardTests(unittest.TestCase):
     def test_authenticated_factory_refreshes_on_entry_and_button(self):
         from app.gui.application import AdminApplication
         ctx=types.SimpleNamespace(auth=Mock(),settings=types.SimpleNamespace(db_path=Path("unused.db")))
+        ctx.auth.require_session.return_value = AdminSession("admin-fixture", "Test", "main", "admin")
         loader=Mock(side_effect=[sample_summary(NOW),sample_summary(NOW+1),DashboardUnavailable()])
         with patch("app.services.dashboard_service.DashboardService") as service:
             service.return_value.load=loader
-            app=AdminApplication(self.root,authorize=lambda:None,on_logout=Mock(),on_change_password=Mock(),context=ctx)
+            app=AdminApplication(self.root,authorize=ctx.auth.require_session,on_logout=Mock(),on_change_password=Mock(),context=ctx)
             home=app.pages["home"]
             self.assertEqual(loader.call_count,1)
             self.assertNotIn("미리보기",home.status_label.cget("text"))

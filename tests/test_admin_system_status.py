@@ -231,6 +231,7 @@ class StatusGuiContractTests(unittest.TestCase):
         status = sample_status()
         app = Mock(_system_status_service=Mock(), _navigation_error_detail=("old","red"))
         app._system_status_service.load.return_value=status
+        app._load_protected.side_effect=lambda loader: loader()
         self.assertIs(AdminApplication.refresh_system_status(app),status)
         self.assertEqual(app._navigation_error_detail,footer_display(status))
         app.status_bar.detail_label.configure.assert_not_called()
@@ -266,12 +267,14 @@ class RealStatusGuiTests(unittest.TestCase):
     def test_authenticated_initial_entry_and_refresh(self):
         from app.gui.application import AdminApplication
         from app.services.system_status_service import SystemStatus
+        from app.models.auth import AdminSession
         ctx = types.SimpleNamespace(auth=Mock(),settings=AdminSettings(Path("unused.db")))
+        ctx.auth.require_session.return_value = AdminSession("admin-fixture", "Test", "main", "admin")
         status = sample_status()
         broken = SystemStatus(NOW,"ERROR",None,"ERROR", db_error="DB 조회 실패",backup_error="백업 조회 실패")
         with patch("app.services.system_status_service.SystemStatusService") as service:
             service.return_value.load.side_effect=[status,broken,status]
-            app = AdminApplication(self.root,authorize=Mock(),on_logout=Mock(),
+            app = AdminApplication(self.root,authorize=ctx.auth.require_session,on_logout=Mock(),
                                    on_change_password=Mock(),context=ctx,initial="system")
             self.assertEqual(service.return_value.load.call_count,1)
             page = app.pages["system"]
