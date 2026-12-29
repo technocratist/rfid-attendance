@@ -5,6 +5,7 @@ from app.services.admin_session_access import AdminSessionAccess
 from app.gui.application import AdminApplication
 from app.gui.page_navigator import PageTransitionError
 from app.gui.auth_views import LoginFrame, PasswordChangeDialog, RegistrationFrame
+from app.gui.admin_accounts_view import AdminAccountsDialog
 from app.models.auth import (AuthError, AuthSetupRequired, AuthUnavailable,
                              RegistrationClosed, SessionRequired)
 
@@ -170,6 +171,7 @@ class AuthController:
                 self.root, authorize=access.require_session,
                 on_logout=lambda message="": self._logout_bound(access, message),
                 on_change_password=lambda: self.open_change(expected_access=access),
+                on_manage_accounts=lambda: self.open_accounts(expected_access=access),
                 initial=self.initial, context=self.context)
             access.require_session()
             self._schedule_session_check(access)
@@ -196,6 +198,69 @@ class AuthController:
             self.login_frame = None
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         return None
+
+    def open_accounts(self, *, expected_access=None):
+        access = self._session_access
+        if access is None or self.app is None:
+            return
+        if expected_access is not None and access is not expected_access:
+            return
+        try:
+            access.require_session()
+        except AuthError as exc:
+            self._logout_bound(access, str(exc))
+            return
+        if self.dialog is not None and self.dialog.winfo_exists():
+            self.dialog.lift()
+            return
+        token = object()
+        self._dialog_token = token
+        before = set(self.root.winfo_children())
+        try:
+            self.dialog = AdminAccountsDialog(
+                self.root, self.app.theme, access.session,
+                on_list=lambda: self._account_operation(
+                    access, token, access.list_admin_accounts),
+                on_register=lambda username, name, password, confirmation: self._account_operation(
+                    access, token, lambda: access.register_additional_admin(username, name, password, confirmation)),
+                on_set_active=lambda target, active: self._set_account_state(access, token, target, active),
+            )
+            # The view must be assigned before the first protected callback.
+            self.dialog.refresh()
+        except Exception:
+
+            # Remove a partially constructed modal before returning to login.
+            try:
+                for child in self.root.winfo_children():
+                    if child not in before:
+                        child.destroy()
+            except Exception:
+                self.close()
+                return
+            self._logout_bound(access, "관리자 계정 화면을 열 수 없습니다. 다시 로그인하세요.")
+
+    def _account_operation(self, access, token, operation):
+        if (self._session_access is not access or token is not self._dialog_token
+                or self.dialog is None or not self.dialog.winfo_exists()):
+            return SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
+        try:
+            return operation()
+        except (SessionRequired, AuthUnavailable) as exc:
+            self._logout_bound(access, str(exc))
+            return None
+        except AuthError as exc:
+            return exc
+        except Exception:
+            self._logout_bound(access, "계정 처리 결과를 확인할 수 없습니다. 다시 로그인하세요.")
+            return None
+
+    def _set_account_state(self, access, token, target, active):
+        changed = self._account_operation(
+            access, token, lambda: access.set_admin_active(target, is_active=active))
+        if changed is True and target == access.session.admin_id and active is False:
+            self._logout_bound(access, "현재 관리자 계정이 비활성화되었습니다. 다른 활성 관리자로 로그인하세요.")
+            return None
+        return changed
 
     def open_change(self, *, expected_access=None):
         access = self._session_access

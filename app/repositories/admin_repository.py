@@ -96,6 +96,18 @@ class AdminRepository:
         ).fetchall()
         return [_account(row) for row in rows]
 
+    def account_revision(self, admin_id: str) -> int:
+        """Monotonic revision of audited account changes, independent of wall clock.
+
+        audit_logs is append-only in schema v1. Even two status changes in
+        the same second invalidate the older login, without a schema change.
+        """
+        return self.conn.execute(
+            """SELECT count(*) FROM audit_logs
+               WHERE target_table='admin_users' AND target_id=? AND action='UPDATE'""",
+            (admin_id,),
+        ).fetchone()[0]
+
     def username_exists(self, username: str) -> bool:
         # Match the existing UNIQUE COLLATE NOCASE constraint, including
         # inactive accounts; this precheck is not the concurrency guarantee.

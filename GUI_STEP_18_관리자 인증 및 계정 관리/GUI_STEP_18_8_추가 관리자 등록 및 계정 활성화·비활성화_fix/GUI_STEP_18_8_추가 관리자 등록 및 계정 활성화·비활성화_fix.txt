@@ -1,0 +1,355 @@
+python -m unittest discover -s tests -p "test_admin_account_management.py" -v
+
+실패.
+
+======================================================================
+ERROR: test_cancel_does_not_change_target (test_admin_account_management.AccountManagementRealGuiTests.test_cancel_does_not_change_target)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 465, in test_cancel_does_not_change_target
+    target = self.register_manager()
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 426, in register_manager
+    for field, value in zip(self.dialog.fields.values(), ("manager", "Manager", NEW_PASSWORD, NEW_PASSWORD)):
+                            ^^^^^^^^^^^^^^^^^^
+AttributeError: 'NoneType' object has no attribute 'fields'
+
+======================================================================
+ERROR: test_list_registration_enable_disable_and_last_guard (test_admin_account_management.AccountManagementRealGuiTests.test_list_registration_enable_disable_and_last_guard)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 439, in test_list_registration_enable_disable_and_last_guard
+    self.select(self.owner.admin_id)
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 434, in select
+    self.dialog.table.tree.selection_set(admin_id)
+    ^^^^^^^^^^^^^^^^^
+AttributeError: 'NoneType' object has no attribute 'table'
+
+======================================================================
+ERROR: test_self_disable_closes_management_and_returns_login (test_admin_account_management.AccountManagementRealGuiTests.test_self_disable_closes_management_and_returns_login)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 455, in test_self_disable_closes_management_and_returns_login
+    self.register_manager()
+    ~~~~~~~~~~~~~~~~~~~~~^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 426, in register_manager
+    for field, value in zip(self.dialog.fields.values(), ("manager", "Manager", NEW_PASSWORD, NEW_PASSWORD)):
+                            ^^^^^^^^^^^^^^^^^^
+AttributeError: 'NoneType' object has no attribute 'fields'
+
+----------------------------------------------------------------------
+Ran 35 tests in 45.132s
+
+FAILED (errors=3)
+
+
+
+이번 오류는 STEP 18.8의 실제 Tkinter GUI 테스트 3건이 공통으로 실패한 문제입니다.
+
+기존 STEP 18.8 패키지의 auth_controller.py, admin_accounts_view.py, test_admin_account_management.py를 확인했습니다.
+
+세 오류 모두 공통적으로 self.dialog가 None인 상태에서 발생했습니다.
+
+오류				원인
+NoneType ... fields			관리자 계정 관리 창이 생성되지 않은 상태에서 입력창 접근
+NoneType ... table	관리자 계정 관리 창이 생성되지 않은 상태에서 테이블 접근
+NoneType ... fields	관리자 등록 테스트 시작 불가
+
+즉, 세 가지 독립적인 버그라기보다는 하나의 공통 초기화 문제에서 파생된 오류로 보입니다.
+
+2. 예상 원인
+
+tests/test_admin_account_management.py의 AccountManagementRealGuiTests 클래스에 다음 코드가 있습니다.
+
+self.owner = self.first()
+self.controller = AuthController(self.root, self.auth)
+self.controller.submit_login("owner", PASSWORD)
+self.controller.app.accounts_button.invoke()
+self.root.update()
+self.dialog = self.controller.dialog
+
+로그인 직후 관리자 메인 윈도우의 렌더링 및 이벤트 처리가 완료되기 전에 관리자 계정 버튼을 호출하고 있습니다.
+
+이 때문에 Windows Tkinter 환경에서 모달 창 생성 또는 grab_set() 처리에 문제가 발생했을 가능성이 있습니다.
+
+3. 테스트 코드 수정
+수정 대상: tests/test_admin_account_management.py
+
+AccountManagementRealGuiTests 클래스의 setUp() 함수 전체를 다음 코드로 교체하세요.
+
+    def setUp(self):
+        super().setUp()
+
+        try:
+            self.root = tk.Tk()
+
+        except tk.TclError as exc:
+            self.skipTest(
+                "No graphical display: " + str(exc)
+            )
+
+        self.addCleanup(self.root.destroy)
+
+        self.owner = self.first()
+
+        self.controller = AuthController(
+            self.root,
+            self.auth
+        )
+
+        # 로그인 화면 렌더링
+        self.root.update_idletasks()
+        self.root.update()
+
+        # 관리자 로그인
+        result = self.controller.submit_login(
+            "owner",
+            PASSWORD
+        )
+
+        self.assertIsNone(result)
+        self.assertIsNotNone(self.controller.app)
+
+        # 관리자 메인 윈도우 렌더링
+        self.root.update_idletasks()
+        self.root.update()
+
+        # 관리자 계정 관리 창 실행
+        self.controller.app.accounts_button.invoke()
+
+        self.root.update_idletasks()
+        self.root.update()
+
+        self.dialog = self.controller.dialog
+
+        self.assertIsNotNone(
+            self.dialog,
+            "Admin accounts dialog was not opened"
+        )
+
+        self.assertTrue(self.dialog.winfo_exists())
+
+주요 개선 사항
+- 로그인 화면 렌더링 완료 후 로그인
+- 관리자 인증 성공 여부 확인
+- 메인 윈도우 렌더링 완료 후 버튼 호출
+- 계정 관리 창 생성 여부 명시적 검증
+- 모달 창 존재 여부 확인
+기존 테스트의 검증 기준은 완화하지 않았습니다.
+
+4. 테스트 재실행
+// GUI 테스트 3개
+python -m unittest discover -s tests -p "test_admin_account_management.py" -k "AccountManagementRealGuiTests" -v
+
+5. 여전히 실패할 경우
+app/gui/auth_controller.py의 open_accounts() 함수에는 모달 생성 중 발생한 예외를 내부에서 처리하고 로그인 화면으로 복귀시키는 로직이 있습니다.
+
+이 때문에 현재 Traceback에는 최초 예외가 나타나지 않습니다.
+
+위 테스트 수정으로 해결되지 않는다면 해당 함수의 except Exception: 바로 아래에 다음 진단 코드를 테스트 목적으로만 임시 추가하세요.
+
+except Exception:
+    import traceback
+    traceback.print_exc()
+
+    # 기존 예외 처리 코드 유지
+
+
+
+수정 후  python -m unittest discover -s tests -p "test_admin_account_management.py" -k "AccountManagementRealGuiTests" -v 테스트 하니까 여전히
+
+(.venv) PS E:\dev_python_projects\A. RFID_Attendance_Agent> python -m unittest discover -s tests -p "test_admin_account_management.py" -k "AccountManagementRealGuiTests" -v
+test_cancel_does_not_change_target (test_admin_account_management.AccountManagementRealGuiTests.test_cancel_does_not_change_target) ... Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\gui\auth_controller.py", line 220, in open_accounts
+    self.dialog = AdminAccountsDialog(
+                  ~~~~~~~~~~~~~~~~~~~^
+        self.root, self.app.theme, access.session,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+        on_set_active=lambda target, active: self._set_account_state(access, token, target, active),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\gui\admin_accounts_view.py", line 56, in __init__
+    super().__init__(root)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Python\Lib\tkinter\__init__.py", line 2866, in __init__
+    self.protocol("WM_DELETE_WINDOW", self.destroy)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python\Lib\tkinter\__init__.py", line 2415, in wm_protocol
+    command = self._register(func)
+TypeError: AdminAccountsDialog._register() takes 1 positional argument but 2 were given
+FAIL
+test_list_registration_enable_disable_and_last_guard (test_admin_account_management.AccountManagementRealGuiTests.test_list_registration_enable_disable_and_last_guard) ... Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\gui\auth_controller.py", line 220, in open_accounts
+    self.dialog = AdminAccountsDialog(
+                  ~~~~~~~~~~~~~~~~~~~^
+        self.root, self.app.theme, access.session,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+        on_set_active=lambda target, active: self._set_account_state(access, token, target, active),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\gui\admin_accounts_view.py", line 56, in __init__
+    super().__init__(root)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Python\Lib\tkinter\__init__.py", line 2866, in __init__
+    self.protocol("WM_DELETE_WINDOW", self.destroy)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python\Lib\tkinter\__init__.py", line 2415, in wm_protocol
+    command = self._register(func)
+TypeError: AdminAccountsDialog._register() takes 1 positional argument but 2 were given
+FAIL
+test_self_disable_closes_management_and_returns_login (test_admin_account_management.AccountManagementRealGuiTests.test_self_disable_closes_management_and_returns_login) ... Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\gui\auth_controller.py", line 220, in open_accounts
+    self.dialog = AdminAccountsDialog(
+                  ~~~~~~~~~~~~~~~~~~~^
+        self.root, self.app.theme, access.session,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+        on_set_active=lambda target, active: self._set_account_state(access, token, target, active),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\gui\admin_accounts_view.py", line 56, in __init__
+    super().__init__(root)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Python\Lib\tkinter\__init__.py", line 2866, in __init__
+    self.protocol("WM_DELETE_WINDOW", self.destroy)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python\Lib\tkinter\__init__.py", line 2415, in wm_protocol
+    command = self._register(func)
+TypeError: AdminAccountsDialog._register() takes 1 positional argument but 2 were given
+FAIL
+
+======================================================================
+FAIL: test_cancel_does_not_change_target (test_admin_account_management.AccountManagementRealGuiTests.test_cancel_does_not_change_target)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 456, in setUp
+    self.assertIsNotNone(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self.dialog,
+        ^^^^^^^^^^^^
+        "Admin accounts dialog was not opened"
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: unexpectedly None : Admin accounts dialog was not opened
+
+======================================================================
+FAIL: test_list_registration_enable_disable_and_last_guard (test_admin_account_management.AccountManagementRealGuiTests.test_list_registration_enable_disable_and_last_guard)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 456, in setUp
+    self.assertIsNotNone(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self.dialog,
+        ^^^^^^^^^^^^
+        "Admin accounts dialog was not opened"
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: unexpectedly None : Admin accounts dialog was not opened
+
+======================================================================
+FAIL: test_self_disable_closes_management_and_returns_login (test_admin_account_management.AccountManagementRealGuiTests.test_self_disable_closes_management_and_returns_login)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 456, in setUp
+    self.assertIsNotNone(
+    ~~~~~~~~~~~~~~~~~~~~^
+        self.dialog,
+        ^^^^^^^^^^^^
+        "Admin accounts dialog was not opened"
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+AssertionError: unexpectedly None : Admin accounts dialog was not opened
+
+----------------------------------------------------------------------
+Ran 3 tests in 4.147s
+
+FAILED (failures=3)
+
+
+
+
+이번에는 근본 원인이 확실하게 확인되었습니다. 앞서 의심했던 Tkinter 창 초기화 타이밍 문제가 아니라, 상속받은 클래스의 내부 메서드와 이름이 충돌한 문제입니다.
+
+1. 오류 원인
+TypeError: AdminAccountsDialog._register() takes 1 positional argument but 2 were given
+
+현재 AdminAccountsDialog는 Tkinter의 Toplevel 클래스를 상속하고 있습니다.
+class AdminAccountsDialog(tk.Toplevel):
+
+그런데 Tkinter는 내부적으로 이미 _register()라는 메서드를 사용합니다.
+
+STEP 18.8에서 관리자 등록 기능을 구현하면서 동일한 이름의 메서드를 정의해 버렸습니다.
+
+def _register(self):
+
+결과적으로 Tkinter 내부 메서드가 의도치 않게 오버라이딩된 것입니다.
+- SQLite 문제: 아님
+- Windows 호환성 문제: 아님
+- 테스트 타이밍 문제: 아님
+- 인증 및 세션 처리 문제: 아님
+- Tkinter 상속 메서드 이름 충돌: 맞음
+실제 운영 GUI에서도 발생할 수 있는 버그이므로 반드시 수정해야 합니다.
+
+
+2. 수정 방법
+
+기존 STEP 18.8 ZIP 파일의 소스 코드를 확인한 결과, 다음 파일에서 총 3곳을 수정하면 됩니다.
+
+app/gui/admin_accounts_view.py
+
+① 122행 — 관리자 등록 버튼
+
+수정 전
+self.register_button = button(form, "관리자 등록", self._register)
+
+수정 후
+self.register_button = button(form, "관리자 등록", self._register_admin)
+
+② 143행 — Enter 키 처리
+
+수정 전
+def _enter(self, event):
+    self._register()
+    return "break"
+
+수정 후
+def _enter(self, event):
+    self._register_admin()
+    return "break"
+
+③ 229행 — 관리자 등록 메서드 정의
+
+수정 전
+def _register(self):
+
+수정 후
+def _register_admin(self):
+
+
+메서드 내부의 비즈니스 로직은 변경하지 않습니다.
+
+on_register 역시 변경할 필요 없습니다.
+
+
+3. 기존 디버깅 코드 정리
+app/gui/auth_controller.py에 임시로 추가했던 아래 코드는 제거하셔도 됩니다.
+import traceback
+traceback.print_exc()
+
+앞서 setUp()에 추가했던 GUI 초기화 처리 및 assertIsNotNone() 검증은 유지하는 것을 추천합니다. 향후 GUI 생성 실패 시 원인을 더 쉽게 파악할 수 있기 때문입니다.
+
+// 테스트 재실행
+python -m unittest discover -s tests -p "test_admin_account_management.py" -k "AccountManagementRealGuiTests" -v
+
+// 18.8 테스트
+python -m unittest discover -s tests -p "test_admin_account_management.py" -v
+
+fix: resolve Tkinter internal method name collision in admin accounts dialog

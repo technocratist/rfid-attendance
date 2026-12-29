@@ -17,7 +17,8 @@ from app.models.auth import (ADMIN_USERNAME, MAX_FAILURES, LOCK_SECONDS, AuthErr
                              AuthSetupRequired, InvalidPassword, LoginLocked,
                              SessionRequired, PasswordPolicyError, AdminSession, AuthThrottle,
                              AdminAccount, DuplicateAdminUsername, RegistrationClosed,
-                             RegistrationInputError, AdminAccountConflict)
+                             RegistrationInputError, AdminAccountConflict, AdminAccountError,
+                             AdminAccountNotFound, AdminAccountNotUsable, LastActiveAdminError)
 from app.repositories.admin_repository import AdminRepository
 from app.services.audit_service import AuditService
 from app.services.admin_registration_policy import (
@@ -38,6 +39,7 @@ class AuthService:
         self._now = now
         self._session = None
         self._session_hash = None
+        self._session_revision = None
         with self._connection() as repo:
             self.branch_id = repo.branch_id(branch_code)
 
@@ -85,19 +87,29 @@ class AuthService:
             repo.throttle()
             if repo.count_accounts() == 0:
                 raise AuthSetupRequired("최초 관리자 계정 설정이 필요합니다.")
-            for account in repo.list_accounts(active_only=True):
-                try:
-                    # Only canonicalizable IDs are usable for named login.
-                    if normalize_username(account.username) != account.username.lower():
-                        continue
-                    credential = repo.get_credential_by_id(account.admin_id)
-                    if credential is None or not credential.account.is_active:
-                        continue
-                    check_hash_format(credential.password_hash)
-                except (RegistrationInputError, AuthUnavailable):
-                    continue
+            if any(self._is_supported_account(repo, account)
+                   for account in repo.list_accounts(active_only=True)):
                 return
             raise AuthUnavailable("로그인 가능한 활성 관리자 계정이 없습니다. 운영자 확인이 필요합니다.")
+
+    @staticmethod
+    def _is_supported_account(repo, account):
+        """Usable named-login syntax and supported stored credential format.
+
+        This is a format check, not knowledge of the user's actual password.
+        The actor is separately authenticated; candidates need not be active
+        yet because activation also uses this guard.
+        """
+        try:
+            if normalize_username(account.username) != account.username.lower():
+                return False
+            credential = repo.get_credential_by_id(account.admin_id)
+            if credential is None:
+                return False
+            check_hash_format(credential.password_hash)
+            return True
+        except (RegistrationInputError, AuthUnavailable):
+            return False
 
     def _assert_legacy_initializable(self, repo):
         # Legacy operator-only CLI may still initialize alongside old inactive
@@ -216,10 +228,78 @@ class AuthService:
                     repo, username, display_name, encoded,
                     AuditActor.admin(actor.account.admin_id), "추가 관리자 계정 등록")
             return account
-        except AuthUnavailable:
+        except (SessionRequired, AuthUnavailable):
             # A failed or uncertain DB/commit invalidates the in-memory session.
             self.logout(expected_session=original_session)
             raise
+        except AuthError:
+            raise
+        except Exception:
+            self.logout(expected_session=original_session)
+            raise AuthUnavailable("관리자 등록 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
+
+    def list_admin_accounts(self, *, expected_session=None) -> tuple[AdminAccount, ...]:
+        """All accounts in this DB, including inactive rows; no password data."""
+        original_session = self.require_session(expected_session=expected_session)
+        try:
+            with self._connection() as repo:
+                self._assert_current(repo, expected_session=original_session)
+                accounts = tuple(repo.list_accounts())
+            self.require_session(expected_session=original_session)
+            return accounts
+        except (SessionRequired, AuthUnavailable):
+            self.logout(expected_session=original_session)
+            raise
+        except Exception:
+            self.logout(expected_session=original_session)
+            raise AuthUnavailable("관리자 목록을 조회할 수 없습니다. 다시 로그인하세요.") from None
+
+    def set_admin_active(self, target_admin_id: str, *, is_active: bool,
+                         expected_session=None) -> bool:
+        """Explicit, idempotent account state change with atomic audit.
+
+        Self-deactivation is allowed only when another usable active account
+        remains, and revokes the acting session immediately after commit.
+        Authorization, last-account checks and mutation share the write lock.
+        """
+        original_session = self.require_session(expected_session=expected_session)
+        if type(is_active) is not bool:
+            raise AdminAccountError("관리자 상태를 확인하세요.")
+        if not isinstance(target_admin_id, str) or not target_admin_id.strip():
+            raise AdminAccountNotFound()
+        try:
+            with self._connection(write=True) as repo:
+                self._assert_current(repo, expected_session=original_session)
+                target = repo.get_account_by_id(target_admin_id)
+                if target is None:
+                    raise AdminAccountNotFound()
+                if target.is_active == is_active:
+                    return False  # no fake audit, no timestamp change
+                if is_active:
+                    if not self._is_supported_account(repo, target):
+                        raise AdminAccountNotUsable()
+                elif not any(
+                    account.admin_id != target_admin_id and self._is_supported_account(repo, account)
+                    for account in repo.list_accounts(active_only=True)
+                ):
+                    raise LastActiveAdminError()
+                audit = AuditService(repo.conn, original_session.branch_id,
+                                     AuditActor.admin(original_session.admin_id))
+                reason = "관리자 계정 활성화" if is_active else "관리자 계정 비활성화"
+                with audit.track("admin_users", target_admin_id, "UPDATE", reason):
+                    if not repo.set_account_active(target_admin_id, is_active=is_active):
+                        raise AdminAccountConflict()
+            if target_admin_id == original_session.admin_id:
+                self.logout(expected_session=original_session)
+            return True
+        except (SessionRequired, AuthUnavailable):
+            self.logout(expected_session=original_session)
+            raise
+        except AuthError:
+            raise
+        except Exception:
+            self.logout(expected_session=original_session)
+            raise AuthUnavailable("관리자 상태 변경 결과를 확인할 수 없습니다. 다시 로그인하세요.") from None
 
     def _attempt_state(self, repo):
         state = repo.throttle()
@@ -278,6 +358,7 @@ class AuthService:
                 error = self._record_failure(repo, state, message=_INVALID_LOGIN)
             elif verify_password(password, credential.password_hash):
                 repo.set_throttle(AuthThrottle())
+                revision = repo.account_revision(credential.account.admin_id)
             else:
                 if legacy:
                     error = self._record_failure(repo, state)
@@ -290,6 +371,7 @@ class AuthService:
         self._session = AdminSession(account.admin_id, account.display_name, self.branch_id,
                                      account.username, int(self._now()))
         self._session_hash = credential.password_hash
+        self._session_revision = revision
         return self._session
 
     def logout(self, *, expected_session=None):
@@ -298,6 +380,7 @@ class AuthService:
             return False
         self._session = None
         self._session_hash = None
+        self._session_revision = None
         return True
 
     def _local_session(self, expected_session=None):
@@ -313,7 +396,9 @@ class AuthService:
     def _assert_current(self, repo, *, expected_session=None):
         session = self._local_session(expected_session)
         expected_hash = self._session_hash
+        expected_revision = self._session_revision
         admin = repo.get_credential_by_id(session.admin_id)
+        revision = repo.account_revision(session.admin_id)
         branch = repo.conn.execute("SELECT 1 FROM branches WHERE branch_id=?", (session.branch_id,)).fetchone()
         if self._session is not session:
             raise SessionRequired("관리자 세션이 변경되었습니다. 다시 로그인하세요.")
@@ -322,7 +407,8 @@ class AuthService:
                 or admin.account.admin_id != session.admin_id
                 or admin.account.username != session.username
                 or admin.account.display_name != session.display_name
-                or admin.password_hash != expected_hash):
+                or admin.password_hash != expected_hash
+                or revision != expected_revision):
             self.logout(expected_session=session)
             raise SessionRequired("계정 정보가 변경되었습니다. 다시 로그인하세요.")
         return admin

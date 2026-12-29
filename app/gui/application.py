@@ -22,7 +22,7 @@ def _identity_label(session):
 
 
 class AdminApplication(tk.Frame):
-    def __init__(self, root, *, authorize, on_logout, on_change_password, initial="home", factories=None, context=None):
+    def __init__(self, root, *, authorize, on_logout, on_change_password, on_manage_accounts=None, initial="home", factories=None, context=None):
         session = authorize()  # Fail before constructing any protected widgets.
         self.context = context
         self.session_access = None
@@ -38,6 +38,7 @@ class AdminApplication(tk.Frame):
         self.authorize = authorize
         self.on_logout = on_logout
         self.on_change_password = on_change_password
+        self.on_manage_accounts = on_manage_accounts
         self._access_failed = False
         self._closed = False
         self._denial_job = None
@@ -65,10 +66,16 @@ class AdminApplication(tk.Frame):
                 self._factories["system"] = partial(self._factories["system"],
                                                      status_loader=self.refresh_system_status)
         self.pack(fill="both", expand=True)
+        actions = []
+        if self.on_manage_accounts is not None:
+            actions.append(HeaderAction("accounts", "관리자 계정", self.open_account_management))
+        actions.extend((
+            HeaderAction("password", "비밀번호 변경", self.open_password_change),
+            HeaderAction("logout", "로그아웃", self.on_logout, primary=True),
+        ))
         self.layout = MainLayout(
             self, self.theme, self.navigation.pages, self.show_page,
-            actions=(HeaderAction("password", "비밀번호 변경", self.open_password_change),
-                     HeaderAction("logout", "로그아웃", self.on_logout, primary=True)),
+            actions=tuple(actions),
             state=_identity_label(self.session), detail="시스템 상태 점검: 미연동", authenticated=True,
         )
         self.layout.pack(fill="both", expand=True)
@@ -81,6 +88,7 @@ class AdminApplication(tk.Frame):
         self.title_label = self.header.title_label
         self.description_label = self.header.description_label
         self.password_button = self.header.buttons["password"]
+        self.accounts_button = self.header.buttons.get("accounts")
         self.logout_button = self.header.buttons["logout"]
 
         self.navigator = PageNavigator(self.navigation, self._create_page, self.layout.show_selection)
@@ -147,6 +155,16 @@ class AdminApplication(tk.Frame):
             failure = AuthUnavailable("관리자 세션을 확인할 수 없습니다. 다시 로그인하세요.")
             self._deny_access(failure)
             raise failure from None
+
+    def open_account_management(self):
+        if self.on_manage_accounts is None:
+            return False
+        try:
+            self._require_access()
+        except AuthError:
+            return False
+        self.on_manage_accounts()
+        return True
 
     def open_password_change(self):
         try:

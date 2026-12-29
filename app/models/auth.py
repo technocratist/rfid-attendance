@@ -73,6 +73,11 @@ class AdminAccountConflict(AdminAccountError):
         super().__init__("관리자 계정 정보가 충돌합니다. 다시 조회하세요.")
 
 
+class AdminAccountNotUsable(AdminAccountError):
+    def __init__(self):
+        super().__init__("지원되는 아이디와 비밀번호 저장 형식을 갖춘 계정만 활성화할 수 있습니다.")
+
+
 class LastActiveAdminError(AdminAccountError):
     def __init__(self):
         super().__init__("마지막 활성 관리자 계정은 비활성화할 수 없습니다.")

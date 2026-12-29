@@ -23,6 +23,13 @@ class AdminSessionAccess:
         return self.auth.register_additional_admin(
             username, display_name, password, confirmation, expected_session=self.session)
 
+    def list_admin_accounts(self):
+        return self.auth.list_admin_accounts(expected_session=self.session)
+
+    def set_admin_active(self, target_admin_id, *, is_active):
+        return self.auth.set_admin_active(
+            target_admin_id, is_active=is_active, expected_session=self.session)
+
     def change_password(self, current, new, *confirmation):
         # Preserve the existing trusted two-argument Python API. The
         # interactive controller always passes a third confirmation value.
