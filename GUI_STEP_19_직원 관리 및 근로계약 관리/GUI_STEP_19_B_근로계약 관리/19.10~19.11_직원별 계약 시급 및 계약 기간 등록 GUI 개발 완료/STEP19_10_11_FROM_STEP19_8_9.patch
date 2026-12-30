@@ -1,0 +1,1252 @@
+--- a/app/gui/application.py
++++ b/app/gui/application.py
+@@ -69,12 +69,15 @@
+             self._factories["home"] = partial(self._factories["home"], summary_loader=self.refresh_dashboard,
+                                                 show_audit=not self._audit_hidden)
+         self._employee_service = None
++        self._employment_term_service = None
+         if context is not None and session.role is not None and "employees" not in overrides:
+             from app.services.employee_service import EmployeeService
++            from app.services.employment_term_service import EmploymentTermService
+             self._employee_service = EmployeeService(self.session_access, require_profile=True)
++            self._employment_term_service = EmploymentTermService(self.session_access)
+             self._factories["employees"] = partial(
+                 self._factories["employees"], operation=self.employee_operation,
+-                authorize=self._require_access)
++                authorize=self._require_access, term_operation=self.employment_term_operation)
+         self._audit_service = None
+         if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
+             from app.services.admin_audit_query import AdminAuditQueryService
+@@ -275,6 +278,23 @@
+                 raise
+         return self._load_protected(call)
+ 
++    def employment_term_operation(self, method, *args, **kwargs):
++        """Session-bound contract operations for STEP 19.10/11."""
++        self._require_access()
++        if self._employment_term_service is None or method not in (
++                "overview", "register", "update", "change"):
++            raise SessionRequired("근로계약 관리 기능에 접근할 수 없습니다.")
++        call = lambda: getattr(self._employment_term_service, method)(*args, **kwargs)
++        if method in ("register", "update", "change"):
++            try:
++                # Do not re-read session state after a committed mutation and
++                # mistakenly report it as failed. The service validates at commit.
++                return call()
++            except AuthError as exc:
++                self._deny_access(exc)
++                raise
++        return self._load_protected(call)
++
+     def refresh_audit(self, query):
+         from app.models.auth import AdminPermissionDenied
+         if self._audit_service is None:
+--- /dev/null
++++ b/app/gui/employment_term_policy.py
+@@ -0,0 +1,112 @@
++"""GUI-only contract input conversion and safe period presentation.
++
++The domain Service still validates all business conditions independently.
++Dates in forms are inclusive; storage uses the existing exclusive end.
++"""
++from dataclasses import replace
++from datetime import date, timedelta
++import re
++
++from app.models.employment_term import EmploymentTermInput, EmploymentTermValidationError
++from app.services.employment_term_policy import MAX_SQLITE_INT, normalize_term, term_date
++
++LAST_FINITE_DAY = date(9998, 12, 30)
++MODES = ("new", "correct", "change")
++
++
++def parse_wage(value):
++    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,19}", value.strip()):
++        raise EmploymentTermValidationError("hourly_wage_krw", "계약 시급은 숫자로만 입력하세요.")
++    amount = int(value.strip())
++    if not 1 <= amount <= MAX_SQLITE_INT:
++        raise EmploymentTermValidationError("hourly_wage_krw", "계약 시급은 0보다 큰 정수여야 합니다.")
++    return amount
++
++
++def exclusive_end(inclusive, indefinite):
++    if type(indefinite) is not bool:
++        raise EmploymentTermValidationError("effective_to", "계약 기간 유형을 선택하세요.")
++    if indefinite:
++        return None
++    end = date.fromisoformat(term_date(inclusive, "effective_to"))
++    if end > LAST_FINITE_DAY:
++        raise EmploymentTermValidationError("effective_to", "계약 마지막 날짜는 9998-12-30까지 선택하세요.")
++    return (end + timedelta(days=1)).isoformat()
++
++
++def inclusive_end(exclusive):
++    if exclusive is None:
++        return ""
++    raw = term_date(exclusive, "effective_to")
++    last = date.fromisoformat(raw) - timedelta(days=1)
++    return term_date(last.isoformat(), "effective_to")
++
++
++def end_label(exclusive):
++    if exclusive is None:
++        return "종료일 없음"
++    try:
++        return inclusive_end(exclusive)
++    except (EmploymentTermValidationError, ValueError, OverflowError):
++        return "확인 필요"
++
++
++def start_label(start):
++    try:
++        return term_date(start, "effective_from")
++    except EmploymentTermValidationError:
++        return "확인 필요"
++
++
++def wage_label(amount):
++    return f"{amount:,}원" if type(amount) is int and 1 <= amount <= MAX_SQLITE_INT else "확인 필요"
++
++
++def period_status(term, employee, as_of, *, review_required=False):
++    """Calendar classification only; not an attendance or wage entitlement."""
++    try:
++        data = normalize_term(term.as_input())
++        if data.effective_from < employee.hired_on:
++            return "review"
++        if data.effective_to is not None and as_of >= data.effective_to:
++            return "expired"
++        if employee.resigned_on is not None and as_of > employee.resigned_on:
++            return "resigned"
++        if employee.resigned_on is not None and data.effective_from > employee.resigned_on:
++            return "review"
++        if as_of < data.effective_from:
++            return "future"
++        return "review" if review_required else "current"
++    except EmploymentTermValidationError:
++        return "review"
++
++
++STATUS_LABELS = {
++    "current": "현재 적용", "expired": "만료", "future": "시작 예정",
++    "resigned": "퇴직 후 종료", "review": "검토 필요",
++}
++
++
++def prepare_term(mode, *, original=None, wage, start, last_day, indefinite):
++    """Construct a domain DTO while preserving all existing work conditions."""
++    if mode not in MODES or (mode == "new") != (original is None):
++        raise EmploymentTermValidationError("term", "계약 편집 상태를 확인하세요.")
++    amount = parse_wage(wage)
++    start = term_date(start, "effective_from")
++    end = original.effective_to if mode == "change" else exclusive_end(last_day, indefinite)
++    if mode == "new":
++        # Existing schema requires FIXED or VARIABLE; only VARIABLE permits
++        # unknown weekly conditions. Explicitly provisional until 19.12/13.
++        data = EmploymentTermInput(start, end, amount, "VARIABLE")
++    else:
++        data = replace(original.as_input(), effective_from=start,
++                       effective_to=end, hourly_wage_krw=amount)
++    data = normalize_term(data)
++    if mode == "change":
++        if data.hourly_wage_krw == original.hourly_wage_krw:
++            raise EmploymentTermValidationError("hourly_wage_krw", "기존 시급과 다른 시급을 입력하세요.")
++        if start <= original.effective_from or (end is not None and start >= end):
++            raise EmploymentTermValidationError("effective_from", "시급 변경일은 기존 계약 시작일 이후이면서 계약 기간 내부여야 합니다.")
++    if mode == "correct" and data == original.as_input():
++        raise EmploymentTermValidationError("term", "변경된 내용이 없습니다.")
++    return data
+--- a/app/gui/pages/employees.py
++++ b/app/gui/pages/employees.py
+@@ -137,9 +137,11 @@
+ 
+ 
+ class EmployeesPage(PlaceholderPage):
+-    def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None):
++    def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None, term_operation=None):
+         self.operation = operation
+         self.authorize = authorize
++        self.term_operation = term_operation
++        self.terms_view = None
+         self._visible = False
+         self._branch = None
+         self._rows = {}
+@@ -165,7 +167,11 @@
+         self.branch_label = label(toolbar, theme, "", font="section", bg=WHITE)
+         self.branch_label.grid(row=0, column=0, sticky="w", padx=10, pady=8)
+         self.new_button = button(toolbar, "직원 신규 등록", self.open_new)
+-        self.new_button.grid(row=0, column=1, sticky="e", padx=10, pady=8)
++        self.new_button.grid(row=0, column=2, sticky="e", padx=10, pady=8)
++        self.terms_button = None
++        if term_operation is not None:
++            self.terms_button = button(toolbar, "근로계약 관리", self.open_terms, variant="secondary")
++            self.terms_button.grid(row=0, column=1, sticky="e", padx=(0, 2), pady=8)
+         filters = tk.Frame(self.list_panel, bg=BG)
+         filters.grid(row=1, column=0, sticky="ew", pady=8)
+         filters.columnconfigure(0, weight=1)
+@@ -207,8 +213,11 @@
+     def _live(self):
+         return self._visible and self.operation is not None
+ 
++    def _list_live(self):
++        return self._live() and getattr(self, "terms_view", None) is None
++
+     def _buttons(self):
+-        ready = self._live() and self._branch is not None and self.form is None
++        ready = self._list_live() and self._branch is not None and self.form is None
+         def enable(widget, permitted):
+             widget.state(["!disabled" if permitted else "disabled"])
+         enable(self.new_button, ready)
+@@ -216,8 +225,10 @@
+         enable(self.delete_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
+         enable(self.prev_button, ready and self._offset > 0)
+         enable(self.next_button, ready and self._offset + PAGE_LIMIT < self._total)
++        if self.terms_button is not None:
++            enable(self.terms_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
+         # Leave refresh enabled for a corrected/migrated DB, while visible.
+-        enable(self.search_button, self._live() and self.form is None)
++        enable(self.search_button, self._list_live() and self.form is None)
+ 
+     def _selection_changed(self, _event=None):
+         self._buttons()
+@@ -243,12 +254,13 @@
+         self.keyword.set("")
+         self.status.set(ALL_STATUS)
+         self._filters = ("", None)
++        self._close_terms()
+         self._close_form()
+         self._clear_list()
+         self._message("관리자 세션을 확인할 수 없습니다.", DANGER)
+ 
+     def _load(self, keyword, status, offset):
+-        if not self._live() or self.form is not None:
++        if not self._list_live() or self.form is not None:
+             return False
+         self._branch = None
+         self.branch_label.configure(text="")
+@@ -296,7 +308,7 @@
+         return self._load(*self._filters, offset)
+ 
+     def _open_form(self, employee):
+-        if not self._live() or self.form is not None or self._branch is None:
++        if not self._list_live() or self.form is not None or self._branch is None:
+             return False
+         try:
+             self.authorize()
+@@ -315,7 +327,7 @@
+         return self._open_form(None)
+ 
+     def open_selected(self):
+-        if not self._live() or self.form is not None:
++        if not self._list_live() or self.form is not None:
+             return False
+         ids = self.table.selected_ids()
+         if not ids or ids[0] not in self._rows:
+@@ -333,8 +345,50 @@
+             return False
+         return self._open_form(employee)
+ 
++    def open_terms(self):
++        if (not self._list_live() or self.form is not None or self._branch is None
++                or self._delete_pending is not None or self.term_operation is None):
++            return False
++        ids = self.table.selected_ids()
++        if not ids or ids[0] not in self._rows:
++            return False
++        try:
++            self.authorize()
++        except AuthError:
++            self._auth_failed()
++            return False
++        from app.gui.pages.employment_terms import EmploymentTermsPanel
++        view = EmploymentTermsPanel(self, self.theme, employee_id=ids[0],
++                                    operation=self.term_operation, authorize=self.authorize,
++                                    on_back=self._return_from_terms,
++                                    on_auth_failed=self._auth_failed)
++        self.terms_view = view
++        self.list_panel.grid_remove()
++        view.grid(row=0,column=0,sticky="nsew")
++        self._buttons()
++        return view.refresh()
++
++    def _close_terms(self):
++        view = getattr(self, "terms_view", None)
++        if view is not None:
++            self.terms_view = None
++            view.destroy()
++            self.list_panel.grid()
++            self._buttons()
++
++    def _return_from_terms(self):
++        if not self._live() or self.terms_view is None:
++            return False
++        employee_id = self.terms_view.employee_id
++        self._close_terms()
++        loaded = self._load(*self._filters, self._offset)
++        if loaded and employee_id in self._rows:
++            self.table.tree.selection_set(employee_id)
++            self.table.tree.see(employee_id)
++        return loaded
++
+     def delete_selected(self):
+-        if not self._live() or self.form is not None or self._delete_pending is not None:
++        if not self._list_live() or self.form is not None or self._delete_pending is not None:
+             return False
+         ids = self.table.selected_ids()
+         employee = self._rows.get(ids[0]) if ids else None
+@@ -347,7 +401,7 @@
+             self.authorize()
+             if not confirm_delete(self, self.theme, "선택한 직원을 삭제하시겠습니까? 목록과 RFID 처리에서 제외되며 기존 근무·급여 이력은 보존됩니다."):
+                 return False
+-            if not self._live() or self._delete_pending is not token or self.form is not None:
++            if not self._list_live() or self._delete_pending is not token or self.form is not None:
+                 return False
+             self.authorize()
+             self.operation("delete", employee.employee_id, expected_revision=employee.revision)
+@@ -483,6 +537,7 @@
+         self._visible = False
+         self._delete_pending = None
+         if self.operation is not None:
++            self._close_terms()
+             self._close_form()
+             self._branch = None
+             self.branch_label.configure(text="")
+--- /dev/null
++++ b/app/gui/pages/employment_terms.py
+@@ -0,0 +1,455 @@
++"""STEP 19.10/11: employee contract wage and inclusive-period editor."""
++from datetime import date
++import tkinter as tk
++
++from app.gui.components import button, checkbutton, entry, label, panel, set_invalid
++from app.gui.components.date_picker import DatePicker, MAX_DATE
++from app.gui.components.dialogs import confirm_save
++from app.gui.components.table import DataTable, TableColumn
++from app.gui.employment_term_policy import (
++    LAST_FINITE_DAY, STATUS_LABELS, end_label, inclusive_end, period_status,
++    prepare_term, start_label, wage_label,
++)
++from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS, NOTE_INK, BLUE
++from app.infrastructure.system_clock import today_kst
++from app.models.auth import AuthError
++from app.models.employment_term import (
++    EmploymentTermError, EmploymentTermUnavailable, EmploymentTermConflict,
++    EmploymentTermValidationError,
++)
++from app.services.employment_term_policy import validate_employee_period
++
++PAGE_LIMIT = 50
++COLUMNS = (
++    TableColumn("start", "계약 시작일", 118, 98),
++    TableColumn("end", "계약 마지막 날", 130, 100),
++    TableColumn("kind", "계약 유형", 135, 90),
++    TableColumn("wage", "계약 시급", 125, 80, anchor="e"),
++    TableColumn("status", "적용 상태", 105, 80),
++)
++MODE_LABELS = {
++    "new": "신규 근로계약",
++    "correct": "계약 정보 정정",
++    "change": "시급 변경 (새 조건 등록)",
++}
++
++
++class EmploymentTermForm(tk.Frame):
++    """Ephemeral fields, no DB/session ownership. The parent manages saves."""
++
++    def __init__(self, parent, theme, *, employee, mode, original, save, cancel, before_calendar):
++        super().__init__(parent, bg=WHITE, highlightthickness=1, highlightbackground="#DCE3ED")
++        self.mode, self.original, self.employee = mode, original, employee
++        self.saving = False
++        self.pickers = []
++        self.fields = {}
++        self.columnconfigure(0, weight=1)
++
++        label(self, theme, MODE_LABELS[mode], font="section", bg=WHITE).grid(
++            row=0, column=0, sticky="w", padx=14, pady=(14,5))
++        label(self, theme, f"{employee.name} · {employee.employee_code}", bg=WHITE, fg=MUTED).grid(
++            row=1, column=0, sticky="w", padx=14, pady=(0,8))
++        body = tk.Frame(self, bg=WHITE)
++        body.grid(row=2, column=0, sticky="ew", padx=14)
++        body.columnconfigure(1, weight=1)
++        today = today_kst().isoformat()
++        if employee.resigned_on is not None and today > employee.resigned_on:
++            today = employee.hired_on
++        start = ("" if mode == "change" else original.effective_from if original
++                 else max(today, employee.hired_on))
++        try:
++            last = inclusive_end(original.effective_to) if original else ""
++        except (EmploymentTermValidationError, ValueError, OverflowError):
++            last = ""
++        self.values = {
++            "hourly_wage_krw": tk.StringVar(self, value=str(original.hourly_wage_krw) if original else ""),
++            "effective_from": tk.StringVar(self, value=start),
++            "effective_to": tk.StringVar(self, value=last),
++        }
++        self.indefinite = tk.BooleanVar(self, value=bool(original and original.effective_to is None))
++
++        label(body, theme, "계약 시급 (원) *", bg=WHITE).grid(row=0, column=0, sticky="w", padx=(0,12), pady=5)
++        wage = entry(body, theme, textvariable=self.values["hourly_wage_krw"], width=18)
++        wage.grid(row=0, column=1, sticky="ew", pady=5)
++        self.fields["hourly_wage_krw"] = wage
++        label(body, theme, "숫자만 입력 · 최저시급 비교는 후속 개발", font="small", fg=MUTED, bg=WHITE).grid(
++            row=1, column=1, sticky="w")
++        label(body, theme, "시급 적용일 *" if mode=="change" else "계약 시작일 *", bg=WHITE).grid(
++            row=2, column=0, sticky="w", padx=(0,12), pady=5)
++        self.start_picker = DatePicker(body, theme, self.values["effective_from"],
++                                      title="시급 적용일 선택" if mode=="change" else "계약 시작일 선택",
++                                      before_open=before_calendar, max_date=lambda:MAX_DATE)
++        self.start_picker.grid(row=2,column=1,sticky="ew",pady=5)
++        self.pickers.append(self.start_picker)
++        self.fields["effective_from"] = self.start_picker.field
++        label(body, theme, "계약 마지막 날", bg=WHITE).grid(row=3,column=0,sticky="w",padx=(0,12),pady=5)
++        self.end_picker = DatePicker(body, theme, self.values["effective_to"], title="계약 마지막 날 선택",
++                                    before_open=before_calendar, max_date=lambda:LAST_FINITE_DAY)
++        self.end_picker.grid(row=3,column=1,sticky="ew",pady=5)
++        self.pickers.append(self.end_picker)
++        self.fields["effective_to"] = self.end_picker.field
++        self.indefinite_box = checkbutton(body, "기간의 정함 없음", variable=self.indefinite,
++                                         command=self.sync_end_state)
++        self.indefinite_box.grid(row=4,column=1,sticky="w",pady=(0,4))
++        if mode == "change":
++            self.indefinite_box.state(["disabled"])
++        self.sync_end_state()
++        if mode == "new":
++            hint = "근무 유형은 임시 변동근무로 저장합니다. 실제 근무 유형·소정근로시간은 후속 설정에서 확정해야 합니다."
++        elif mode == "correct":
++            hint = "오입력 정정 전용입니다. 실제 시급이 변경되는 경우에는 시급 변경 기능을 사용하세요."
++        else:
++            hint = f"기존 시급: {wage_label(original.hourly_wage_krw)}. 기존 계약의 마지막 날과 근무 조건은 유지됩니다."
++        note = label(self, theme, hint, font="small", fg=NOTE_INK, bg=WHITE, wraplength=460)
++        note.grid(row=3,column=0,sticky="ew",padx=14,pady=(8,2))
++        note.bind("<Configure>",lambda e:note.configure(wraplength=max(100,e.width-2)))
++        self.error = label(self, theme, "", font="small", fg=DANGER, bg=WHITE, wraplength=460)
++        self.error.grid(row=4,column=0,sticky="ew",padx=14,pady=(0,4))
++        self.error.bind("<Configure>",lambda e:self.error.configure(wraplength=max(100,e.width-2)))
++        actions = tk.Frame(self,bg=WHITE)
++        actions.grid(row=5,column=0,sticky="ew",padx=14,pady=(4,12))
++        self.save_button = button(actions,"저장",save)
++        self.save_button.pack(side="right")
++        self.cancel_button = button(actions,"취소",cancel,variant="secondary")
++        self.cancel_button.pack(side="right",padx=(0,8))
++
++    def sync_end_state(self):
++        fixed = self.mode == "change"
++        disabled = fixed or self.indefinite.get()
++        if disabled:
++            self.end_picker.close()
++        if self.indefinite.get() and not fixed:
++            self.values["effective_to"].set("")
++        state = ["disabled"] if disabled else ["!disabled"]
++        self.end_picker.field.state(state)
++        self.end_picker.arrow.state(state)
++
++    def calendar_allowed(self, picker):
++        return picker in self.pickers and not (
++            picker is self.end_picker and (self.mode == "change" or self.indefinite.get()))
++
++    def data(self):
++        return prepare_term(self.mode, original=self.original,
++                            wage=self.values["hourly_wage_krw"].get(),
++                            start=self.values["effective_from"].get(),
++                            last_day=self.values["effective_to"].get(),
++                            indefinite=self.indefinite.get())
++
++    def set_error(self, message="", field=None):
++        self.error.configure(text=message)
++        for key, widget in self.fields.items():
++            set_invalid(widget, key == field)
++        if field in self.fields and not self.fields[field].instate(["disabled"]):
++            self.fields[field].focus_set()
++
++    def close_calendars(self):
++        for picker in self.pickers:
++            picker.close()
++
++    def destroy(self):
++        self.close_calendars()
++        self.original = self.employee = None
++        for var in self.values.values():
++            var.set("")
++        super().destroy()
++
++
++class EmploymentTermsPanel(tk.Frame):
++    """A disposable detail view inside Employee management, not a new route."""
++    def __init__(self, parent, theme, *, employee_id, operation, authorize, on_back, on_auth_failed):
++        super().__init__(parent,bg=BG)
++        self.theme, self.employee_id = theme, employee_id
++        self.operation, self.authorize = operation, authorize
++        self.on_back, self.on_auth_failed = on_back, on_auth_failed
++        self._closed = False
++        self._overview = None
++        self._rows = {}
++        self._offset = self._total = 0
++        self.form = None
++        self.columnconfigure(0,weight=1)
++        self.rowconfigure(0,weight=1)
++        self.list_panel = tk.Frame(self,bg=BG)
++        self.list_panel.grid(row=0,column=0,sticky="nsew")
++        self.list_panel.columnconfigure(0,weight=1)
++        self.list_panel.rowconfigure(3,weight=1)
++        heading=panel(self.list_panel)
++        heading.grid(row=0,column=0,sticky="ew")
++        heading.columnconfigure(0,weight=1)
++        self.title_label=label(heading,theme,"근로계약 관리",font="section",bg=WHITE)
++        self.title_label.grid(row=0,column=0,sticky="ew",padx=10,pady=8)
++        self.back_button=button(heading,"직원 목록",self.back,variant="secondary")
++        self.back_button.grid(row=0,column=1,sticky="e",padx=10,pady=8)
++
++        summary=panel(self.list_panel)
++        summary.grid(row=1,column=0,sticky="ew",pady=(8,5))
++        summary.columnconfigure(0,weight=1)
++        self.summary=label(summary,theme,"",font="section",bg=WHITE,wraplength=440)
++        self.summary.grid(row=0,column=0,sticky="ew",padx=10,pady=(8,3))
++        self.summary.bind("<Configure>",lambda e:self.summary.configure(wraplength=max(100,e.width-2)))
++        self.summary_detail=label(summary,theme,"",font="small",bg=WHITE,fg=MUTED,wraplength=440)
++        self.summary_detail.grid(row=1,column=0,sticky="ew",padx=10,pady=(0,8))
++        self.summary_detail.bind("<Configure>",lambda e:self.summary_detail.configure(wraplength=max(100,e.width-2)))
++
++        actions=tk.Frame(self.list_panel,bg=BG)
++        actions.grid(row=2,column=0,sticky="ew",pady=(3,6))
++        self.new_button=button(actions,"신규 계약",self.open_new)
++        self.new_button.grid(row=0,column=0,sticky="w")
++        self.correct_button=button(actions,"정보 정정",self.open_correct,variant="secondary")
++        self.correct_button.grid(row=0,column=1,padx=5)
++        self.change_button=button(actions,"시급 변경",self.open_change,variant="secondary")
++        self.change_button.grid(row=0,column=2)
++        actions.columnconfigure(3,weight=1)
++        self.refresh_button=button(actions,"새로고침",self.refresh,variant="secondary")
++        self.refresh_button.grid(row=0,column=4,sticky="e")
++
++        self.table=DataTable(self.list_panel,COLUMNS,height=5)
++        self.table.grid(row=3,column=0,sticky="nsew")
++        self.table.tree.bind("<<TreeviewSelect>>",lambda _e:self._buttons(),add="+")
++        for state,color in (("current",SUCCESS),("future",BLUE),("expired",MUTED),
++                            ("resigned",MUTED),("review",DANGER)):
++            self.table.tree.tag_configure(state,foreground=color)
++        footer=tk.Frame(self.list_panel,bg=BG)
++        footer.grid(row=4,column=0,sticky="ew",pady=(6,0))
++        footer.columnconfigure(0,weight=1)
++        self.message=label(footer,theme,"",font="small",fg=MUTED,wraplength=340)
++        self.message.grid(row=0,column=0,sticky="ew")
++        self.message.bind("<Configure>",lambda e:self.message.configure(wraplength=max(100,e.width-2)))
++        self.prev_button=button(footer,"이전",lambda:self.turn_page(-1),variant="secondary")
++        self.prev_button.grid(row=0,column=1,padx=4)
++        self.next_button=button(footer,"다음",lambda:self.turn_page(1),variant="secondary")
++        self.next_button.grid(row=0,column=2)
++        self._buttons()
++
++    def _buttons(self):
++        if self._closed:
++            return
++        ready=self._overview is not None and self.form is None
++        selected=bool(ready and self._selected())
++        for widget,enabled in ((self.new_button,ready),(self.correct_button,selected),
++                (self.change_button,selected),(self.refresh_button,self.form is None),
++                (self.prev_button,ready and self._offset>0),
++                (self.next_button,ready and self._offset+PAGE_LIMIT<self._total)):
++            widget.state(["!disabled" if enabled else "disabled"])
++
++    def _selected(self):
++        ids=self.table.selected_ids()
++        return self._rows.get(ids[0]) if ids else None
++
++    def _message(self,text,color=MUTED):
++        if not self._closed:
++            self.message.configure(text=text,fg=color)
++
++    def _clear(self):
++        self._overview=None
++        self._rows.clear()
++        self._offset=self._total=0
++        self.title_label.configure(text="근로계약 관리")
++        self.summary.configure(text="",fg=MUTED)
++        self.summary_detail.configure(text="")
++        self.table.set_rows(())
++        self._buttons()
++
++    def _auth_failed(self):
++        if not self._closed:
++            self.on_auth_failed()
++
++    def refresh(self, *, selected=None):
++        return self._load(0,selected=selected)
++
++    def turn_page(self,direction):
++        if direction not in (-1,1):
++            return False
++        offset=self._offset+direction*PAGE_LIMIT
++        if not 0<=offset<self._total:
++            return False
++        return self._load(offset)
++
++    def _load(self,offset,*,selected=None):
++        if self._closed or self.form is not None:
++            return False
++        self._clear()
++        try:
++            self.authorize()
++            view=self.operation("overview",self.employee_id,limit=PAGE_LIMIT,offset=offset)
++            if offset and not view.history.items:
++                view=self.operation("overview",self.employee_id,limit=PAGE_LIMIT,offset=0)
++            if view.employee.employee_id!=self.employee_id:
++                raise EmploymentTermUnavailable("직원 계약 조회 결과를 확인할 수 없습니다.")
++        except AuthError:
++            self._auth_failed()
++            return False
++        except EmploymentTermError as exc:
++            self._message(str(exc),DANGER)
++            return False
++        except Exception:
++            self._message("근로계약을 조회할 수 없습니다. 다시 시도하세요.",DANGER)
++            return False
++        if self._closed:
++            return False
++        self._overview=view
++        self._offset,self._total=view.history.offset,view.history.total
++        self._rows={t.term_id:t for t in view.history.items}
++        self.title_label.configure(text=f"근로계약 관리 · {view.employee.name} ({view.employee.employee_code})")
++        if view.current_review_required:
++            self.summary.configure(text="현재 계약: 검토 필요",fg=DANGER)
++            detail="중복 또는 유효하지 않은 계약 데이터로 현재 시급을 확정할 수 없습니다."
++        elif view.current is None:
++            self.summary.configure(text="현재 유효한 계약 없음",fg=MUTED)
++            detail=f"기준일 {view.as_of} · 계약 시급 미적용"
++        else:
++            current=view.current
++            self.summary.configure(text=f"현재 계약 시급: {wage_label(current.hourly_wage_krw)}",fg=SUCCESS)
++            detail=f"{start_label(current.effective_from)} ~ {end_label(current.effective_to)} · 기준일 {view.as_of}"
++        self.summary_detail.configure(text=detail)
++        rows=[]
++        tags={}
++        for t in view.history.items:
++            state=period_status(t,view.employee,view.as_of,review_required=view.current_review_required)
++            rows.append((t.term_id,(start_label(t.effective_from),end_label(t.effective_to),
++                                  "무기한" if t.effective_to is None else "기간제",
++                                  wage_label(t.hourly_wage_krw),STATUS_LABELS[state])))
++            tags[t.term_id]=state
++        self.table.set_rows(rows)
++        for term_id,state in tags.items():
++            self.table.tree.item(term_id,tags=(state,))
++        if selected in self._rows:
++            self.table.tree.selection_set(selected)
++            self.table.tree.see(selected)
++        self._message(f"총 {self._total}개 계약 · {self._offset//PAGE_LIMIT+1} 페이지")
++        self._buttons()
++        return True
++
++    def _open_form(self,mode,original=None):
++        if self._closed or self.form is not None or self._overview is None:
++            return False
++        if mode!="new" and original is None:
++            return False
++        try:
++            self.authorize()
++        except AuthError:
++            self._auth_failed()
++            return False
++        self.form=EmploymentTermForm(self,self.theme,employee=self._overview.employee,
++                                     mode=mode,original=original,save=self.save,cancel=self.cancel,
++                                     before_calendar=self._before_calendar)
++        self.list_panel.grid_remove()
++        self.form.grid(row=0,column=0,sticky="new")
++        self.form.fields["hourly_wage_krw"].focus_set()
++        return True
++
++    def open_new(self):
++        return self._open_form("new")
++
++    def open_correct(self):
++        return self._open_form("correct",self._selected())
++
++    def open_change(self):
++        return self._open_form("change",self._selected())
++
++    def _before_calendar(self,picker):
++        form=self.form
++        if self._closed or form is None or form.saving or not form.calendar_allowed(picker):
++            return False
++        try:
++            self.authorize()
++        except AuthError:
++            self._auth_failed()
++            return False
++        for other in form.pickers:
++            if other is not picker:
++                other.close()
++        return True
++
++    def _close_form(self):
++        form,self.form=self.form,None
++        if form is not None:
++            form.destroy()
++        if not self._closed:
++            self.list_panel.grid()
++            self._buttons()
++
++    def cancel(self):
++        if self._closed or self.form is None or self.form.saving:
++            return False
++        selected=self.form.original.term_id if self.form.original else None
++        self._close_form()
++        return self.refresh(selected=selected)
++
++    def back(self):
++        if self._closed or (self.form is not None and self.form.saving):
++            return False
++        self.on_back()
++        return True
++
++    def save(self):
++        form=self.form
++        if self._closed or form is None or form.saving:
++            return False
++        form.saving=True
++        form.save_button.state(["disabled"])
++        form.close_calendars()
++        try:
++            self.authorize()
++            form.set_error()
++            data=form.data()
++            validate_employee_period(form.employee,data)
++            original=form.original
++            mode=form.mode
++            if mode=="new":
++                prompt="신규 근로계약을 등록하시겠습니까?\n근무 유형은 후속 설정 전까지 임시 변동근무로 저장됩니다."
++            elif mode=="correct":
++                prompt="기존 계약의 오입력 정보를 정정하시겠습니까?\n실제 시급 변경은 시급 변경 기능을 사용하세요."
++            else:
++                prompt="시급 변경을 저장하시겠습니까?\n변경일 이전의 시급은 보존하고 새 적용 계약을 생성합니다."
++            prompt+=f"\n{data.effective_from} ~ {end_label(data.effective_to)} / {wage_label(data.hourly_wage_krw)}"
++            if not confirm_save(form,self.theme,prompt):
++                return False
++            # Modal confirmation may have processed a logout or navigation.
++            if self._closed or self.form is not form:
++                return False
++            self.authorize()
++            if mode=="new":
++                result=self.operation("register",self.employee_id,data)
++            else:
++                result=self.operation("update" if mode=="correct" else "change",
++                                      original.term_id,data,expected=original)
++        except AuthError:
++            self._auth_failed()
++            return False
++        except EmploymentTermValidationError as exc:
++            if self.form is form:
++                form.set_error(str(exc),exc.field)
++            return False
++        except EmploymentTermConflict as exc:
++            if self.form is form:
++                form.set_error(str(exc)+" 취소 후 다시 선택하세요.")
++            return False
++        except EmploymentTermError as exc:
++            if self.form is form:
++                form.set_error(str(exc))
++            return False
++        except Exception:
++            if self.form is form:
++                form.set_error("저장 여부를 확인할 수 없습니다. 계약 목록을 다시 조회하세요.")
++            return False
++        finally:
++            if self.form is form:
++                form.saving=False
++                form.save_button.state(["!disabled"])
++        if not self._closed and self.form is form:
++            self._close_form()
++            loaded=self.refresh(selected=result.term_id)
++            if not self._closed:
++                self._message("저장 완료" if loaded else "저장 완료 · 계약 목록을 다시 조회하세요.",
++                              SUCCESS if loaded else NOTE_INK)
++        return True
++
++    def destroy(self):
++        if self._closed:
++            return
++        self._closed=True
++        self._close_form()
++        self._rows.clear()
++        self._overview=None
++        self.employee_id=None
++        super().destroy()
+--- a/app/models/employment_term.py
++++ b/app/models/employment_term.py
+@@ -1,5 +1,7 @@
+ """Employment term inputs and immutable read snapshots (no GUI dependencies)."""
+ from dataclasses import dataclass
++
++from app.models.employee import Employee
+ 
+ SCHEDULE_TYPES = frozenset({"FIXED", "VARIABLE"})
+ 
+@@ -48,6 +50,16 @@
+     offset: int
+ 
+ 
++@dataclass(frozen=True)
++class EmploymentTermOverview:
++    """One consistent authenticated read for the employee's contract screen."""
++    employee: Employee
++    as_of: str
++    history: EmploymentTermPage
++    current: EmploymentTerm | None
++    current_review_required: bool = False
++
++
+ class EmploymentTermError(Exception):
+     """Safe domain errors, no raw SQL or submitted personal data."""
+ 
+--- a/app/services/employment_term_service.py
++++ b/app/services/employment_term_service.py
+@@ -9,7 +9,7 @@
+ from app.models.audit import AuditActor
+ from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
+ from app.models.employment_term import (
+-    EmploymentTerm, EmploymentTermConflict, EmploymentTermNotFound,
++    EmploymentTerm, EmploymentTermOverview, EmploymentTermConflict, EmploymentTermNotFound,
+     EmploymentTermOverlap, EmploymentTermStateError, EmploymentTermUnavailable,
+     EmploymentTermValidationError,
+ )
+@@ -99,20 +99,45 @@
+             employee = self._employee(repo, session.branch_id, employee_id)
+             return repo.history(session.branch_id, employee.employee_id, limit=limit, offset=offset)
+ 
++    @staticmethod
++    def _applicable(repo, branch, employee, day):
++        if day < employee.hired_on or (employee.resigned_on is not None and day > employee.resigned_on):
++            return None
++        term = repo.applicable(branch, employee.employee_id, day)
++        if term is not None:
++            try:
++                normalize_term(term.as_input())
++                if term.effective_from < employee.hired_on:
++                    raise EmploymentTermValidationError("effective_from", "입사일과 근로계약 시작일을 확인하세요.")
++            except EmploymentTermValidationError:
++                raise EmploymentTermUnavailable("기존 근로계약 데이터의 관리자 검토가 필요합니다.") from None
++        return term
++
+     def applicable(self, employee_id, on_date):
+         """Resolve one contract for a business work date. Gaps return None."""
+         with self._scope() as (repo, session):
+             day = term_date(on_date, "on_date")
+             employee = self._employee(repo, session.branch_id, employee_id)
+-            if day < employee.hired_on or (employee.resigned_on is not None and day > employee.resigned_on):
+-                return None
+-            term = repo.applicable(session.branch_id, employee.employee_id, day)
+-            if term is not None:
+-                try:
+-                    normalize_term(term.as_input())
+-                except EmploymentTermValidationError:
+-                    raise EmploymentTermUnavailable("기존 근로계약 데이터의 관리자 검토가 필요합니다.") from None
+-            return term
++            return self._applicable(repo, session.branch_id, employee, day)
++
++    def overview(self, employee_id, *, limit=50, offset=0):
++        """Read employee, history and today's applicable contract atomically.
++
++        Preserve the history view when a legacy contract is invalid or
++        ambiguous, but never display a guessed current wage.
++        """
++        if type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int or not 0 <= offset <= 2**31-1:
++            raise EmploymentTermValidationError("pagination", "조회 범위가 올바르지 않습니다.")
++        with self._scope() as (repo, session):
++            branch = session.branch_id
++            employee = self._employee(repo, branch, employee_id)
++            day = today_kst().isoformat()
++            history = repo.history(branch, employee.employee_id, limit=limit, offset=offset)
++            try:
++                current = self._applicable(repo, branch, employee, day)
++            except EmploymentTermUnavailable:
++                return EmploymentTermOverview(employee, day, history, None, True)
++            return EmploymentTermOverview(employee, day, history, current)
+ 
+     def current(self, employee_id):
+         """KST calendar date; independent of the host's local timezone."""
+--- /dev/null
++++ b/tests/test_admin_employment_term_gui.py
+@@ -0,0 +1,385 @@
++"""STEP 19.10/11 contract form conversions, overview and GUI acceptance."""
++from dataclasses import replace
++from datetime import date
++import unittest
++from unittest.mock import Mock, patch
++
++from app.gui.employment_term_policy import (
++    exclusive_end, inclusive_end, parse_wage, prepare_term, period_status, end_label,
++)
++from app.models.auth import SessionRequired
++from app.models.employment_term import EmploymentTerm, EmploymentTermConflict, EmploymentTermValidationError, EmploymentTermNotFound
++from app.services.employee_service import EmployeeService
++from app.services.employment_term_service import EmploymentTermService
++from test_admin_employee_management import Fixture, DATA
++from test_admin_employment_terms import TERM
++from test_admin_login import PASSWORD, NEW_PASSWORD, tk
++
++PROFILE = replace(DATA, workplace_code="SS_GN1")
++AS_OF = date(2027, 1, 15)
++
++
++def term_snapshot(data=TERM):
++    return EmploymentTerm("term","emp",**data.__dict__,created_at=1)
++
++
++class FormPolicyTests(unittest.TestCase):
++    def test_inclusive_end_roundtrip_leap_and_single_day(self):
++        for inclusive,exclusive in (
++            ("2027-03-31","2027-04-01"),("2028-02-29","2028-03-01"),
++            ("2027-12-31","2028-01-01"),("9998-12-30","9998-12-31"),
++        ):
++            self.assertEqual(exclusive_end(inclusive,False),exclusive)
++            self.assertEqual(inclusive_end(exclusive),inclusive)
++        d=prepare_term("new",wage="12000",start="2027-01-01",last_day="2027-01-01",indefinite=False)
++        self.assertEqual(d.effective_to,"2027-01-02")
++
++    def test_invalid_dates_and_wages(self):
++        for wage in ("","0","-1","1.5","12,000","10원","１２３","1e5","9"*5000, str(2**63)):
++            with self.subTest(wage=wage[:20]),self.assertRaises(EmploymentTermValidationError):
++                parse_wage(wage)
++        for end in ("","2027-02-29","2027-1-1","9998-12-31"):
++            with self.subTest(end=end),self.assertRaises(EmploymentTermValidationError):
++                exclusive_end(end,False)
++        self.assertEqual(parse_wage("12000"),12000)
++        with self.assertRaises(EmploymentTermValidationError):
++            prepare_term("new",wage="12000",start="2027-02-01",last_day="2027-01-31",indefinite=False)
++
++    def test_indefinite_requires_explicit_switch_and_provisional_fields(self):
++        data=prepare_term("new",wage="12000",start="2027-01-01",last_day="",indefinite=True)
++        self.assertIsNone(data.effective_to)
++        self.assertEqual(data.schedule_type,"VARIABLE")
++        self.assertIsNone(data.weekly_contract_seconds)
++        self.assertIsNone(data.weekly_contract_days)
++        self.assertEqual(inclusive_end(None),"")
++        self.assertEqual(end_label(None),"종료일 없음")
++        with self.assertRaises(EmploymentTermValidationError):
++            prepare_term("new",wage="12000",start="2027-01-01",last_day="",indefinite=False)
++
++    def test_correction_copies_existing_conditions(self):
++        original=term_snapshot()
++        result=prepare_term("correct",original=original,wage="13000",start="2027-01-01",
++                            last_day="2027-04-30",indefinite=False)
++        self.assertEqual(result,replace(TERM,hourly_wage_krw=13000,effective_to="2027-05-01"))
++        result=prepare_term("correct",original=original,wage="12000",start="2027-01-01",
++                            last_day="",indefinite=True)
++        self.assertEqual(result,replace(TERM,effective_to=None))
++        with self.assertRaises(EmploymentTermValidationError):
++            prepare_term("correct",original=original,wage="12000",start="2027-01-01",
++                         last_day="2027-03-31",indefinite=False)
++
++    def test_wage_change_keeps_end_and_all_work_conditions(self):
++        original=term_snapshot()
++        result=prepare_term("change",original=original,wage="13500",start="2027-02-01",
++                            last_day="2099-01-01",indefinite=True)
++        self.assertEqual(result,replace(TERM,hourly_wage_krw=13500,effective_from="2027-02-01"))
++        for start,amount in (("2027-01-01","13000"),("2027-04-01","13000"),("2027-02-01","12000")):
++            with self.assertRaises(EmploymentTermValidationError):
++                prepare_term("change",original=original,wage=amount,start=start,last_day="",indefinite=False)
++
++    def test_calendar_period_status(self):
++        from app.models.employee import Employee
++        emp=Employee("emp","b","BR","E","Test",None,None,"2026-01-01",None,"ACTIVE",1,1,1)
++        t=term_snapshot()
++        for day,status in (("2026-12-31","future"),("2027-01-01","current"),
++                           ("2027-03-31","current"),("2027-04-01","expired")):
++            self.assertEqual(period_status(t,emp,day),status)
++        self.assertEqual(period_status(t,emp,"2027-02-01",review_required=True),"review")
++        resigned=replace(emp,resigned_on="2027-01-31",status="RESIGNED")
++        self.assertEqual(period_status(t,resigned,"2027-02-01"),"resigned")
++        self.assertEqual(period_status(replace(t,effective_to="bad"),emp,"2027-01-01"),"review")
++
++
++class OverviewTests(Fixture):
++    VERSION=4
++
++    def setUp(self):
++        super().setUp()
++        _,self.access=self.setup_admin()
++        self.employee=EmployeeService(self.access).register(PROFILE)
++        self.service=EmploymentTermService(self.access)
++
++    def test_overview_current_independent_of_history_page(self):
++        e=self.employee.employee_id
++        current=self.service.register(e,TERM)
++        later=self.service.register(e,replace(TERM,effective_from="2027-04-01",effective_to=None))
++        with patch("app.services.employment_term_service.today_kst",return_value=AS_OF):
++            result=self.service.overview(e,limit=1)
++            self.assertEqual((result.employee,result.as_of,result.current),(self.employee,"2027-01-15",current))
++            self.assertEqual(result.history.items,(later,))
++            self.assertEqual(result.history.total,2)
++            self.assertFalse(result.current_review_required)
++        self.assertEqual(self.query("PRAGMA user_version"),[(4,)])
++
++    def test_overview_no_contract_or_outside_employment(self):
++        e=self.employee.employee_id
++        with patch("app.services.employment_term_service.today_kst",return_value=AS_OF):
++            self.assertIsNone(self.service.overview(e).current)
++            self.service.register(e,replace(TERM,effective_to=None))
++            employee=EmployeeService(self.access).update(e,replace(self.employee.as_input(),status="RESIGNED",
++                                                                      resigned_on="2027-01-10"),expected_revision=1)
++            result=self.service.overview(e)
++            self.assertEqual(result.employee,employee)
++            self.assertIsNone(result.current)
++            self.assertEqual(result.history.total,1)
++
++    def test_overview_ambiguous_contract_shows_review_and_retains_history(self):
++        e=self.employee.employee_id
++        self.service.register(e,TERM)
++        trigger=self.query("SELECT sql FROM sqlite_schema WHERE name='employment_terms_overlap_insert'")[0][0]
++        self.write("DROP TRIGGER employment_terms_overlap_insert")
++        self.write("""INSERT INTO employment_terms(term_id,employee_id,effective_from,effective_to,
++                      hourly_wage_krw,schedule_type) VALUES('legacy',?,'2027-01-02',NULL,14000,'VARIABLE')""",(e,))
++        self.write(trigger)
++        with patch("app.services.employment_term_service.today_kst",return_value=AS_OF):
++            result=self.service.overview(e)
++        self.assertTrue(result.current_review_required)
++        self.assertIsNone(result.current)
++        self.assertEqual(result.history.total,2)
++
++    def test_changed_hire_date_requires_review_instead_of_guessing_wage(self):
++        e=self.employee.employee_id
++        self.service.register(e,TERM)
++        EmployeeService(self.access).update(e,replace(self.employee.as_input(),hired_on="2027-01-10"),
++                                             expected_revision=1)
++        with patch("app.services.employment_term_service.today_kst",return_value=AS_OF):
++            view=self.service.overview(e)
++        self.assertTrue(view.current_review_required)
++        self.assertIsNone(view.current)
++        self.assertEqual(view.history.total,1)
++
++    def test_overview_scoped_and_revoked(self):
++        self.write("INSERT INTO branches(branch_id,branch_code,name) VALUES('other','OTHER','Other')")
++        self.write("INSERT INTO employees(employee_id,branch_id,employee_code,name,hired_on) VALUES('else','other','E','Test','2026-01-01')")
++        with self.assertRaises(EmploymentTermNotFound):
++            self.service.overview("else")
++        self.access.auth.logout()
++        with self.assertRaises(SessionRequired):
++            self.service.overview(self.employee.employee_id)
++
++
++@unittest.skipIf(tk is None,"Tkinter unavailable")
++class PanelCallbackTests(unittest.TestCase):
++    """Run real save callback without a graphical display."""
++    def setUp(self):
++        from app.gui.pages.employment_terms import EmploymentTermsPanel
++        from app.models.employee import Employee
++        self.panel=object.__new__(EmploymentTermsPanel)
++        self.panel._closed=False
++        self.panel.theme=Mock()
++        self.panel.employee_id="emp"
++        self.panel.authorize=Mock()
++        self.panel.operation=Mock(return_value=Mock(term_id="new-id"))
++        self.panel.form=Mock()
++        self.panel._close_form=Mock()
++        self.panel.refresh=Mock(return_value=True)
++        self.panel._message=Mock()
++        self.panel._auth_failed=Mock()
++        self.form=self.panel.form
++        self.form.saving=False
++        self.form.mode="new"
++        self.form.original=None
++        self.form.employee=Employee("emp","b","BR","E","Test",None,None,"2026-01-01",None,"ACTIVE",1,1,1)
++        self.form.data.return_value=TERM
++
++    def test_confirmation_required_and_single_submit(self):
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=False):
++            self.assertFalse(self.panel.save())
++        self.panel.operation.assert_not_called()
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(self.panel.save())
++        self.panel.operation.assert_called_once_with("register","emp",TERM)
++        self.panel.refresh.assert_called_once_with(selected="new-id")
++
++    def test_invalid_input_no_confirmation(self):
++        self.form.data.side_effect=EmploymentTermValidationError("hourly_wage_krw","bad")
++        with patch("app.gui.pages.employment_terms.confirm_save") as confirm:
++            self.assertFalse(self.panel.save())
++        confirm.assert_not_called()
++        self.panel.operation.assert_not_called()
++        self.form.set_error.assert_called_with("bad","hourly_wage_krw")
++
++    def test_navigation_during_confirmation_no_write(self):
++        def navigate(*_):
++            self.panel._closed=True
++            self.panel.form=None
++            return True
++        with patch("app.gui.pages.employment_terms.confirm_save",side_effect=navigate):
++            self.assertFalse(self.panel.save())
++        self.panel.operation.assert_not_called()
++
++    def test_auth_recheck_before_write(self):
++        self.panel.authorize.side_effect=[None,SessionRequired("expired")]
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertFalse(self.panel.save())
++        self.panel.operation.assert_not_called()
++        self.panel._auth_failed.assert_called_once()
++
++    def test_change_update_route_preserves_expected_and_handles_conflict(self):
++        original=term_snapshot()
++        self.form.original=original
++        self.form.mode="change"
++        changed=replace(TERM,effective_from="2027-02-01",hourly_wage_krw=13000)
++        self.form.data.return_value=changed
++        self.panel.operation.side_effect=EmploymentTermConflict()
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertFalse(self.panel.save())
++        self.panel.operation.assert_called_once_with("change",original.term_id,changed,expected=original)
++        self.assertIn("다시",self.form.set_error.call_args.args[0])
++        self.panel.operation.reset_mock(side_effect=True)
++        self.panel.operation.return_value=Mock(term_id="term")
++        self.form.mode="correct"
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(self.panel.save())
++        self.panel.operation.assert_called_once_with("update",original.term_id,changed,expected=original)
++
++
++@unittest.skipIf(tk is None,"Tkinter unavailable")
++class RealContractGuiTests(Fixture):
++    VERSION=4
++
++    def setUp(self):
++        super().setUp()
++        try:
++            self.root=tk.Tk()
++        except tk.TclError:
++            self.skipTest("No graphical display")
++        self.callback_errors=[]
++        self.root.report_callback_exception=lambda *args:self.callback_errors.append(args)
++        self.addCleanup(self.close)
++        _,access=self.setup_admin()
++        self.employee=EmployeeService(access).register(PROFILE)
++        access.register_additional_admin("manager","Manager",NEW_PASSWORD,NEW_PASSWORD)
++        self.auth_obj=access.auth
++        self.auth_obj.logout()
++        from app.gui.auth_controller import AuthController
++        from app.gui.context import AdminContext,AdminSettings
++        self.controller=AuthController(self.root,self.auth_obj,initial="employees",
++                                       context=AdminContext(AdminSettings(self.db,"BR"),self.auth_obj))
++        mock_today=patch("app.services.employment_term_service.today_kst",return_value=AS_OF)
++        mock_today.start()
++        self.addCleanup(mock_today.stop)
++
++    def close(self):
++        if hasattr(self,"controller"):
++            self.controller.close()
++        else:
++            self.root.destroy()
++        self.assertFalse(self.callback_errors)
++
++    def open_contracts(self,username="owner",password=PASSWORD):
++        self.assertIsNone(self.controller.submit_login(username,password))
++        self.root.update()
++        app=self.controller.app
++        page=app.pages["employees"]
++        page.table.tree.selection_set(self.employee.employee_id)
++        self.root.update()
++        self.assertFalse(page.terms_button.instate(["disabled"]))
++        self.assertTrue(page.open_terms())
++        self.root.update()
++        return app,page,page.terms_view
++
++    def fill_new(self,view,*,wage="12000",start="2027-01-01",end="2027-03-31",indefinite=False):
++        self.assertTrue(view.open_new())
++        f=view.form
++        f.values["hourly_wage_krw"].set(wage)
++        f.values["effective_from"].set(start)
++        f.values["effective_to"].set(end)
++        f.indefinite.set(indefinite)
++        f.sync_end_state()
++        return f
++
++    def test_register_inclusive_dates_status_and_change(self):
++        app,page,view=self.open_contracts()
++        self.assertIn("없음",view.summary.cget("text"))
++        form=self.fill_new(view)
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(view.save())
++        self.assertEqual(self.query("SELECT effective_from,effective_to,hourly_wage_krw FROM employment_terms"),
++                         [("2027-01-01","2027-04-01",12000)])
++        self.assertIn("12,000원",view.summary.cget("text"))
++        term_id,=view.table.tree.get_children()
++        self.assertEqual(view.table.tree.item(term_id,"values")[1],"2027-03-31")
++        view.table.tree.selection_set(term_id)
++        self.assertTrue(view.open_change())
++        form=view.form
++        self.assertTrue(form.end_picker.field.instate(["disabled"]))
++        self.assertIsNone(form.end_picker.open())
++        form.values["effective_from"].set("2027-02-01")
++        form.values["hourly_wage_krw"].set("13000")
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(view.save())
++        self.assertEqual(self.query("SELECT effective_from,effective_to,hourly_wage_krw FROM employment_terms ORDER BY effective_from"),
++                         [("2027-01-01","2027-02-01",12000),("2027-02-01","2027-04-01",13000)])
++        self.assertIn("12,000원",view.summary.cget("text"))
++        self.assertTrue(view.back())
++        self.assertIsNone(page.terms_view)
++        self.assertIn(self.employee.employee_id,page.table.selected_ids())
++
++    def test_future_calendar_indefinite_toggle_and_validation(self):
++        _,_,view=self.open_contracts("manager",NEW_PASSWORD)
++        form=self.fill_new(view,wage="wrong",start="2027-02-01",indefinite=True)
++        self.assertTrue(form.end_picker.field.instate(["disabled"]))
++        self.assertIsNone(form.end_picker.open())
++        popup=form.start_picker.open()
++        self.assertTrue(popup.navigate(2))
++        popup.day_buttons[date(2027,4,1)].invoke()
++        self.assertEqual(form.values["effective_from"].get(),"2027-04-01")
++        with patch("app.gui.pages.employment_terms.confirm_save") as confirm:
++            self.assertFalse(view.save())
++            confirm.assert_not_called()
++        form.values["hourly_wage_krw"].set("12000")
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(view.save())
++        self.assertEqual(self.query("SELECT effective_to FROM employment_terms"),[(None,)])
++        self.assertIn("없음",view.summary.cget("text"))
++        term_id,=view.table.tree.get_children()
++        self.assertEqual(view.table.tree.item(term_id,"values")[-1],"시작 예정")
++
++    def test_cancel_overlap_and_conflict(self):
++        app,_,view=self.open_contracts()
++        self.fill_new(view)
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=False):
++            self.assertFalse(view.save())
++        self.assertEqual(self.query("SELECT count(*) FROM employment_terms"),[(0,)])
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(view.save())
++        self.fill_new(view)
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertFalse(view.save())
++        self.assertIn("겹칩니다",view.form.error.cget("text"))
++        self.assertTrue(view.cancel())
++        term_id,=view.table.tree.get_children()
++        view.table.tree.selection_set(term_id)
++        self.assertTrue(view.open_correct())
++        service=EmploymentTermService(app.session_access)
++        before=service.get(term_id)
++        service.update(term_id,replace(before.as_input(),hourly_wage_krw=13500),expected=before)
++        view.form.values["hourly_wage_krw"].set("14500")
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertFalse(view.save())
++        self.assertIn("다시",view.form.error.cget("text"))
++        self.assertEqual(service.get(term_id).hourly_wage_krw,13500)
++
++    def test_navigation_and_expiry_close_calendar_and_discard(self):
++        app,page,view=self.open_contracts()
++        form=self.fill_new(view)
++        popup=form.start_picker.open()
++        app.show_page("home")
++        self.root.update()
++        self.assertFalse(popup.winfo_exists())
++        self.assertIsNone(page.terms_view)
++        app.show_page("employees")
++        page.table.tree.selection_set(self.employee.employee_id)
++        self.assertTrue(page.open_terms())
++        view=page.terms_view
++        self.fill_new(view)
++        def expire(*_):
++            self.elapsed+=11
++            self.controller._check_session(self.controller._session_access)
++            return True
++        with patch("app.gui.pages.employment_terms.confirm_save",side_effect=expire):
++            self.assertFalse(view.save())
++        self.root.update()
++        self.assertIsNone(self.controller.app)
++        self.assertEqual(self.query("SELECT count(*) FROM employment_terms"),[(0,)])

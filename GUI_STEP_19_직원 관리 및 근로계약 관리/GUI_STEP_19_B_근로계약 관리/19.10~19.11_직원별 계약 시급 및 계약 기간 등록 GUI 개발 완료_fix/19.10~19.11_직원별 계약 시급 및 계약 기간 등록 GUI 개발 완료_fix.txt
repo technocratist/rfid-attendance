@@ -1,0 +1,148 @@
+19.10~19.11 까지 단일 테스트 성공. 관리자 GUI 통합 테스트는 실패
+
+ERROR: test_two_admins_self_disable_at_once_only_one_succeeds (test_admin_account_management.AccountManagementServiceTests.test_two_admins_self_disable_at_once_only_one_succeeds)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 255, in test_two_admins_self_disable_at_once_only_one_succeeds
+    self.assertEqual(sorted((a.result(timeout=10), b.result(timeout=10))), [False, True])
+                             ~~~~~~~~^^^^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 460, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 402, in __get_result
+    raise self._exception
+  File "C:\Python\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 249, in attempt
+    return access.set_admin_active(access.session.admin_id, is_active=False)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\admin_session_access.py", line 46, in set_admin_active
+    return self.auth.set_admin_active(
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\auth_service.py", line 338, in set_admin_active
+         ~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\auth_service.py", line 74, in _connection
+    with self._db_connection(write=write) as repo:
+         ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\auth_service.py", line 112, in _db_connection
+    raise AuthUnavailable("인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.") from None
+app.models.auth.AuthUnavailable: 인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.
+
+----------------------------------------------------------------------
+Ran 643 tests in 520.245s
+
+FAILED (errors=1)
+
+
+
+이번에도 STEP 19.10~19.11에서 새로 개발한 근로계약 기능이 아니라, 기존 STEP 18.8 관리자 계정 관리의 동시성 테스트에서 오류가 발생했습니다.
+
+다만 이번 오류는 앞서 발생한 Tkinter GUI 오류와 성격이 다릅니다.
+
+1. 오류 원인 분석
+test_two_admins_self_disable_at_once_only_one_succeeds
+
+
+두 명의 활성 관리자가 동시에 본인 계정을 비활성화하더라도 마지막 활성 관리자 한 명은 반드시 남아 있어야 한다는 것을 검증하는 테스트입니다.
+
+기대하는 결과는 다음과 같습니다.
+[False, True]
+
+하지만 테스트 도중 인증 DB 접근에 실패했습니다.
+AuthUnavailable: 인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.
+
+가능한 원인은 다음과 같습니다.
+- SQLite 동시 쓰기 트랜잭션 충돌
+- WAL 파일 접근 문제
+- DB 잠금 대기 시간 초과
+- Windows 파일 잠금 문제
+- 이전 테스트에서 DB 연결이 정상적으로 해제되지 않은 경우
+현재 출력만으로 정확한 SQLite 오류까지 특정할 수는 없습니다.
+
+2. 단독 테스트 수행
+python -m unittest discover -s tests -p "test_admin_account_management.py" -k "test_two_admins_self_disable_at_once_only_one_succeeds" -v
+// 관리자 계정 관리 모듈 전체도 실행합니다.
+python -m unittest discover -s tests -p "test_admin_account_management.py" -v
+// 동시성 테스트이므로 단독 테스트를 5회 정도 반복해 보는 것도 추천합니다.
+1..5 | ForEach-Object {
+    python -m unittest discover -s tests -p "test_admin_account_management.py" -k "test_two_admins_self_disable_at_once_only_one_succeeds" -v
+
+    if ($LASTEXITCODE -ne 0) {
+        break
+    }
+}
+
+3. 현재까지 통합 테스트 실패 이력
+개발 단계	실패 영역	오류
+STEP 17.4	출퇴근 동시성	BrokenBarrierError
+STEP 19.8~19.9	직원 관리 GUI	NoneType
+STEP 19.10~19.11	관리자 계정 동시성	AuthUnavailable
+
+통합 테스트 실행 시간이 현재 약 8분 40초까지 증가했습니다.
+
+장시간 테스트에서 간헐적인 GUI 및 동시성 문제가 나타나고 있지만, 이것만으로 테스트 실행 시간이 원인이라거나 SQLite 자체의 결함이라고 단정할 수는 없습니다.
+
+4. 지금 수정해야 하는가?
+재현 결과	권장 대응
+단독 반복 테스트 및 모듈 테스트 모두 통과	미해결 이슈로 기록하고 개발 계속
+단독 반복 테스트 중 실패	지금 원인 분석 및 수정
+모듈 전체 테스트에서 반복 실패	테스트 간 간섭 조사
+STEP 19.20 통합 테스트에서도 발생	최종 완료 전 반드시 해결
+
+만약 재현된다면 auth_service.py의 112행에서 AuthUnavailable로 변환되기 전 원래 SQLite 예외와 sqlite_errorcode, sqlite_errorname을 확인해야 합니다. 무작정 busy_timeout을 늘리거나 재시도 로직을 추가하는 것은 추천하지 않습니다.
+
+단독 반복 테스트까지 모두 통과한다면 STEP 19.12~19.14 개발로 넘어가셔도 되겠습니다. 다만 마지막 활성 관리자 보호에 관한 테스트이므로 최종 검증에서 제외하거나 무시해서는 안 됩니다.
+
+
+
+
+
+python -m unittest discover -s tests -p "test_admin_account_management.py" -k "test_two_admins_self_disable_at_once_only_one_succeeds" -v
+// 관리자 계정 관리 모듈 전체도 실행합니다.
+python -m unittest discover -s tests -p "test_admin_account_management.py" -v
+// 동시성 테스트이므로 단독 테스트를 5회 정도 반복해 보는 것도 추천합니다.
+1..5 | ForEach-Object {
+    python -m unittest discover -s tests -p "test_admin_account_management.py" -k "test_two_admins_self_disable_at_once_only_one_succeeds" -v
+
+    if ($LASTEXITCODE -ne 0) {
+        break
+    }
+}
+
+전부 통과. GUI 통합 테스트는 실패상태로 넘어가도 좋은가?
+
+네. 현재 상태라면 STEP 19.12~19.14 개발로 넘어가셔도 좋겠습니다.
+
+다만 GUI 통합 테스트가 통과한 것으로 처리하지 말고, 미해결 테스트 이슈로 기록해 두시면 됩니다.
+
+STEP 19.10~19.11 검증 결과
+검증 항목	결과
+신규 근로계약 모듈 단위 테스트	PASS
+관리자 동시성 개별 테스트	PASS
+관리자 계정 관리 모듈 전체 테스트	PASS
+동시성 테스트 5회 반복	PASS
+관리자 GUI 통합 테스트 (643개)	FAIL (1건)
+통합 테스트 실패 원인 조사	보류
+현재까지의 결과는 간헐적인 테스트 실패(Flaky Test)를 의심할 근거는 충분하지만, 운영 코드에 결함이 없다는 증명까지 된 것은 아닙니다.
+
+향후 테스트 계획
+개발 단계	테스트 범위
+19.10~19.11	완료 및 커밋
+19.12~19.14	관련 모듈 단위 테스트
+19.15	직원 명부 단위 테스트
+19.16~19.19	검색·필터링·정렬·상세 화면 테스트
+19.20	관리자 GUI 통합 테스트
+19.20	전체 회귀 테스트
+19.20	실제 GUI 수동 테스트 및 미해결 오류 조사
+
+STEP 19.20에서는 다음 두 가지 오류의 재발 여부를 반드시 확인하세요.
+- [ ] test_expiry_during_confirmation_never_writes
+- [ ] test_two_admins_self_disable_at_once_only_one_succeeds
+커밋 메시지 추천
+
+git commit -m "feat: implement hourly wage and employment contract period management (STEP 19.10-19.11)"

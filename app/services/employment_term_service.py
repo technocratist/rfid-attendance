@@ -9,7 +9,7 @@ from app.infrastructure.system_clock import today_kst
 from app.models.audit import AuditActor
 from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
 from app.models.employment_term import (
-    EmploymentTerm, EmploymentTermConflict, EmploymentTermNotFound,
+    EmploymentTerm, EmploymentTermOverview, EmploymentTermConflict, EmploymentTermNotFound,
     EmploymentTermOverlap, EmploymentTermStateError, EmploymentTermUnavailable,
     EmploymentTermValidationError,
 )
@@ -99,20 +99,45 @@ class EmploymentTermService:
             employee = self._employee(repo, session.branch_id, employee_id)
             return repo.history(session.branch_id, employee.employee_id, limit=limit, offset=offset)
 
+    @staticmethod
+    def _applicable(repo, branch, employee, day):
+        if day < employee.hired_on or (employee.resigned_on is not None and day > employee.resigned_on):
+            return None
+        term = repo.applicable(branch, employee.employee_id, day)
+        if term is not None:
+            try:
+                normalize_term(term.as_input())
+                if term.effective_from < employee.hired_on:
+                    raise EmploymentTermValidationError("effective_from", "입사일과 근로계약 시작일을 확인하세요.")
+            except EmploymentTermValidationError:
+                raise EmploymentTermUnavailable("기존 근로계약 데이터의 관리자 검토가 필요합니다.") from None
+        return term
+
     def applicable(self, employee_id, on_date):
         """Resolve one contract for a business work date. Gaps return None."""
         with self._scope() as (repo, session):
             day = term_date(on_date, "on_date")
             employee = self._employee(repo, session.branch_id, employee_id)
-            if day < employee.hired_on or (employee.resigned_on is not None and day > employee.resigned_on):
-                return None
-            term = repo.applicable(session.branch_id, employee.employee_id, day)
-            if term is not None:
-                try:
-                    normalize_term(term.as_input())
-                except EmploymentTermValidationError:
-                    raise EmploymentTermUnavailable("기존 근로계약 데이터의 관리자 검토가 필요합니다.") from None
-            return term
+            return self._applicable(repo, session.branch_id, employee, day)
+
+    def overview(self, employee_id, *, limit=50, offset=0):
+        """Read employee, history and today's applicable contract atomically.
+
+        Preserve the history view when a legacy contract is invalid or
+        ambiguous, but never display a guessed current wage.
+        """
+        if type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int or not 0 <= offset <= 2**31-1:
+            raise EmploymentTermValidationError("pagination", "조회 범위가 올바르지 않습니다.")
+        with self._scope() as (repo, session):
+            branch = session.branch_id
+            employee = self._employee(repo, branch, employee_id)
+            day = today_kst().isoformat()
+            history = repo.history(branch, employee.employee_id, limit=limit, offset=offset)
+            try:
+                current = self._applicable(repo, branch, employee, day)
+            except EmploymentTermUnavailable:
+                return EmploymentTermOverview(employee, day, history, None, True)
+            return EmploymentTermOverview(employee, day, history, current)
 
     def current(self, employee_id):
         """KST calendar date; independent of the host's local timezone."""

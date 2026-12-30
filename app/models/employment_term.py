@@ -1,6 +1,8 @@
 """Employment term inputs and immutable read snapshots (no GUI dependencies)."""
 from dataclasses import dataclass
 
+from app.models.employee import Employee
+
 SCHEDULE_TYPES = frozenset({"FIXED", "VARIABLE"})
 
 
@@ -46,6 +48,16 @@ class EmploymentTermPage:
     total: int
     limit: int
     offset: int
+
+
+@dataclass(frozen=True)
+class EmploymentTermOverview:
+    """One consistent authenticated read for the employee's contract screen."""
+    employee: Employee
+    as_of: str
+    history: EmploymentTermPage
+    current: EmploymentTerm | None
+    current_review_required: bool = False
 
 
 class EmploymentTermError(Exception):

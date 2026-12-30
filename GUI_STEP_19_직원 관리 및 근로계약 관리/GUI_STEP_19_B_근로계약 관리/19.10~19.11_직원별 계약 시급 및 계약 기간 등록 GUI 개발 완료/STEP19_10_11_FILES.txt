@@ -1,0 +1,12 @@
+M app/gui/application.py
+A app/gui/employment_term_policy.py
+M app/gui/pages/employees.py
+A app/gui/pages/employment_terms.py
+M app/models/employment_term.py
+M app/services/employment_term_service.py
+A tests/test_admin_employment_term_gui.py
+
+STEP19_10_11_README.md
+STEP19_10_11_TEST_RESULTS.txt
+STEP19_10_11_FILES.txt
+STEP19_10_11_FROM_STEP19_8_9.patch

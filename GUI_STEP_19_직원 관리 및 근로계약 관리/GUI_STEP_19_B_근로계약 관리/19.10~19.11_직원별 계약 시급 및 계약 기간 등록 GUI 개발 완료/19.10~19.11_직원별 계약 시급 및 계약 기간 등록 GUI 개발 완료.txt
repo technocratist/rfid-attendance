@@ -1,0 +1,123 @@
+STEP 19.10~19.11. 직원별 계약 시급 및 계약 기간 등록 GUI 개발 완료
+
+기존 STEP 19.8~19.9에서 개발한 EmploymentTermRepository 및 EmploymentTermService를 관리자 GUI와 연동했습니다.
+
+1. 주요 개발 내용
+STEP	개발 항목	구현 내용	상태
+19.10	계약 시급 등록	직원별 약정 시급 입력 및 저장	완료
+19.10	시급 유효성 검증	문자·음수·소수·0원 입력 차단	완료
+19.10	계약 시급 조회	현재 유효한 계약 시급 표시	완료
+19.10	시급 수정	기존 계약 정보 오입력 정정	완료
+19.10	시급 변경	새로운 적용일 기준 계약 생성 및 이전 시급 보존	완료
+19.11	계약 시작일 등록	달력 기반 날짜 선택	완료
+19.11	계약 종료일 등록	달력 기반 날짜 선택	완료
+19.11	무기한 계약	기간의 정함 없음 체크박스 구현	완료
+19.11	계약 기간 검증	기간 중복 및 잘못된 날짜 차단	완료
+19.11	계약 상태 조회	현재 적용·시작 예정·만료·검토 필요 표시	완료
+
+2. 근로계약 관리 GUI
+관리자 로그인
+ └── 직원 관리
+      └── 직원 선택
+           └── 근로계약 관리
+                ├── 신규 계약
+                ├── 정보 정정
+                ├── 시급 변경
+                └── 계약 목록 조회
+
+2.1. 근로계약 관리 화면 구성
+2.2. 신규 근로계약 등록 화면
+기존 감사 로그 화면에서 개발한 공통 달력 컴포넌트를 재사용했습니다.
+다만 근로계약 화면에서는 미래 날짜를 선택할 수 있도록 구성했습니다.
+
+3. 시급 변경 및 과거 계약 보존
+시급이 변경될 경우 기존 계약 정보를 무조건 덮어쓰지 않도록 두 가지 기능을 구분했습니다.
+
+버튼	사용 목적
+정보 정정	기존 계약의 시급 또는 날짜를 잘못 입력했을 때
+시급 변경	특정 날짜부터 실제 시급이 변경되었을 때
+
+예를 들어 2027년 1~3월 계약에서 2월 1일부터 시급이 인상되는 경우 다음과 같이 처리합니다.
+
+4. DB 변경 사항없습니다. 기존 SQLite Schema v4를 유지합니다.
+기존 employment_terms 테이블을 활용합니다.
+
+계약 종료일 처리
+관리자는 GUI에서 실제 계약 마지막 날짜를 입력하면 됩니다. 내부적으로는 기존 DB 설계에 따라 종료일을 미포함 방식으로 변환하여 저장합니다.
+
+항목	GUI 입력값	DB 저장값
+계약 시작일	2027-01-01	2027-01-01
+계약 종료일	2027-03-31	2027-04-01
+기간의 정함 없음	체크	NULL
+계약 시급	12000	12000
+
+근무 유형 임시 저장 정책
+현재 STEP 19.12~19.13이 아직 개발되지 않았으므로 신규 근로계약에는 다음과 같이 임시 값을 저장하도록 구성했습니다.
+
+항목	초기 저장값
+schedule_type	VARIABLE
+weekly_contract_seconds	NULL
+weekly_contract_days	NULL
+
+기존 DB에서 schedule_type을 필수로 요구하기 때문에 변동근무를 임시값으로 사용했습니다. 실제 근무 유형은 다음 개발 단계에서 확정해야 합니다.
+
+최저시급 검증은 예정대로 STEP 24.1.5에서 개발합니다.
+
+
+5. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── gui/
+│   │   ├── application.py                 # 수정
+│   │   ├── employment_term_policy.py      # 신규
+│   │   └── pages/
+│   │       ├── employees.py               # 수정
+│   │       └── employment_terms.py        # 신규
+│   ├── models/
+│   │   └── employment_term.py             # 수정
+│   └── services/
+│       └── employment_term_service.py     # 수정
+├── tests/
+│   └── test_admin_employment_term_gui.py  # 신규
+├── STEP19_10_11_README.md
+├── STEP19_10_11_TEST_RESULTS.txt
+├── STEP19_10_11_FILES.txt
+└── STEP19_10_11_FROM_STEP19_8_9.patch
+
+- DB 마이그레이션 불필요
+- 추가 패키지 설치 불필요
+- 기존 RFID CLI·직원용 GUI 변경 없음
+- 기존 관리자 인증 및 감사 로그 Service 재사용
+
+// 수동 테스트
+
+시급 적용일이 있는데 그러면 예를 들어 2026-12-01부터 2027-02-31까지 일을 한는 케이스에서 새로운 최저 시급이 2027-01-01에 적용된다.
+2026년 최저 시급은 1만원, 2027년 최저 시급은 12000원이다.
+이런 경우는 어떻게 하지?
+
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+번호	테스트 항목			기대 결과
+1	직원 선택 후 근로계약 관리 클릭		계약 관리 화면 표시
+2	신규 계약에서 시급 12000 입력		정상 등록
+3	시급에 문자·음수·0 입력	저장 차단
+4	계약 시작일 박스 클릭	달력 표시
+5	계약 종료일 박스 클릭	달력 표시
+6	미래 계약일 선택	정상 선택
+7	종료일을 시작일보다 이전으로 설정	저장 차단
+8	기간의 정함 없음 	체크	종료일 입력 비활성화
+9	기존 계약과 중복되는 기간 등록		저장 차단
+10	기존 계약 시급 정정	정상 반영
+11	특정 날짜부터 시급 변경	이전 계약 보존 및 신규 계약 생성
+12	만료 계약 조회	만료 상태 표시
+13	저장 확인 취소	변경 사항 없음
+14	세션 만료 상태에서 저장	저장 차단 및 로그인 화면 복귀
+
+// 지점 코드
+python -c "import sqlite3; c=sqlite3.connect('file:data/attendance_test.db?mode=ro', uri=True); print(c.execute('SELECT branch_id, branch_code, name FROM branches').fetchall()); c.close()"
+
+// 19.10~19.11 단일
+python -m unittest discover -s tests -p "test_admin_employment_term_gui.py" -v
+// 관리자 GUI
+python -m scripts.run_admin_gui_tests --require-gui
+
+git commit -m "feat(employment): add contract wage and effective period management GUI"

@@ -137,9 +137,11 @@ class EmployeeForm(tk.Frame):
 
 
 class EmployeesPage(PlaceholderPage):
-    def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None):
+    def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None, term_operation=None):
         self.operation = operation
         self.authorize = authorize
+        self.term_operation = term_operation
+        self.terms_view = None
         self._visible = False
         self._branch = None
         self._rows = {}
@@ -165,7 +167,11 @@ class EmployeesPage(PlaceholderPage):
         self.branch_label = label(toolbar, theme, "", font="section", bg=WHITE)
         self.branch_label.grid(row=0, column=0, sticky="w", padx=10, pady=8)
         self.new_button = button(toolbar, "직원 신규 등록", self.open_new)
-        self.new_button.grid(row=0, column=1, sticky="e", padx=10, pady=8)
+        self.new_button.grid(row=0, column=2, sticky="e", padx=10, pady=8)
+        self.terms_button = None
+        if term_operation is not None:
+            self.terms_button = button(toolbar, "근로계약 관리", self.open_terms, variant="secondary")
+            self.terms_button.grid(row=0, column=1, sticky="e", padx=(0, 2), pady=8)
         filters = tk.Frame(self.list_panel, bg=BG)
         filters.grid(row=1, column=0, sticky="ew", pady=8)
         filters.columnconfigure(0, weight=1)
@@ -207,8 +213,11 @@ class EmployeesPage(PlaceholderPage):
     def _live(self):
         return self._visible and self.operation is not None
 
+    def _list_live(self):
+        return self._live() and getattr(self, "terms_view", None) is None
+
     def _buttons(self):
-        ready = self._live() and self._branch is not None and self.form is None
+        ready = self._list_live() and self._branch is not None and self.form is None
         def enable(widget, permitted):
             widget.state(["!disabled" if permitted else "disabled"])
         enable(self.new_button, ready)
@@ -216,8 +225,10 @@ class EmployeesPage(PlaceholderPage):
         enable(self.delete_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
         enable(self.prev_button, ready and self._offset > 0)
         enable(self.next_button, ready and self._offset + PAGE_LIMIT < self._total)
+        if self.terms_button is not None:
+            enable(self.terms_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
         # Leave refresh enabled for a corrected/migrated DB, while visible.
-        enable(self.search_button, self._live() and self.form is None)
+        enable(self.search_button, self._list_live() and self.form is None)
 
     def _selection_changed(self, _event=None):
         self._buttons()
@@ -243,12 +254,13 @@ class EmployeesPage(PlaceholderPage):
         self.keyword.set("")
         self.status.set(ALL_STATUS)
         self._filters = ("", None)
+        self._close_terms()
         self._close_form()
         self._clear_list()
         self._message("관리자 세션을 확인할 수 없습니다.", DANGER)
 
     def _load(self, keyword, status, offset):
-        if not self._live() or self.form is not None:
+        if not self._list_live() or self.form is not None:
             return False
         self._branch = None
         self.branch_label.configure(text="")
@@ -296,7 +308,7 @@ class EmployeesPage(PlaceholderPage):
         return self._load(*self._filters, offset)
 
     def _open_form(self, employee):
-        if not self._live() or self.form is not None or self._branch is None:
+        if not self._list_live() or self.form is not None or self._branch is None:
             return False
         try:
             self.authorize()
@@ -315,7 +327,7 @@ class EmployeesPage(PlaceholderPage):
         return self._open_form(None)
 
     def open_selected(self):
-        if not self._live() or self.form is not None:
+        if not self._list_live() or self.form is not None:
             return False
         ids = self.table.selected_ids()
         if not ids or ids[0] not in self._rows:
@@ -333,8 +345,50 @@ class EmployeesPage(PlaceholderPage):
             return False
         return self._open_form(employee)
 
+    def open_terms(self):
+        if (not self._list_live() or self.form is not None or self._branch is None
+                or self._delete_pending is not None or self.term_operation is None):
+            return False
+        ids = self.table.selected_ids()
+        if not ids or ids[0] not in self._rows:
+            return False
+        try:
+            self.authorize()
+        except AuthError:
+            self._auth_failed()
+            return False
+        from app.gui.pages.employment_terms import EmploymentTermsPanel
+        view = EmploymentTermsPanel(self, self.theme, employee_id=ids[0],
+                                    operation=self.term_operation, authorize=self.authorize,
+                                    on_back=self._return_from_terms,
+                                    on_auth_failed=self._auth_failed)
+        self.terms_view = view
+        self.list_panel.grid_remove()
+        view.grid(row=0,column=0,sticky="nsew")
+        self._buttons()
+        return view.refresh()
+
+    def _close_terms(self):
+        view = getattr(self, "terms_view", None)
+        if view is not None:
+            self.terms_view = None
+            view.destroy()
+            self.list_panel.grid()
+            self._buttons()
+
+    def _return_from_terms(self):
+        if not self._live() or self.terms_view is None:
+            return False
+        employee_id = self.terms_view.employee_id
+        self._close_terms()
+        loaded = self._load(*self._filters, self._offset)
+        if loaded and employee_id in self._rows:
+            self.table.tree.selection_set(employee_id)
+            self.table.tree.see(employee_id)
+        return loaded
+
     def delete_selected(self):
-        if not self._live() or self.form is not None or self._delete_pending is not None:
+        if not self._list_live() or self.form is not None or self._delete_pending is not None:
             return False
         ids = self.table.selected_ids()
         employee = self._rows.get(ids[0]) if ids else None
@@ -347,7 +401,7 @@ class EmployeesPage(PlaceholderPage):
             self.authorize()
             if not confirm_delete(self, self.theme, "선택한 직원을 삭제하시겠습니까? 목록과 RFID 처리에서 제외되며 기존 근무·급여 이력은 보존됩니다."):
                 return False
-            if not self._live() or self._delete_pending is not token or self.form is not None:
+            if not self._list_live() or self._delete_pending is not token or self.form is not None:
                 return False
             self.authorize()
             self.operation("delete", employee.employee_id, expected_revision=employee.revision)
@@ -483,6 +537,7 @@ class EmployeesPage(PlaceholderPage):
         self._visible = False
         self._delete_pending = None
         if self.operation is not None:
+            self._close_terms()
             self._close_form()
             self._branch = None
             self.branch_label.configure(text="")

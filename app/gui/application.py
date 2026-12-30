@@ -69,12 +69,15 @@ class AdminApplication(tk.Frame):
             self._factories["home"] = partial(self._factories["home"], summary_loader=self.refresh_dashboard,
                                                 show_audit=not self._audit_hidden)
         self._employee_service = None
+        self._employment_term_service = None
         if context is not None and session.role is not None and "employees" not in overrides:
             from app.services.employee_service import EmployeeService
+            from app.services.employment_term_service import EmploymentTermService
             self._employee_service = EmployeeService(self.session_access, require_profile=True)
+            self._employment_term_service = EmploymentTermService(self.session_access)
             self._factories["employees"] = partial(
                 self._factories["employees"], operation=self.employee_operation,
-                authorize=self._require_access)
+                authorize=self._require_access, term_operation=self.employment_term_operation)
         self._audit_service = None
         if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
             from app.services.admin_audit_query import AdminAuditQueryService
@@ -269,6 +272,23 @@ class AdminApplication(tk.Frame):
         # by issuing an extra, potentially failing post-commit read.
         if method in ("register", "update", "delete"):
             try:
+                return call()
+            except AuthError as exc:
+                self._deny_access(exc)
+                raise
+        return self._load_protected(call)
+
+    def employment_term_operation(self, method, *args, **kwargs):
+        """Session-bound contract operations for STEP 19.10/11."""
+        self._require_access()
+        if self._employment_term_service is None or method not in (
+                "overview", "register", "update", "change"):
+            raise SessionRequired("근로계약 관리 기능에 접근할 수 없습니다.")
+        call = lambda: getattr(self._employment_term_service, method)(*args, **kwargs)
+        if method in ("register", "update", "change"):
+            try:
+                # Do not re-read session state after a committed mutation and
+                # mistakenly report it as failed. The service validates at commit.
                 return call()
             except AuthError as exc:
                 self._deny_access(exc)
