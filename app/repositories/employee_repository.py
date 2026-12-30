@@ -8,7 +8,7 @@ from app.database.schema_versions import schema_version
 class EmployeeRepository:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
-        self.profile = schema_version(conn) in (4, 5)
+        self.profile = schema_version(conn) in (4, 5, 6)
 
     def get_employee(
         self, branch_id: str, employee_id: str

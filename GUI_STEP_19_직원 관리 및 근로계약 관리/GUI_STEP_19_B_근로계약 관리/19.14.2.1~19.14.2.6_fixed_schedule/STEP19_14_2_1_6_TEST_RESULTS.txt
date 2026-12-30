@@ -1,0 +1,49 @@
+Python 3.12.16
+Linux development workspace; Tk graphical display unavailable.
+No Windows EXE or real RFID hardware run. No complete project-wide discovery run.
+All runnable tests in listed suites passed. Test counts overlap; do not sum them.
+Migration CLI smoke: check v5, apply v6, repeat ALREADY_MIGRATED, integrity_check ok, foreign_key_check empty.
+Fresh v6 and migration-produced schema: detail columns and triggers match.
+Source compileall and git apply --check: passed.
+
+STEP 19.14.2.1~6 final dedicated tests
+
+----------------------------------------------------------------------
+Ran 15 tests in 2.920s
+
+OK (skipped=1)
+
+Existing employment contract regression (final rerun)
+...........s..s........................ssss..........................
+----------------------------------------------------------------------
+Ran 69 tests in 23.239s
+
+OK (skipped=6)
+
+Employee profile/regression
+OK (skipped=6)
+MIGRATION_CHECK_OK schema=2 employees=0 (no migration)
+MIGRATION_OK schema=3 employees=0
+PRE_MIGRATION_BACKUP=/tmp/rfid-step19-bgcl_wa0/fixture.pre_v3_20261230T060230_56208d86.db
+ALREADY_MIGRATED schema=3 employees=0
+
+Backup regression
+
+----------------------------------------------------------------------
+Ran 33 tests in 1.013s
+
+OK
+
+Employee GUI regression
+
+----------------------------------------------------------------------
+Ran 42 tests in 0.396s
+
+OK (skipped=10)
+
+Admin integration (started before final two dedicated test additions and minor UI refinements; final dedicated + contract regression rerun separately)
+----------------------------------------------------------------------
+Ran 679 tests in 272.314s
+
+OK (skipped=108)
+WARNING: 108 skipped; desktop GUI verification is incomplete.

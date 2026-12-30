@@ -22,6 +22,13 @@ class EmploymentTermInput:
     daily_scheduled_seconds: int | None = None
     daily_break_seconds: int | None = None
     conditions_confirmed: int = 0
+    # Mon=bit 0, Sun=bit 6. End/break minutes may extend into next day.
+    # All NULL means no clock/weekday details were recorded (legacy contracts).
+    work_weekday_mask: int | None = None
+    work_start_minute: int | None = None
+    work_end_minute: int | None = None
+    break_start_minute: int | None = None
+    break_end_minute: int | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +49,13 @@ class EmploymentTerm:
     daily_scheduled_seconds: int | None = None
     daily_break_seconds: int | None = None
     conditions_confirmed: int = 0
+    # Mon=bit 0, Sun=bit 6. End/break minutes may extend into next day.
+    # All NULL means no clock/weekday details were recorded (legacy contracts).
+    work_weekday_mask: int | None = None
+    work_start_minute: int | None = None
+    work_end_minute: int | None = None
+    break_start_minute: int | None = None
+    break_end_minute: int | None = None
 
     @property
     def daily_net_seconds(self):
@@ -49,7 +63,13 @@ class EmploymentTerm:
                 if self.daily_scheduled_seconds is not None and self.daily_break_seconds is not None else None)
 
     @property
+    def has_schedule_details(self):
+        return self.work_weekday_mask is not None
+
+    @property
     def recurring_pattern_enabled(self):
+        # Legacy flag means a fixed contract, not that concrete weekdays exist.
+        # STEP 22 must also check has_schedule_details before generating dates.
         return self.conditions_confirmed == 1 and self.schedule_type == "FIXED"
 
     @property
@@ -78,6 +98,7 @@ class EmploymentTermOverview:
     current: EmploymentTerm | None
     current_review_required: bool = False
     supports_conditions: bool = False
+    supports_schedule_details: bool = False
 
 
 class EmploymentTermError(Exception):

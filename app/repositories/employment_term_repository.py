@@ -1,10 +1,10 @@
 """Branch-scoped employment_terms persistence. No commits or auth bypasses.
 
-The repository accepts v4/v5 connections. The caller owns authentication and
+The repository accepts v4/v5/v6 connections. The caller owns authentication and
 the transaction. Reads include deleted employees' terms for historical
 consumers; writes always require a visible employee.
 """
-from app.database.schema_versions import schema_version, CONDITION_COLUMNS
+from app.database.schema_versions import schema_version, CONDITION_COLUMNS, SCHEDULE_COLUMNS
 from app.models.employment_term import (
     EmploymentTerm, EmploymentTermPage, EmploymentTermConflict,
     EmploymentTermNotFound, EmploymentTermUnavailable,
@@ -20,11 +20,18 @@ _VISIBLE = " AND e.deleted_at IS NULL"
 class EmploymentTermRepository:
     def __init__(self, conn):
         self.conn = conn
-        fields = tuple(f for f in _FIELDS if schema_version(conn) >= 5 or f not in CONDITION_COLUMNS)
+        version = schema_version(conn)
+        fields = tuple(f for f in _FIELDS
+                       if (version >= 5 or f not in CONDITION_COLUMNS)
+                       and (version >= 6 or f not in SCHEDULE_COLUMNS))
         self._select = "SELECT " + ",".join("t." + f for f in fields) + " FROM employment_terms t JOIN employees e ON e.employee_id=t.employee_id"
         self._input_fields = tuple(f for f in _INPUT_FIELDS if f in fields)
 
     def _check_data_version(self, data):
+        if "work_weekday_mask" not in self._input_fields and any(
+            getattr(data, key) is not None for key in SCHEDULE_COLUMNS
+        ):
+            raise EmploymentTermUnavailable("요일·근무 시각 저장에는 v6 DB 마이그레이션이 필요합니다.")
         if "conditions_confirmed" not in self._input_fields and (
             data.conditions_confirmed or data.daily_scheduled_seconds is not None or data.daily_break_seconds is not None
         ):

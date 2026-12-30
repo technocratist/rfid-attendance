@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import json
 from uuid import uuid4
 
+from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 from app.models.audit import AuditActor, AuditLog
 from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 
@@ -81,14 +82,16 @@ class AuditRepository:
         if table == "admin_users" and schema_version(self.conn) in ROLE_SCHEMA_VERSIONS:
             rule = spec("admin_id", "is_active role deleted_at deleted_by",
                         "username display_name password_hash", scope="NULL")
-        if table == "employees" and schema_version(self.conn) in (3, 4, 5):
+        if table == "employees" and schema_version(self.conn) in (3, 4, 5, 6):
             rule = spec("employee_id", "hired_on resigned_on status", "employee_code name phone position")
-            if schema_version(self.conn) in (4, 5):
+            if schema_version(self.conn) in (4, 5, 6):
                 rule = spec("employee_id", "hired_on resigned_on status workplace_code deleted_at deleted_by",
                             "employee_code name phone position")
-        if table == "employment_terms" and schema_version(self.conn) == 5:
+        if table == "employment_terms" and schema_version(self.conn) >= 5:
             rule = TargetSpec(rule.pk, rule.fields + ("daily_scheduled_seconds", "daily_break_seconds", "conditions_confirmed"),
                               rule.private, rule.join, rule.scope)
+        if table == "employment_terms" and schema_version(self.conn) >= 6:
+            rule = TargetSpec(rule.pk, rule.fields + SCHEDULE_DETAIL_FIELDS, rule.private, rule.join, rule.scope)
         cols = rule.fields + rule.private
         select = ", ".join("t." + field for field in cols)
         # rule, table and field names are all from the static registry above.

@@ -11,6 +11,7 @@ import sqlite3
 from uuid import UUID
 
 from app.database.connection import get_connection
+from app.models.contract_schedule import clock_label, weekday_label
 from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 from app.infrastructure.system_clock import KST, local_datetime, today_kst
 from app.models.audit import AuditActor
@@ -73,6 +74,8 @@ TERM_FIELD_LABELS = {
     "week_start_weekday": "주 시작 요일", "weekly_rest_weekday": "주휴일",
     "daily_scheduled_seconds": "일 근무시간 (휴게 포함)", "daily_break_seconds": "일 휴게시간",
     "conditions_confirmed": "근무조건 확인", "note": "메모 (값 비공개)",
+    "work_weekday_mask": "정상 근무 요일", "work_start_minute": "근무 시작",
+    "work_end_minute": "근무 종료", "break_start_minute": "휴게 시작", "break_end_minute": "휴게 종료",
 }
 PAGE_SIZE = 100
 
@@ -293,6 +296,11 @@ def _term_snapshot(raw):
             fields.append(TERM_FIELD_LABELS[key] + ": " + ("월","화","수","목","금","토","일")[value])
         elif key in obj and value is None:
             fields.append(TERM_FIELD_LABELS[key] + ": 미지정")
+    if "work_weekday_mask" in obj:
+        fields.append("정상 근무 요일: " + weekday_label(obj["work_weekday_mask"]))
+    for key in ("work_start_minute","work_end_minute","break_start_minute","break_end_minute"):
+        if key in obj:
+            fields.append(TERM_FIELD_LABELS[key] + ": " + (clock_label(obj[key]) or "미지정"))
     employee_id = _id(obj.get("employee_id"))
     if employee_id != "—":
         fields.append("직원 ID: " + employee_id)

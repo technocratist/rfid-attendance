@@ -1,0 +1,175 @@
+일단 통상근로자 수 근무일수가 필요하긴 한거네? 나중 로직을 위해서라도. 근데 지금 보여준 "4. 개선된 근로계약 GUI 권장 구조"는 너무 간략화 된거 같아. 내가 통상근로자 수 근무일수 질문하기 이전 근로조건 설정의 고정근무, 변동근무 스타일의 GUI가 보기 좋아. 이전 스타일로 하도록 하자.
+
+19.14.2.1	DB 스키마 검토 및 확장	근무 요일·시작 및 종료 시각·휴게 구간 저장 구조 작성
+19.14.2.2	근무시간 입력 UI	HH:MM~HH:MM 입력
+19.14.2.3	휴게시간 입력 UI	휴게 시작·종료 시각 등록
+19.14.2.4	고정근무 요일 선택	월~일 체크박스 및 선택 일수 자동 계산
+19.14.2.5	근로시간 자동 계산	일 근무시간·휴게시간·일 순근로시간·주 순근로시간 산정
+19.14.2.6	자정 교차 근무 지원	익일 퇴근 및 휴게시간 계산
+
+STEP 19.14.2.1~19.14.2.6. 근로조건 설정 기능 개발 완료
+
+1. 주요 개발 내용
+STEP	세부 개발 항목	주요 구현 내용
+19.14.2.1	DB 스키마 검토 및 확장	SQLite v5 → v6 확장 및 기존 데이터 보존
+19.14.2.2	근무시간 입력 UI	출근·퇴근 예정 시각 HH:MM 입력
+19.14.2.3	휴게시간 입력 UI	휴게 시작·종료 시각 입력
+19.14.2.4	고정근무 요일 선택	월~일 체크박스 및 주 근무일수 자동 산정
+19.14.2.5	근로시간 자동 계산	일 근무시간, 휴게시간, 일 순근로시간, 주 순근로시간 계산
+19.14.2.6	자정 교차 근무 지원	익일 퇴근 및 자정 교차 휴게시간 계산
+
+기존 통상근로자 주 근무일수는 향후 주휴수당 산정에 사용할 수 있도록 유지했습니다.
+
+2. 근로조건 설정 UI
+2.1. 고정근무
+아래는 구현된 입력 항목과 자동 계산 방식의 인터랙티브 예시입니다.
+
+체크박스 및 근무시간을 변경하면 근로시간이 자동으로 재계산됩니다.
+
+실제 Tkinter 프로그램에서도 동일한 계산 방식을 적용했습니다.
+
+2.2. 자정 교차 근무
+야간근무의 경우 종료 시각이 시작 시각보다 이르면 익일 퇴근으로 해석합니다.
+항목	입력 및 계산 결과
+근무 요일	월 / 목 / 금
+근무 시작	22:00
+근무 종료	익일 06:00
+휴게 시작	익일 01:00
+휴게 종료	익일 01:30
+일 근무시간	8시간
+일 휴게시간	30분
+일 순근로시간	7시간 30분
+주 순근로시간	22시간 30분
+
+휴게시간 자체가 23:30~00:30처럼 자정을 통과하는 경우도 지원합니다.
+
+2.3. 잘못된 입력 차단
+입력 사례	처리 결과
+정상 근무 요일 미선택	저장 차단
+25:00, 13:75 입력	저장 차단
+근무 시작·종료 시각 동일	저장 차단
+근무시간 외의 휴게 구간	저장 차단
+휴게 시작·종료 중 하나만 입력	저장 차단
+휴게시간이 전체 근무시간과 동일	저장 차단
+주 소정근로시간 40시간 초과	저장 차단
+휴게 시작·종료 모두 공란	휴게시간 0분 처리
+
+주 40시간 제한은 기존 v5의 계약시간 제약을 유지한 것입니다. 실제 연장근무 기록을 제한하는 것은 아닙니다.
+
+3. DB 스키마 변경 사항
+SQLite Schema v5 → v6
+
+기존 employment_terms 테이블에 다음 컬럼을 추가했습니다.
+컬럼	데이터 타입	역할
+work_weekday_mask	INTEGER	정상 근무 요일
+work_start_minute	INTEGER	근무 시작 시각
+work_end_minute	INTEGER	근무 종료 시각
+break_start_minute	INTEGER	휴게 시작 시각
+break_end_minute	INTEGER	휴게 종료 시각
+기존 컬럼도 그대로 유지합니다.
+- weekly_contract_seconds
+- weekly_contract_days
+- normal_worker_days_per_week
+- daily_scheduled_seconds
+- daily_break_seconds
+- week_start_weekday
+- weekly_rest_weekday
+
+기존 데이터 보존
+데이터	처리 방식
+관리자 계정	유지
+직원 정보	유지
+기존 근로계약	유지
+계약 시급	유지
+RFID 카드 정보	유지
+출퇴근 기록	유지
+감사 로그	유지
+급여 정산 기록	유지
+
+기존 근로계약에 존재하지 않았던 근무 시각과 요일은 임의로 추정하지 않습니다. 신규 컬럼은 NULL로 유지하며, 관리자 GUI에서 직접 등록할 수 있습니다.
+
+
+4. 프로젝트 변경 구조
+RFID_Attendance_Agent/
+├── app/
+│   ├── database/
+│   │   ├── schema_v6.sql                    # 신규
+│   │   ├── schema_versions.py               # 수정
+│   │   ├── contract_schedule_schema.py      # 신규
+│   │   ├── contract_schedule_migration.py   # 신규
+│   │   └── admin_roles_migration.py         # 수정
+│   ├── models/
+│   │   ├── employment_term.py               # 수정
+│   │   └── contract_schedule.py             # 신규
+│   ├── repositories/
+│   │   ├── employment_term_repository.py    # 수정
+│   │   ├── employee_repository.py           # 수정
+│   │   ├── dashboard_repository.py          # 수정
+│   │   └── audit_repository.py              # 수정
+│   ├── services/
+│   │   ├── contract_schedule_policy.py      # 신규
+│   │   ├── employment_term_policy.py        # 수정
+│   │   ├── employment_term_service.py       # 수정
+│   │   ├── employee_service.py              # 수정
+│   │   └── admin_audit_query.py              # 수정
+│   └── gui/
+│       ├── employment_term_policy.py        # 수정
+│       └── pages/
+│           └── employment_terms.py          # 수정
+├── scripts/
+│   └── migrate_contract_schedule.py         # 신규
+├── tests/
+│   ├── test_admin_contract_schedule.py      # 신규
+│   ├── test_admin_employment_revision_gui.py
+│   └── test_admin_integration.py
+├── STEP19_14_2_1_6_README.md
+├── STEP19_14_2_1_6_TEST_RESULTS.txt
+├── STEP19_14_2_1_6_FILES.txt
+└── STEP19_14_2_1_6_FROM_STEP19_14_1.patch
+
+5. SQLite v6 마이그레이션
+// 마이그레이션 사전 검사
+python -m scripts.migrate_contract_schedule --db data/attendance_dev_test.db --check
+// 마이그레이션 적용
+python -m scripts.migrate_contract_schedule --db data/attendance_dev_test.db --apply
+MIGRATION_OK schema=6 terms=...
+PRE_MIGRATION_BACKUP=...
+
+// 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+[직원 관리] → 직원 선택 → [근로계약 관리]에서 테스트합니다.
+번호	테스트 항목	기대 결과
+1	고정근무 선택	고정근무 전용 설정 영역 표시
+2	월·목·금 선택	주 3일 · 월 / 목 / 금
+3	10:00~17:00 입력	일 근무시간 7시간
+4	13:00~14:00 휴게 입력	일 휴게시간 1시간
+5	일 순근로시간 확인	6시간
+6	주 순근로시간 확인	18시간
+7	근무 요일 추가	주 근로시간 자동 재계산
+8	22:00~06:00 입력	익일 퇴근 처리
+9	자정 교차 휴게시간 입력	정상 계산
+10	잘못된 시간 입력	저장 차단
+11	저장 후 다시 조회	기존 근무 요일 및 시각 복원
+12	계약 변경·갱신	이전 계약 이력 보존
+13	감사 로그 조회	근무 요일 및 시각 변경 이력 표시
+14	기존 v5 계약 조회	기존 계약 정보 보존
+15	변동근무 선택	변동근무 계약 기준 설정 화면 표시
+
+// 단일 테스트
+python -m unittest discover -s tests -p "test_admin_contract_schedule.py" -v
+// 근로게약 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_employment*.py" -v
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+
+git commit -m "feat(employment): add fixed work schedules, break intervals and automatic hour calculation"
+
+// 나머지 테스트 DB 업데이트
+python -m scripts.migrate_contract_schedule --db data/attendance_test_v4.db --check
+python -m scripts.migrate_contract_schedule --db data/attendance_test_v4.db --apply
+
+// 운영 DB 업데이트
+python -m scripts.migrate_contract_schedule --db data/attendance.db --check
+python -m scripts.migrate_contract_schedule --db data/attendance.db --apply
+
+주의: 기존에 빌드했던 attendance_gui.exe와 cli.exe에는 이번 v6 호환 코드가 반영되어 있지 않습니다. 실제 운영 DB를 v6으로 업데이트하기 전에 사용 중인 EXE를 새로운 소스코드로 재빌드하고 호환성을 확인해야 합니다.

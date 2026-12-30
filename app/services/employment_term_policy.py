@@ -5,6 +5,8 @@ from datetime import date, timedelta
 from app.models.employment_term import (
     EmploymentTermInput, EmploymentTermValidationError, SCHEDULE_TYPES,
 )
+from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
+from app.services.contract_schedule_policy import validate_schedule_details
 from app.models.employee import EmployeeValidationError
 from app.services.employee_policy import text, iso_date
 
@@ -71,6 +73,7 @@ def normalize_term(data):
             raise EmploymentTermValidationError("daily_break_seconds", "휴게시간은 일별 근무시간보다 짧아야 합니다.")
         if days is None or seconds != (gross - breaks) * days:
             raise EmploymentTermValidationError("weekly_contract_seconds", "주 소정근로시간은 일별 순근무시간 × 주 소정근로일수와 일치해야 합니다.")
+    validate_schedule_details(data)
     try:
         note = text(data.note, "note", 500, optional=True)
     except EmployeeValidationError:
@@ -114,7 +117,7 @@ def affected_windows(before, after):
     fields = ("hourly_wage_krw", "schedule_type", "weekly_contract_seconds",
               "weekly_contract_days", "normal_worker_days_per_week",
               "week_start_weekday", "weekly_rest_weekday", "daily_scheduled_seconds",
-              "daily_break_seconds", "conditions_confirmed")
+              "daily_break_seconds", "conditions_confirmed") + SCHEDULE_DETAIL_FIELDS
     if any(getattr(before, name) != getattr(after, name) for name in fields):
         return [(before.effective_from, before.effective_to),
                 (after.effective_from, after.effective_to)]

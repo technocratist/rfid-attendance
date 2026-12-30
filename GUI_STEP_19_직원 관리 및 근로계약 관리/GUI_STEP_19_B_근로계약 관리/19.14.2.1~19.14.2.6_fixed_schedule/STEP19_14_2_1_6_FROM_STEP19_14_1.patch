@@ -1,0 +1,2079 @@
+--- a/app/database/admin_roles_migration.py
++++ b/app/database/admin_roles_migration.py
+@@ -10,7 +10,7 @@
+ import tempfile
+ 
+ from app.database.connection import get_connection
+-from app.database.schema_versions import schema_version, role_schema_complete, employee_schema_complete, profile_schema_complete, conditions_schema_complete
++from app.database.schema_versions import schema_version, role_schema_complete, employee_schema_complete, profile_schema_complete, conditions_schema_complete, schedule_schema_complete
+ from app.database.admin_roles_schema import ROLE_COLUMNS_SQL, ROLE_GUARDS_SQL
+ from app.infrastructure.password_hasher import check_hash_format
+ from app.models.audit import AuditActor
+@@ -38,13 +38,13 @@
+         r"^CREATE\s+(?:UNIQUE\s+)?(TABLE|VIEW|INDEX|TRIGGER)\s+([a-zA-Z_][a-zA-Z_0-9]*)",
+         source, re.MULTILINE)}
+     actual = {tuple(row) for row in conn.execute("SELECT type,name FROM sqlite_schema")}
+-    if not required <= actual or (version in (2, 3, 4, 5) and not role_schema_complete(conn)) or (version >= 3 and not employee_schema_complete(conn)) or (version >= 4 and not profile_schema_complete(conn)) or (version >= 5 and not conditions_schema_complete(conn)):
++    if not required <= actual or (version in (2, 3, 4, 5, 6) and not role_schema_complete(conn)) or (version >= 3 and not employee_schema_complete(conn)) or (version >= 4 and not profile_schema_complete(conn)) or (version >= 5 and not conditions_schema_complete(conn)) or (version >= 6 and not schedule_schema_complete(conn)):
+         raise MigrationError("필수 DB 스키마가 누락되었습니다.")
+     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"]:
+         raise MigrationError("DB 무결성 검사 실패.")
+     if conn.execute("PRAGMA foreign_key_check").fetchone():
+         raise MigrationError("DB 외래키 검사 실패.")
+-    if version in (2, 3, 4, 5):
++    if version in (2, 3, 4, 5, 6):
+         count, supers, invalid = conn.execute("""SELECT count(*),
+            coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0),
+            coalesce(sum((deleted_at IS NULL)<>(deleted_by IS NULL) OR
+--- /dev/null
++++ b/app/database/contract_schedule_migration.py
+@@ -0,0 +1,75 @@
++"""Explicit offline v5 -> v6 fixed schedule details migration with independent backup."""
++from contextlib import closing
++from dataclasses import dataclass
++from datetime import datetime, timezone
++from pathlib import Path
++from uuid import uuid4
++
++from app.database.admin_roles_migration import MigrationError, integrity, _backup
++from app.database.connection import get_connection
++from app.database.contract_schedule_schema import SCHEDULE_COLUMNS_SQL, SCHEDULE_GUARDS_SQL
++from app.database.schema_versions import schema_version, SCHEDULE_COLUMNS, SCHEDULE_OBJECTS
++from scripts.windows_autostart import instance_lock
++
++
++@dataclass(frozen=True)
++class ScheduleMigrationResult:
++    migrated: bool
++    backup: Path | None
++    term_count: int
++
++
++def _existing_file(db):
++    db = Path(db).expanduser().resolve()
++    if not db.is_file():
++        raise MigrationError("기존 DB 파일을 지정하세요.")
++    return db
++
++
++def _inspect(conn):
++    version = schema_version(conn)
++    if version not in (5, 6):
++        raise MigrationError("v5 DB가 필요합니다. 이전 마이그레이션을 먼저 수행하세요.")
++    integrity(conn, version=version)
++    if version == 5:
++        columns = {r[1] for r in conn.execute("PRAGMA table_info(employment_terms)")}
++        objects = {tuple(r) for r in conn.execute("SELECT type,name FROM sqlite_schema")}
++        if columns & SCHEDULE_COLUMNS or objects & SCHEDULE_OBJECTS:
++            raise MigrationError("v5 DB에 일부 v6 객체가 있습니다. 수동 덮어쓰기를 하지 말고 DB를 확인하세요.")
++    return version, conn.execute("SELECT count(*) FROM employment_terms").fetchone()[0]
++
++
++def check_migration(db):
++    """Read-only inspection; no backup or migration."""
++    with closing(get_connection(_existing_file(db), read_only=True)) as conn:
++        conn.execute("BEGIN")
++        return _inspect(conn)
++
++
++def migrate(db, *, backup=None):
++    """All programs must be stopped. Repeat preflight under a writer reservation."""
++    db = _existing_file(db)
++    with instance_lock(db.with_name(db.name + ".rfid-launcher.lock")), closing(get_connection(db)) as conn:
++        conn.execute("BEGIN IMMEDIATE")
++        try:
++            version, count = _inspect(conn)
++            if version == 6:
++                conn.rollback()
++                return ScheduleMigrationResult(False, None, count)
++            target = (Path(backup).expanduser().absolute() if backup else
++                      db.with_name(db.stem + ".pre_v6_" +
++                                   datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") +
++                                   "_" + uuid4().hex[:8] + ".db"))
++            _backup(db, target, version=5)
++            for sql in SCHEDULE_COLUMNS_SQL + SCHEDULE_GUARDS_SQL:
++                conn.execute(sql)
++            conn.execute("PRAGMA user_version=6")
++            integrity(conn, version=6)
++            if conn.execute("SELECT count(*) FROM employment_terms").fetchone()[0] != count:
++                raise MigrationError("근로계약 수 보존 검증 실패.")
++            conn.commit()
++            return ScheduleMigrationResult(True, target, count)
++        except BaseException:
++            if conn.in_transaction:
++                conn.rollback()
++            raise
+--- /dev/null
++++ b/app/database/contract_schedule_schema.py
+@@ -0,0 +1,30 @@
++"""Additive v5 -> v6 uniform fixed schedule details on versioned contracts."""
++from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
++
++SCHEDULE_COLUMNS_SQL = tuple(
++    f"ALTER TABLE employment_terms ADD COLUMN {name} INTEGER CHECK({name} IS NULL OR {name} BETWEEN {low} AND {high})"
++    for name, low, high in zip(SCHEDULE_DETAIL_FIELDS, (1, 0, 1, 0, 1), (127, 1439, 2878, 2878, 2878))
++)
++# For a legacy row all five fields must be NULL. For an explicit pattern
++# verify the full interval, minute granularity, and all derived aggregates.
++_COUNT = "+".join(f"((NEW.work_weekday_mask >> {i}) & 1)" for i in range(7))
++_ANY = " OR ".join(f"NEW.{name} IS NOT NULL" for name in SCHEDULE_DETAIL_FIELDS)
++_INVALID = f"""({_ANY}) AND (
++ NEW.schedule_type <> 'FIXED' OR NEW.conditions_confirmed <> 1
++ OR NEW.work_weekday_mask IS NULL OR NEW.work_start_minute IS NULL OR NEW.work_end_minute IS NULL
++ OR NEW.work_end_minute <= NEW.work_start_minute OR NEW.work_end_minute >= NEW.work_start_minute + 1440
++ OR ((NEW.break_start_minute IS NULL) <> (NEW.break_end_minute IS NULL))
++ OR (NEW.break_start_minute IS NOT NULL AND
++    (NEW.break_start_minute < NEW.work_start_minute OR NEW.break_end_minute > NEW.work_end_minute
++     OR NEW.break_end_minute <= NEW.break_start_minute))
++ OR NEW.weekly_contract_days IS NOT ({_COUNT})
++ OR NEW.daily_scheduled_seconds IS NOT ((NEW.work_end_minute-NEW.work_start_minute)*60)
++ OR NEW.daily_break_seconds IS NOT (coalesce(NEW.break_end_minute-NEW.break_start_minute,0)*60)
++ OR NEW.weekly_contract_seconds IS NOT ((NEW.daily_scheduled_seconds-NEW.daily_break_seconds)*NEW.weekly_contract_days)
++)"""
++SCHEDULE_GUARDS_SQL = tuple(
++    f"""CREATE TRIGGER tr_contract_schedule_{event.lower()} BEFORE {event} ON employment_terms
++        WHEN {_INVALID}
++        BEGIN SELECT RAISE(ABORT,'Invalid contract schedule details'); END"""
++    for event in ("INSERT", "UPDATE")
++)
+--- /dev/null
++++ b/app/database/schema_v6.sql
+@@ -0,0 +1,791 @@
++-- RFID Attendance / SQLite schema v6 (STEP 19.14.2.1–6)
++-- New EMPTY database only. SQLite >= 3.38.0. Runtime sets these per connection.
++PRAGMA foreign_keys = ON;
++PRAGMA journal_mode = WAL;
++PRAGMA synchronous = FULL;
++PRAGMA busy_timeout = 5000;
++BEGIN IMMEDIATE;
++
++CREATE TABLE branches (
++    branch_id TEXT PRIMARY KEY,
++    branch_code TEXT NOT NULL UNIQUE,
++    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
++    timezone TEXT NOT NULL DEFAULT 'Asia/Seoul',
++    currency TEXT NOT NULL DEFAULT 'KRW' CHECK(currency = 'KRW'),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++CREATE TABLE devices (
++    device_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    device_code TEXT NOT NULL,
++    name TEXT NOT NULL,
++    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, device_code), UNIQUE(device_id, branch_id)
++) STRICT;
++
++CREATE TABLE admin_users (
++    admin_id TEXT PRIMARY KEY,
++    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
++    password_hash TEXT NOT NULL,
++    display_name TEXT NOT NULL,
++    is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++CREATE TABLE employees (
++    employee_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    employee_code TEXT NOT NULL,
++    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
++    phone TEXT,
++    hired_on TEXT NOT NULL,
++    resigned_on TEXT,
++    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','INACTIVE','RESIGNED')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, employee_code), UNIQUE(employee_id, branch_id),
++    CHECK(resigned_on IS NULL OR resigned_on >= hired_on),
++    CHECK(status <> 'RESIGNED' OR resigned_on IS NOT NULL)
++) STRICT;
++
++CREATE TABLE rfid_cards (
++    card_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    uid TEXT NOT NULL CHECK(length(uid) BETWEEN 1 AND 128),
++    card_number TEXT NOT NULL CHECK(length(trim(card_number)) > 0),
++    status TEXT NOT NULL DEFAULT 'ENABLED' CHECK(status IN ('ENABLED','DISABLED','LOST','RETIRED')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(branch_id, uid), UNIQUE(card_id, branch_id)
++) STRICT;
++-- Retired/lost physical cards remain in history; a replacement can reuse sticker number.
++CREATE UNIQUE INDEX uq_card_live_number ON rfid_cards(branch_id, card_number)
++    WHERE status IN ('ENABLED','DISABLED');
++
++CREATE TABLE card_assignments (
++    assignment_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    card_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    assigned_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    returned_at INTEGER,
++    assigned_by TEXT NOT NULL REFERENCES admin_users(admin_id),
++    returned_by TEXT REFERENCES admin_users(admin_id),
++    return_reason TEXT,
++    UNIQUE(assignment_id, branch_id),
++    FOREIGN KEY(card_id, branch_id) REFERENCES rfid_cards(card_id, branch_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    CHECK(returned_at IS NULL OR returned_at >= assigned_at),
++    CHECK((returned_at IS NULL AND returned_by IS NULL AND return_reason IS NULL)
++       OR (returned_at IS NOT NULL AND returned_by IS NOT NULL AND length(trim(coalesce(return_reason,''))) > 0))
++) STRICT;
++CREATE UNIQUE INDEX uq_assignment_active_card ON card_assignments(card_id) WHERE returned_at IS NULL;
++CREATE UNIQUE INDEX uq_assignment_active_employee ON card_assignments(employee_id) WHERE returned_at IS NULL;
++CREATE INDEX ix_assignment_employee_history ON card_assignments(employee_id, assigned_at);
++
++CREATE TABLE attendance_events (
++    event_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    device_id TEXT NOT NULL,
++    assignment_id TEXT,
++    raw_uid TEXT NOT NULL,
++    normalized_uid TEXT,
++    tagged_at INTEGER NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    clock_quality TEXT NOT NULL DEFAULT 'LOCAL' CHECK(clock_quality IN ('LOCAL','SUSPECT','VERIFIED')),
++    input_source TEXT NOT NULL DEFAULT 'HID' CHECK(input_source IN ('HID','MANUAL_TEST')),
++    outcome TEXT NOT NULL CHECK(outcome IN ('CHECK_IN','CHECK_OUT','DUPLICATE','UNREGISTERED','INACTIVE','REVIEW','INVALID')),
++    reason TEXT,
++    UNIQUE(event_id, branch_id),
++    FOREIGN KEY(device_id, branch_id) REFERENCES devices(device_id, branch_id),
++    FOREIGN KEY(assignment_id, branch_id) REFERENCES card_assignments(assignment_id, branch_id),
++    CHECK(outcome NOT IN ('CHECK_IN','CHECK_OUT') OR assignment_id IS NOT NULL),
++    CHECK(input_source <> 'MANUAL_TEST' OR outcome IN ('REVIEW','INVALID'))
++) STRICT;
++CREATE INDEX ix_event_device_uid_time ON attendance_events(device_id, normalized_uid, tagged_at);
++CREATE INDEX ix_event_branch_time ON attendance_events(branch_id, tagged_at);
++CREATE INDEX ix_event_assignment ON attendance_events(assignment_id, tagged_at);
++
++CREATE TABLE attendance_records (
++    record_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    work_date TEXT NOT NULL,
++    check_in_at INTEGER NOT NULL,
++    check_out_at INTEGER,
++    check_in_event_id TEXT UNIQUE,
++    check_out_event_id TEXT UNIQUE,
++    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','COMPLETED','REVIEW','VOID')),
++    review_reason TEXT,
++    confirmed_at INTEGER,
++    confirmed_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    UNIQUE(record_id, branch_id, employee_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    FOREIGN KEY(check_in_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
++    FOREIGN KEY(check_out_event_id, branch_id) REFERENCES attendance_events(event_id, branch_id),
++    CHECK(check_out_at IS NULL OR check_out_at > check_in_at),
++    CHECK(check_out_event_id IS NULL OR check_out_at IS NOT NULL),
++    CHECK(status <> 'OPEN' OR check_out_at IS NULL),
++    CHECK(status <> 'COMPLETED' OR check_out_at IS NOT NULL),
++    CHECK(status NOT IN ('REVIEW','VOID') OR length(trim(coalesce(review_reason,''))) > 0),
++    CHECK(check_in_event_id IS NULL OR check_out_event_id IS NULL OR check_in_event_id <> check_out_event_id),
++    CHECK((confirmed_at IS NULL AND confirmed_by IS NULL) OR
++      (confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL AND status = 'COMPLETED'))
++) STRICT;
++CREATE UNIQUE INDEX uq_employee_open_session ON attendance_records(employee_id)
++    WHERE check_out_at IS NULL AND status <> 'VOID';
++CREATE INDEX ix_records_employee_date ON attendance_records(employee_id, work_date, check_in_at);
++CREATE INDEX ix_records_branch_date ON attendance_records(branch_id, work_date);
++CREATE INDEX ix_records_review ON attendance_records(branch_id, status) WHERE status IN ('OPEN','REVIEW');
++
++CREATE TABLE attendance_event_reviews (
++    review_id TEXT PRIMARY KEY,
++    event_id TEXT NOT NULL REFERENCES attendance_events(event_id),
++    record_id TEXT REFERENCES attendance_records(record_id),
++    admin_id TEXT NOT NULL REFERENCES admin_users(admin_id),
++    resolution TEXT NOT NULL CHECK(resolution IN ('LINKED','IGNORED','REOPENED','NOTE')),
++    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++CREATE INDEX ix_event_reviews ON attendance_event_reviews(event_id, created_at);
++
++CREATE TABLE break_records (
++    break_id TEXT PRIMARY KEY,
++    record_id TEXT NOT NULL REFERENCES attendance_records(record_id),
++    start_at INTEGER,
++    end_at INTEGER,
++    duration_seconds INTEGER NOT NULL CHECK(duration_seconds > 0),
++    source TEXT NOT NULL CHECK(source IN ('MANUAL','TAG','CONFIRMED_SCHEDULE')),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK((start_at IS NULL AND end_at IS NULL) OR
++      (start_at IS NOT NULL AND end_at IS NOT NULL AND end_at > start_at
++       AND duration_seconds = end_at - start_at))
++) STRICT;
++CREATE INDEX ix_break_record ON break_records(record_id, start_at);
++
++CREATE TABLE employment_terms (
++    term_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    effective_from TEXT NOT NULL,
++    effective_to TEXT,
++    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
++    schedule_type TEXT NOT NULL CHECK(schedule_type IN ('FIXED','VARIABLE')),
++    weekly_contract_seconds INTEGER CHECK(weekly_contract_seconds IS NULL OR weekly_contract_seconds BETWEEN 0 AND 144000),
++    weekly_contract_days INTEGER CHECK(weekly_contract_days IS NULL OR weekly_contract_days BETWEEN 1 AND 7),
++    normal_worker_days_per_week INTEGER CHECK(normal_worker_days_per_week IS NULL OR normal_worker_days_per_week BETWEEN 1 AND 7),
++    week_start_weekday INTEGER NOT NULL DEFAULT 0 CHECK(week_start_weekday BETWEEN 0 AND 6),
++    weekly_rest_weekday INTEGER CHECK(weekly_rest_weekday IS NULL OR weekly_rest_weekday BETWEEN 0 AND 6),
++    note TEXT,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    daily_scheduled_seconds INTEGER CHECK(daily_scheduled_seconds IS NULL OR daily_scheduled_seconds BETWEEN 1 AND 86400),
++    daily_break_seconds INTEGER CHECK(daily_break_seconds IS NULL OR daily_break_seconds BETWEEN 0 AND 86399),
++    conditions_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(conditions_confirmed IN (0,1)),
++    UNIQUE(employee_id, effective_from),
++    CHECK(effective_to IS NULL OR effective_to > effective_from),
++    CHECK(schedule_type <> 'FIXED' OR (weekly_contract_seconds IS NOT NULL AND weekly_contract_days IS NOT NULL))
++) STRICT;
++
++CREATE TABLE work_schedules (
++    schedule_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    work_date TEXT NOT NULL,
++    start_at INTEGER NOT NULL,
++    end_at INTEGER NOT NULL,
++    planned_break_seconds INTEGER NOT NULL DEFAULT 0 CHECK(planned_break_seconds >= 0),
++    contracted_seconds INTEGER NOT NULL CHECK(contracted_seconds >= 0),
++    schedule_kind TEXT NOT NULL DEFAULT 'CONTRACTED' CHECK(schedule_kind IN ('CONTRACTED','EXTRA')),
++    status TEXT NOT NULL DEFAULT 'PLANNED' CHECK(status IN ('PLANNED','CANCELLED')),
++    note TEXT,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK(end_at > start_at),
++    CHECK(planned_break_seconds <= end_at - start_at),
++    CHECK(contracted_seconds <= end_at - start_at - planned_break_seconds),
++    CHECK(schedule_kind <> 'EXTRA' OR contracted_seconds = 0)
++) STRICT;
++CREATE INDEX ix_schedule_employee_date ON work_schedules(employee_id, work_date);
++
++-- Explicit daily assessment for absence/leave; no tag alone is not a confirmed absence.
++CREATE TABLE work_day_status (
++    day_status_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    work_date TEXT NOT NULL,
++    day_type TEXT NOT NULL CHECK(day_type IN ('CONTRACTED','EXTRA','OFF','WEEKLY_REST','HOLIDAY')),
++    attendance_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(attendance_status IN
++        ('PENDING','WORKED','ABSENT','APPROVED_LEAVE','PAID_LEAVE','NOT_REQUIRED','REVIEW')),
++    counts_as_attended INTEGER CHECK(counts_as_attended IN (0,1)),
++    reason TEXT,
++    reviewed_at INTEGER,
++    reviewed_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, work_date),
++    CHECK((reviewed_at IS NULL AND reviewed_by IS NULL) OR
++       (reviewed_at IS NOT NULL AND reviewed_by IS NOT NULL)),
++    CHECK(attendance_status NOT IN ('PENDING','REVIEW') OR counts_as_attended IS NULL)
++) STRICT;
++
++CREATE TABLE minimum_wages (
++    wage_rule_id TEXT PRIMARY KEY,
++    effective_from TEXT NOT NULL UNIQUE,
++    effective_to TEXT NOT NULL,
++    hourly_wage_krw INTEGER NOT NULL CHECK(hourly_wage_krw > 0),
++    source_url TEXT NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK(effective_to > effective_from)
++) STRICT;
++
++CREATE TABLE weekly_allowances (
++    allowance_id TEXT PRIMARY KEY,
++    employee_id TEXT NOT NULL REFERENCES employees(employee_id),
++    week_start TEXT NOT NULL,
++    week_end TEXT NOT NULL,
++    rest_date TEXT,
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    avg_contract_seconds INTEGER CHECK(avg_contract_seconds >= 0),
++    contracted_days INTEGER CHECK(contracted_days >= 0),
++    attended_days INTEGER CHECK(attended_days >= 0),
++    eligibility TEXT NOT NULL CHECK(eligibility IN ('ELIGIBLE','INELIGIBLE','REVIEW')),
++    paid_seconds INTEGER CHECK(paid_seconds >= 0),
++    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
++    amount_krw INTEGER CHECK(amount_krw >= 0),
++    rule_version TEXT NOT NULL,
++    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
++    reason TEXT NOT NULL,
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, week_start, revision),
++    CHECK(week_end = date(week_start,'+7 days')),
++    CHECK(rest_date IS NULL OR (rest_date >= week_start AND rest_date < week_end)),
++    CHECK(attended_days IS NULL OR contracted_days IS NULL OR attended_days <= contracted_days),
++    CHECK(eligibility <> 'ELIGIBLE' OR (paid_seconds IS NOT NULL AND hourly_wage_krw IS NOT NULL AND amount_krw IS NOT NULL)),
++    CHECK(eligibility <> 'INELIGIBLE' OR (paid_seconds IS 0 AND amount_krw IS 0)),
++    CHECK(eligibility <> 'REVIEW' OR amount_krw IS NULL)
++) STRICT;
++
++CREATE TABLE payroll (
++    payroll_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL,
++    employee_id TEXT NOT NULL,
++    period_start TEXT NOT NULL,
++    period_end TEXT NOT NULL,
++    revision INTEGER NOT NULL DEFAULT 1 CHECK(revision >= 1),
++    supersedes_payroll_id TEXT REFERENCES payroll(payroll_id),
++    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK(status IN ('DRAFT','FINAL')),
++    calc_rule_version TEXT NOT NULL,
++    input_snapshot_json TEXT NOT NULL CHECK(json_valid(input_snapshot_json)),
++    gross_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(gross_amount_krw >= 0),
++    deduction_amount_krw INTEGER NOT NULL DEFAULT 0 CHECK(deduction_amount_krw >= 0),
++    net_amount_krw INTEGER NOT NULL DEFAULT 0,
++    finalized_at INTEGER,
++    finalized_by TEXT REFERENCES admin_users(admin_id),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    UNIQUE(employee_id, period_start, period_end, revision),
++    UNIQUE(payroll_id, branch_id, employee_id),
++    FOREIGN KEY(employee_id, branch_id) REFERENCES employees(employee_id, branch_id),
++    CHECK(period_end > period_start),
++    CHECK(net_amount_krw = gross_amount_krw - deduction_amount_krw),
++    CHECK(net_amount_krw >= 0),
++    CHECK((status = 'DRAFT' AND finalized_at IS NULL AND finalized_by IS NULL)
++       OR (status = 'FINAL' AND finalized_at IS NOT NULL AND finalized_by IS NOT NULL)),
++    CHECK((revision = 1 AND supersedes_payroll_id IS NULL) OR
++       (revision > 1 AND supersedes_payroll_id IS NOT NULL))
++) STRICT;
++CREATE INDEX ix_payroll_employee_period ON payroll(employee_id, period_start, period_end);
++
++CREATE TABLE payroll_items (
++    item_id TEXT PRIMARY KEY,
++    payroll_id TEXT NOT NULL REFERENCES payroll(payroll_id),
++    item_type TEXT NOT NULL CHECK(item_type IN
++       ('BASE','WEEKLY_HOLIDAY','NIGHT_PREMIUM','OVERTIME_PREMIUM','HOLIDAY_PREMIUM','PAID_LEAVE','OTHER_EARNING','DEDUCTION','EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT')),
++    category TEXT NOT NULL CHECK(category IN ('EARNING','DEDUCTION')),
++    description TEXT NOT NULL,
++    source_record_id TEXT REFERENCES attendance_records(record_id),
++    source_allowance_id TEXT REFERENCES weekly_allowances(allowance_id),
++    units_seconds INTEGER CHECK(units_seconds >= 0),
++    hourly_wage_krw INTEGER CHECK(hourly_wage_krw > 0),
++    rate_basis_points INTEGER CHECK(rate_basis_points >= 0),
++    amount_krw INTEGER NOT NULL,
++    calculation_json TEXT NOT NULL CHECK(json_valid(calculation_json)),
++    CHECK((item_type IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'DEDUCTION')
++       OR (item_type NOT IN ('DEDUCTION','DEDUCTION_ADJUSTMENT') AND category = 'EARNING')),
++    CHECK(item_type IN ('EARNING_ADJUSTMENT','DEDUCTION_ADJUSTMENT') OR amount_krw >= 0),
++    CHECK(source_record_id IS NULL OR source_allowance_id IS NULL)
++) STRICT;
++CREATE INDEX ix_item_payroll ON payroll_items(payroll_id);
++
++CREATE TABLE audit_logs (
++    audit_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    admin_id TEXT REFERENCES admin_users(admin_id),
++    actor_type TEXT NOT NULL CHECK(actor_type IN ('ADMIN','SYSTEM')),
++    action TEXT NOT NULL,
++    target_table TEXT NOT NULL,
++    target_id TEXT NOT NULL,
++    before_json TEXT CHECK(before_json IS NULL OR json_valid(before_json)),
++    after_json TEXT CHECK(after_json IS NULL OR json_valid(after_json)),
++    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    CHECK((actor_type = 'ADMIN' AND admin_id IS NOT NULL) OR (actor_type = 'SYSTEM' AND admin_id IS NULL))
++) STRICT;
++CREATE INDEX ix_audit_target ON audit_logs(target_table, target_id, created_at);
++
++CREATE TABLE app_settings (
++    setting_key TEXT PRIMARY KEY,
++    value_json TEXT NOT NULL CHECK(json_valid(value_json)),
++    note TEXT,
++    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
++) STRICT;
++
++-- Reserved for Project B. No automatic enqueue or network activity in local-only v1.
++CREATE TABLE sync_outbox (
++    outbox_id TEXT PRIMARY KEY,
++    branch_id TEXT NOT NULL REFERENCES branches(branch_id),
++    entity_type TEXT NOT NULL,
++    entity_id TEXT NOT NULL,
++    entity_revision INTEGER NOT NULL CHECK(entity_revision >= 1),
++    operation TEXT NOT NULL CHECK(operation IN ('UPSERT','VOID')),
++    payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
++    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','SYNCED','FAILED','CONFLICT')),
++    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
++    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
++    next_attempt_at INTEGER,
++    synced_at INTEGER,
++    last_error TEXT,
++    UNIQUE(branch_id, entity_type, entity_id, entity_revision),
++    CHECK(status <> 'SYNCED' OR synced_at IS NOT NULL)
++) STRICT;
++CREATE INDEX ix_outbox_pending ON sync_outbox(status, next_attempt_at);
++
++-- Original event, review and audit records are append-only under normal SQL access.
++CREATE TRIGGER attendance_events_no_update BEFORE UPDATE ON attendance_events
++BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
++CREATE TRIGGER attendance_events_no_delete BEFORE DELETE ON attendance_events
++BEGIN SELECT RAISE(ABORT,'RFID raw event is immutable'); END;
++CREATE TRIGGER event_reviews_no_update BEFORE UPDATE ON attendance_event_reviews
++BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
++CREATE TRIGGER event_reviews_no_delete BEFORE DELETE ON attendance_event_reviews
++BEGIN SELECT RAISE(ABORT,'event review is immutable'); END;
++CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_logs
++BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
++CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_logs
++BEGIN SELECT RAISE(ABORT,'audit log is immutable'); END;
++
++-- Keep payroll inputs and final snapshots. Corrections use a new payroll revision.
++CREATE TRIGGER payroll_final_no_update BEFORE UPDATE ON payroll WHEN OLD.status = 'FINAL'
++BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
++CREATE TRIGGER payroll_final_no_delete BEFORE DELETE ON payroll WHEN OLD.status = 'FINAL'
++BEGIN SELECT RAISE(ABORT,'final payroll is immutable'); END;
++CREATE TRIGGER payroll_draft_insert BEFORE INSERT ON payroll WHEN NEW.status <> 'DRAFT'
++BEGIN SELECT RAISE(ABORT,'create payroll as DRAFT first'); END;
++CREATE TRIGGER payroll_item_no_insert BEFORE INSERT ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = NEW.payroll_id AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_item_no_update BEFORE UPDATE ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id IN (OLD.payroll_id,NEW.payroll_id) AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_item_no_delete BEFORE DELETE ON payroll_items
++WHEN EXISTS(SELECT 1 FROM payroll WHERE payroll_id = OLD.payroll_id AND status = 'FINAL')
++BEGIN SELECT RAISE(ABORT,'final payroll items are immutable'); END;
++CREATE TRIGGER payroll_validate_final BEFORE UPDATE OF status ON payroll
++WHEN NEW.status = 'FINAL'
++BEGIN
++  SELECT CASE WHEN NEW.gross_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'EARNING'),0)
++       OR NEW.deduction_amount_krw <> coalesce((SELECT sum(amount_krw) FROM payroll_items WHERE payroll_id = NEW.payroll_id AND category = 'DEDUCTION'),0)
++    THEN RAISE(ABORT,'payroll totals do not match items') END;
++  SELECT CASE WHEN NEW.revision > 1 AND NOT EXISTS(
++    SELECT 1 FROM payroll p WHERE p.payroll_id = NEW.supersedes_payroll_id AND p.employee_id = NEW.employee_id
++      AND p.branch_id = NEW.branch_id AND p.period_start = NEW.period_start AND p.period_end = NEW.period_end
++      AND p.revision = NEW.revision-1 AND p.status = 'FINAL')
++    THEN RAISE(ABORT,'invalid prior final payroll revision') END;
++END;
++
++-- Stable identity and non-overlapping effective date intervals.
++CREATE TRIGGER cards_identity_no_update BEFORE UPDATE ON rfid_cards
++WHEN OLD.uid <> NEW.uid OR OLD.branch_id <> NEW.branch_id
++BEGIN SELECT RAISE(ABORT,'create a new physical card for a different UID'); END;
++CREATE TRIGGER assignment_identity_no_update BEFORE UPDATE ON card_assignments
++WHEN OLD.card_id <> NEW.card_id OR OLD.employee_id <> NEW.employee_id OR OLD.branch_id <> NEW.branch_id
++  OR OLD.assigned_at <> NEW.assigned_at OR OLD.returned_at IS NOT NULL
++BEGIN SELECT RAISE(ABORT,'card assignment history is immutable after return'); END;
++CREATE TRIGGER assignment_valid_insert BEFORE INSERT ON card_assignments
++BEGIN
++  SELECT CASE WHEN NEW.returned_at IS NULL AND NOT EXISTS(
++    SELECT 1 FROM rfid_cards c JOIN employees e ON e.branch_id=c.branch_id
++       WHERE c.card_id=NEW.card_id AND e.employee_id=NEW.employee_id
++       AND c.status='ENABLED' AND e.status='ACTIVE')
++    THEN RAISE(ABORT,'active employee and enabled card required') END;
++  SELECT CASE WHEN EXISTS(SELECT 1 FROM card_assignments a
++    WHERE (a.card_id=NEW.card_id OR a.employee_id=NEW.employee_id)
++      AND NEW.assigned_at < coalesce(a.returned_at,9223372036854775807)
++      AND a.assigned_at < coalesce(NEW.returned_at,9223372036854775807))
++    THEN RAISE(ABORT,'assignment periods overlap') END;
++END;
++CREATE TRIGGER cards_close_assignment_first BEFORE UPDATE OF status ON rfid_cards
++WHEN NEW.status IN ('LOST','RETIRED') AND EXISTS(SELECT 1 FROM card_assignments WHERE card_id=OLD.card_id AND returned_at IS NULL)
++BEGIN SELECT RAISE(ABORT,'return assignment before retiring or losing card'); END;
++CREATE TRIGGER employee_close_assignment_first BEFORE UPDATE OF status ON employees
++WHEN NEW.status='RESIGNED' AND EXISTS(SELECT 1 FROM card_assignments WHERE employee_id=OLD.employee_id AND returned_at IS NULL)
++BEGIN SELECT RAISE(ABORT,'return assignment before resignation'); END;
++
++CREATE TRIGGER employment_terms_overlap_insert BEFORE INSERT ON employment_terms
++WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id
++  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
++  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
++BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
++CREATE TRIGGER employment_terms_overlap_update BEFORE UPDATE ON employment_terms
++WHEN EXISTS(SELECT 1 FROM employment_terms t WHERE t.employee_id=NEW.employee_id AND t.term_id<>OLD.term_id
++  AND NEW.effective_from < coalesce(t.effective_to,'9999-12-31')
++  AND t.effective_from < coalesce(NEW.effective_to,'9999-12-31'))
++BEGIN SELECT RAISE(ABORT,'employment term periods overlap'); END;
++CREATE TRIGGER minimum_wage_overlap_insert BEFORE INSERT ON minimum_wages
++WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
++BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
++CREATE TRIGGER minimum_wage_overlap_update BEFORE UPDATE ON minimum_wages
++WHEN EXISTS(SELECT 1 FROM minimum_wages w WHERE w.wage_rule_id<>OLD.wage_rule_id
++  AND NEW.effective_from<w.effective_to AND w.effective_from<NEW.effective_to)
++BEGIN SELECT RAISE(ABORT,'minimum wage periods overlap'); END;
++
++-- Sessions may cross midnight, but cannot overlap for the same employee.
++CREATE TRIGGER attendance_no_overlap_insert BEFORE INSERT ON attendance_records
++WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
++  WHERE r.employee_id=NEW.employee_id AND r.status<>'VOID'
++  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
++  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
++BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
++CREATE TRIGGER attendance_no_overlap_update BEFORE UPDATE ON attendance_records
++WHEN NEW.status<>'VOID' AND EXISTS(SELECT 1 FROM attendance_records r
++  WHERE r.employee_id=NEW.employee_id AND r.record_id<>OLD.record_id AND r.status<>'VOID'
++  AND NEW.check_in_at<coalesce(r.check_out_at,9223372036854775807)
++  AND r.check_in_at<coalesce(NEW.check_out_at,9223372036854775807))
++BEGIN SELECT RAISE(ABORT,'employee attendance sessions overlap'); END;
++CREATE TRIGGER attendance_no_delete BEFORE DELETE ON attendance_records
++BEGIN SELECT RAISE(ABORT,'void attendance rather than deleting'); END;
++CREATE TRIGGER attendance_identity_guard BEFORE UPDATE ON attendance_records
++WHEN OLD.employee_id<>NEW.employee_id OR OLD.branch_id<>NEW.branch_id
++BEGIN SELECT RAISE(ABORT,'void incorrect employee record and create replacement'); END;
++CREATE TRIGGER attendance_confirmed_edit_guard BEFORE UPDATE ON attendance_records
++WHEN OLD.confirmed_at IS NOT NULL AND (
++  NEW.work_date<>OLD.work_date OR NEW.check_in_at<>OLD.check_in_at OR NEW.check_out_at IS NOT OLD.check_out_at
++  OR NEW.check_in_event_id IS NOT OLD.check_in_event_id OR NEW.check_out_event_id IS NOT OLD.check_out_event_id
++  OR NEW.status<>OLD.status)
++BEGIN SELECT RAISE(ABORT,'unconfirm before changing confirmed attendance'); END;
++
++-- Breaks must fit within their closed session and cannot overlap when timed.
++CREATE TRIGGER break_validate_insert BEFORE INSERT ON break_records
++BEGIN
++  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
++    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
++    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
++    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id),0)<=r.check_out_at-r.check_in_at)
++    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
++  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
++    WHERE b.record_id=NEW.record_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
++    THEN RAISE(ABORT,'timed breaks overlap') END;
++END;
++CREATE TRIGGER break_validate_update BEFORE UPDATE ON break_records
++BEGIN
++  SELECT CASE WHEN OLD.record_id<>NEW.record_id THEN RAISE(ABORT,'break record cannot change session') END;
++  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=NEW.record_id
++    AND r.confirmed_at IS NULL AND r.status<>'VOID' AND r.check_out_at IS NOT NULL
++    AND (NEW.start_at IS NULL OR (NEW.start_at>=r.check_in_at AND NEW.end_at<=r.check_out_at))
++    AND NEW.duration_seconds+coalesce((SELECT sum(duration_seconds) FROM break_records WHERE record_id=NEW.record_id AND break_id<>OLD.break_id),0)<=r.check_out_at-r.check_in_at)
++    THEN RAISE(ABORT,'break exceeds session or session is not editable') END;
++  SELECT CASE WHEN NEW.start_at IS NOT NULL AND EXISTS(SELECT 1 FROM break_records b
++    WHERE b.record_id=NEW.record_id AND b.break_id<>OLD.break_id AND b.start_at IS NOT NULL AND NEW.start_at<b.end_at AND b.start_at<NEW.end_at)
++    THEN RAISE(ABORT,'timed breaks overlap') END;
++END;
++CREATE TRIGGER break_validate_delete BEFORE DELETE ON break_records
++WHEN EXISTS(SELECT 1 FROM attendance_records r WHERE r.record_id=OLD.record_id AND r.confirmed_at IS NOT NULL)
++BEGIN SELECT RAISE(ABORT,'unconfirm before changing breaks'); END;
++CREATE TRIGGER attendance_break_bounds_update BEFORE UPDATE OF check_in_at,check_out_at ON attendance_records
++WHEN EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id)
++BEGIN
++  SELECT CASE WHEN NEW.check_out_at IS NULL
++     OR NEW.check_out_at-NEW.check_in_at < (SELECT sum(duration_seconds) FROM break_records WHERE record_id=OLD.record_id)
++     OR EXISTS(SELECT 1 FROM break_records b WHERE b.record_id=OLD.record_id AND b.start_at IS NOT NULL
++          AND (b.start_at<NEW.check_in_at OR b.end_at>NEW.check_out_at))
++  THEN RAISE(ABORT,'existing breaks no longer fit revised session') END;
++END;
++
++CREATE TRIGGER attendance_event_link_insert BEFORE INSERT ON attendance_records
++BEGIN
++  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
++    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
++  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
++    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
++END;
++CREATE TRIGGER payroll_item_source_insert BEFORE INSERT ON payroll_items
++BEGIN
++  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
++    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
++  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
++    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
++END;
++
++CREATE TRIGGER attendance_event_link_update BEFORE UPDATE ON attendance_records
++BEGIN
++  SELECT CASE WHEN NEW.check_in_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_in_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_IN')
++    THEN RAISE(ABORT,'check-in evidence does not match employee or direction') END;
++  SELECT CASE WHEN NEW.check_out_event_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_events ev JOIN card_assignments a ON a.assignment_id=ev.assignment_id
++      WHERE ev.event_id=NEW.check_out_event_id AND a.employee_id=NEW.employee_id AND ev.outcome='CHECK_OUT')
++    THEN RAISE(ABORT,'check-out evidence does not match employee or direction') END;
++END;
++CREATE TRIGGER payroll_item_source_update BEFORE UPDATE ON payroll_items
++BEGIN
++  SELECT CASE WHEN NEW.source_record_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM attendance_records r JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE r.record_id=NEW.source_record_id AND r.employee_id=p.employee_id AND r.branch_id=p.branch_id)
++    THEN RAISE(ABORT,'payroll attendance source belongs to another employee or branch') END;
++  SELECT CASE WHEN NEW.source_allowance_id IS NOT NULL AND NOT EXISTS(
++    SELECT 1 FROM weekly_allowances w JOIN payroll p ON p.payroll_id=NEW.payroll_id
++      WHERE w.allowance_id=NEW.source_allowance_id AND w.employee_id=p.employee_id)
++    THEN RAISE(ABORT,'payroll weekly allowance source belongs to another employee') END;
++END;
++
++-- Net time is derived; no duplicate stored duration that could become stale.
++CREATE VIEW v_attendance_summary AS
++SELECT r.record_id, r.branch_id, r.employee_id, e.employee_code, e.name AS employee_name,
++ r.work_date, r.check_in_at, r.check_out_at, r.status, r.confirmed_at,
++ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at END AS gross_seconds,
++ coalesce(b.break_seconds,0) AS break_seconds,
++ CASE WHEN r.check_out_at IS NULL THEN NULL ELSE r.check_out_at-r.check_in_at-coalesce(b.break_seconds,0) END AS worked_seconds,
++ coalesce(b.untimed_breaks,0) AS untimed_breaks,
++ r.revision
++FROM attendance_records r JOIN employees e ON e.employee_id=r.employee_id
++LEFT JOIN (SELECT record_id, sum(duration_seconds) AS break_seconds,
++ sum(CASE WHEN start_at IS NULL THEN 1 ELSE 0 END) AS untimed_breaks FROM break_records GROUP BY record_id) b
++ ON b.record_id=r.record_id;
++
++CREATE VIEW v_card_registry AS
++SELECT c.card_id,c.branch_id,c.uid,c.card_number,c.status AS card_status,
++ a.assignment_id,e.employee_id,e.name,e.phone,e.status AS employee_status,
++ CASE WHEN c.status<>'ENABLED' THEN c.status
++      WHEN a.assignment_id IS NULL THEN 'AVAILABLE'
++      WHEN e.status<>'ACTIVE' THEN 'EMPLOYEE_INACTIVE'
++      ELSE 'ASSIGNED' END AS display_status
++FROM rfid_cards c LEFT JOIN card_assignments a ON a.card_id=c.card_id AND a.returned_at IS NULL
++LEFT JOIN employees e ON e.employee_id=a.employee_id;
++
++CREATE VIEW v_latest_final_payroll AS
++SELECT p.* FROM payroll p WHERE p.status='FINAL'
++AND NOT EXISTS(SELECT 1 FROM payroll q WHERE q.employee_id=p.employee_id
++ AND q.period_start=p.period_start AND q.period_end=p.period_end
++ AND q.status='FINAL' AND q.revision>p.revision);
++
++INSERT INTO minimum_wages(wage_rule_id,effective_from,effective_to,hourly_wage_krw,source_url) VALUES
++ ('b93cf0ef-7891-47ee-a301-2e115b754160','2026-01-01','2027-01-01',10320,'https://www.law.go.kr/flDownload.do?flSeq=155278071'),
++ ('b93cf0ef-7891-47ee-a301-2e115b754161','2027-01-01','2028-01-01',10700,'https://www.law.go.kr/LSW/flDownload.do?flSeq=167847381');
++
++INSERT INTO app_settings(setting_key,value_json,note) VALUES
++ ('duplicate_window_seconds','3','Per UID, initial default'),
++ ('review_session_max_seconds','57600','16-hour anomaly threshold, not a legal limit'),
++ ('backup_retention_days','30','Backup rotation only; not legal data retention'),
++ ('timezone','"Asia/Seoul"','Local display and work date'),
++ ('sync_enabled','false','Project B not connected');
++
++
++-- Administrator role extension (fresh EMPTY DB).
++ALTER TABLE admin_users ADD COLUMN role TEXT NOT NULL DEFAULT 'ADMIN' CHECK(role IN ('SUPER_ADMIN','ADMIN'));
++
++ALTER TABLE admin_users ADD COLUMN deleted_at INTEGER CHECK(deleted_at IS NULL OR deleted_at>=0);
++
++ALTER TABLE admin_users ADD COLUMN deleted_by TEXT REFERENCES admin_users(admin_id);
++
++CREATE UNIQUE INDEX ux_single_super_admin ON admin_users(role)
++       WHERE role='SUPER_ADMIN';
++
++CREATE TRIGGER tr_admin_role_insert BEFORE INSERT ON admin_users
++       BEGIN
++         SELECT CASE WHEN EXISTS(SELECT 1 FROM admin_users
++           WHERE admin_id=NEW.admin_id OR username=NEW.username COLLATE NOCASE)
++           THEN RAISE(ABORT,'Administrator identity is reserved') END;
++         SELECT CASE WHEN NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL
++           THEN RAISE(ABORT,'New administrator cannot be deleted') END;
++         SELECT CASE WHEN NEW.role='SUPER_ADMIN' AND (NEW.is_active<>1 OR
++           EXISTS(SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN'))
++           THEN RAISE(ABORT,'Single active super administrator required') END;
++         SELECT CASE WHEN NEW.role='ADMIN' AND NOT EXISTS(
++           SELECT 1 FROM admin_users WHERE role='SUPER_ADMIN' AND is_active=1)
++           THEN RAISE(ABORT,'Register super administrator first') END;
++       END;
++
++CREATE TRIGGER tr_admin_role_update BEFORE UPDATE ON admin_users
++       BEGIN
++         SELECT CASE WHEN NEW.role<>OLD.role
++           THEN RAISE(ABORT,'Administrator role is immutable') END;
++         SELECT CASE WHEN NEW.admin_id<>OLD.admin_id
++           THEN RAISE(ABORT,'Administrator identity is immutable') END;
++         SELECT CASE WHEN OLD.role='SUPER_ADMIN' AND
++           (NEW.is_active<>1 OR NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL)
++           THEN RAISE(ABORT,'Super administrator is protected') END;
++         SELECT CASE WHEN OLD.deleted_at IS NOT NULL AND (
++           NEW.deleted_at IS NOT OLD.deleted_at OR NEW.deleted_by IS NOT OLD.deleted_by
++           OR NEW.is_active<>0 OR NEW.username IS NOT OLD.username
++           OR NEW.password_hash IS NOT OLD.password_hash OR NEW.display_name IS NOT OLD.display_name)
++           THEN RAISE(ABORT,'Deleted administrator is immutable') END;
++         SELECT CASE WHEN (NEW.deleted_at IS NULL)<>(NEW.deleted_by IS NULL)
++           OR (NEW.deleted_at IS NOT NULL AND (NEW.is_active<>0 OR NOT EXISTS(
++               SELECT 1 FROM admin_users WHERE admin_id=NEW.deleted_by
++                AND role='SUPER_ADMIN' AND is_active=1)))
++           THEN RAISE(ABORT,'Invalid administrator deletion state') END;
++       END;
++
++CREATE TRIGGER tr_admin_no_delete BEFORE DELETE ON admin_users
++       BEGIN
++         SELECT RAISE(ABORT,'Physical administrator deletion is prohibited');
++       END;
++
++-- Employee extension (fresh EMPTY DB).
++ALTER TABLE employees ADD COLUMN position TEXT
++       CHECK(position IS NULL OR (length(trim(position)) BETWEEN 1 AND 80));
++
++ALTER TABLE employees ADD COLUMN revision INTEGER NOT NULL DEFAULT 1
++       CHECK(revision >= 1);
++
++CREATE UNIQUE INDEX ux_employee_branch_code_nocase
++       ON employees(branch_id, employee_code COLLATE NOCASE);
++
++CREATE INDEX ix_employee_branch_status_name
++       ON employees(branch_id, status, name, employee_id);
++
++CREATE TRIGGER tr_employee_v3_validate_insert BEFORE INSERT ON employees
++        WHEN (
++    length(trim(NEW.employee_code)) NOT BETWEEN 1 AND 64
++    OR NEW.employee_code <> trim(NEW.employee_code)
++    OR length(trim(NEW.name)) NOT BETWEEN 1 AND 100
++    OR length(NEW.hired_on) <> 10 OR NEW.hired_on < '0001-01-01'
++    OR date(NEW.hired_on, '+0 days') IS NOT NEW.hired_on
++    OR (NEW.resigned_on IS NOT NULL AND (
++        length(NEW.resigned_on) <> 10 OR NEW.resigned_on < '0001-01-01'
++        OR date(NEW.resigned_on, '+0 days') IS NOT NEW.resigned_on
++        OR NEW.resigned_on < NEW.hired_on))
++) OR NEW.revision <> 1
++        OR EXISTS(SELECT 1 FROM employees WHERE employee_id=NEW.employee_id
++           OR (branch_id=NEW.branch_id AND employee_code=NEW.employee_code COLLATE NOCASE))
++        BEGIN SELECT RAISE(ABORT,'Invalid employee data'); END;
++
++CREATE TRIGGER tr_employee_v3_validate_update BEFORE UPDATE ON employees
++        WHEN (
++    length(trim(NEW.employee_code)) NOT BETWEEN 1 AND 64
++    OR NEW.employee_code <> trim(NEW.employee_code)
++    OR length(trim(NEW.name)) NOT BETWEEN 1 AND 100
++    OR length(NEW.hired_on) <> 10 OR NEW.hired_on < '0001-01-01'
++    OR date(NEW.hired_on, '+0 days') IS NOT NEW.hired_on
++    OR (NEW.resigned_on IS NOT NULL AND (
++        length(NEW.resigned_on) <> 10 OR NEW.resigned_on < '0001-01-01'
++        OR date(NEW.resigned_on, '+0 days') IS NOT NEW.resigned_on
++        OR NEW.resigned_on < NEW.hired_on))
++)
++        BEGIN SELECT RAISE(ABORT,'Invalid employee data'); END;
++
++CREATE TRIGGER tr_employee_v3_identity_revision BEFORE UPDATE ON employees
++       WHEN NEW.employee_id IS NOT OLD.employee_id OR NEW.branch_id IS NOT OLD.branch_id
++         OR NEW.created_at IS NOT OLD.created_at OR NEW.revision <> OLD.revision + 1
++       BEGIN SELECT RAISE(ABORT,'Employee identity is immutable; increment revision'); END;
++
++ALTER TABLE employees ADD COLUMN workplace_code TEXT
++       CHECK(workplace_code IS NULL OR workplace_code IN ('SS_GN1','SS_GN2','BT_GN1','BT_GN2'));
++ALTER TABLE employees ADD COLUMN deleted_at INTEGER CHECK(deleted_at IS NULL OR deleted_at > 0);
++ALTER TABLE employees ADD COLUMN deleted_by TEXT REFERENCES admin_users(admin_id);
++CREATE INDEX ix_employee_visible ON employees(branch_id,deleted_at,employee_code);
++CREATE TRIGGER tr_employee_v4_insert BEFORE INSERT ON employees
++       WHEN NEW.deleted_at IS NOT NULL OR NEW.deleted_by IS NOT NULL
++       BEGIN SELECT RAISE(ABORT,'New employee cannot be deleted'); END;
++CREATE TRIGGER tr_employee_v4_delete_state BEFORE UPDATE ON employees
++       WHEN OLD.deleted_at IS NOT NULL OR OLD.deleted_by IS NOT NULL
++         OR ((NEW.deleted_at IS NULL) <> (NEW.deleted_by IS NULL))
++         OR (NEW.deleted_at IS NOT NULL AND (
++              NEW.status='ACTIVE'
++              OR NOT EXISTS (SELECT 1 FROM admin_users WHERE admin_id=NEW.deleted_by AND is_active=1 AND deleted_at IS NULL)
++              OR EXISTS (SELECT 1 FROM attendance_records WHERE branch_id=OLD.branch_id
++                         AND employee_id=OLD.employee_id AND check_out_at IS NULL AND status<>'VOID')
++              OR EXISTS (SELECT 1 FROM card_assignments WHERE branch_id=OLD.branch_id
++                         AND employee_id=OLD.employee_id AND returned_at IS NULL)))
++       BEGIN SELECT RAISE(ABORT,'Invalid employee deletion state'); END;
++CREATE TRIGGER tr_employee_v4_no_delete BEFORE DELETE ON employees
++       BEGIN SELECT RAISE(ABORT,'Physical employee deletion prohibited'); END;
++
++CREATE TRIGGER tr_employment_conditions_insert BEFORE INSERT ON employment_terms
++        WHEN ((NEW.daily_scheduled_seconds IS NULL) <> (NEW.daily_break_seconds IS NULL))
++ OR (NEW.daily_scheduled_seconds IS NOT NULL AND
++    (NEW.conditions_confirmed<>1 OR NEW.daily_break_seconds>=NEW.daily_scheduled_seconds
++     OR NEW.weekly_contract_days IS NULL OR NEW.weekly_contract_seconds IS NULL
++     OR NEW.weekly_contract_seconds<>(NEW.daily_scheduled_seconds-NEW.daily_break_seconds)*NEW.weekly_contract_days))
++ OR (NEW.conditions_confirmed=1 AND
++    (((NEW.weekly_contract_seconds IS NULL) <> (NEW.weekly_contract_days IS NULL))
++     OR (NEW.weekly_contract_seconds IS NOT NULL AND NEW.weekly_contract_seconds<=0)))
++        BEGIN SELECT RAISE(ABORT,'Invalid employment conditions'); END;
++
++CREATE TRIGGER tr_employment_conditions_update BEFORE UPDATE ON employment_terms
++        WHEN ((NEW.daily_scheduled_seconds IS NULL) <> (NEW.daily_break_seconds IS NULL))
++ OR (NEW.daily_scheduled_seconds IS NOT NULL AND
++    (NEW.conditions_confirmed<>1 OR NEW.daily_break_seconds>=NEW.daily_scheduled_seconds
++     OR NEW.weekly_contract_days IS NULL OR NEW.weekly_contract_seconds IS NULL
++     OR NEW.weekly_contract_seconds<>(NEW.daily_scheduled_seconds-NEW.daily_break_seconds)*NEW.weekly_contract_days))
++ OR (NEW.conditions_confirmed=1 AND
++    (((NEW.weekly_contract_seconds IS NULL) <> (NEW.weekly_contract_days IS NULL))
++     OR (NEW.weekly_contract_seconds IS NOT NULL AND NEW.weekly_contract_seconds<=0)))
++        BEGIN SELECT RAISE(ABORT,'Invalid employment conditions'); END;
++
++ALTER TABLE employment_terms ADD COLUMN work_weekday_mask INTEGER CHECK(work_weekday_mask IS NULL OR work_weekday_mask BETWEEN 1 AND 127);
++
++ALTER TABLE employment_terms ADD COLUMN work_start_minute INTEGER CHECK(work_start_minute IS NULL OR work_start_minute BETWEEN 0 AND 1439);
++
++ALTER TABLE employment_terms ADD COLUMN work_end_minute INTEGER CHECK(work_end_minute IS NULL OR work_end_minute BETWEEN 1 AND 2878);
++
++ALTER TABLE employment_terms ADD COLUMN break_start_minute INTEGER CHECK(break_start_minute IS NULL OR break_start_minute BETWEEN 0 AND 2878);
++
++ALTER TABLE employment_terms ADD COLUMN break_end_minute INTEGER CHECK(break_end_minute IS NULL OR break_end_minute BETWEEN 1 AND 2878);
++
++CREATE TRIGGER tr_contract_schedule_insert BEFORE INSERT ON employment_terms
++        WHEN (NEW.work_weekday_mask IS NOT NULL OR NEW.work_start_minute IS NOT NULL OR NEW.work_end_minute IS NOT NULL OR NEW.break_start_minute IS NOT NULL OR NEW.break_end_minute IS NOT NULL) AND (
++ NEW.schedule_type <> 'FIXED' OR NEW.conditions_confirmed <> 1
++ OR NEW.work_weekday_mask IS NULL OR NEW.work_start_minute IS NULL OR NEW.work_end_minute IS NULL
++ OR NEW.work_end_minute <= NEW.work_start_minute OR NEW.work_end_minute >= NEW.work_start_minute + 1440
++ OR ((NEW.break_start_minute IS NULL) <> (NEW.break_end_minute IS NULL))
++ OR (NEW.break_start_minute IS NOT NULL AND
++    (NEW.break_start_minute < NEW.work_start_minute OR NEW.break_end_minute > NEW.work_end_minute
++     OR NEW.break_end_minute <= NEW.break_start_minute))
++ OR NEW.weekly_contract_days IS NOT (((NEW.work_weekday_mask >> 0) & 1)+((NEW.work_weekday_mask >> 1) & 1)+((NEW.work_weekday_mask >> 2) & 1)+((NEW.work_weekday_mask >> 3) & 1)+((NEW.work_weekday_mask >> 4) & 1)+((NEW.work_weekday_mask >> 5) & 1)+((NEW.work_weekday_mask >> 6) & 1))
++ OR NEW.daily_scheduled_seconds IS NOT ((NEW.work_end_minute-NEW.work_start_minute)*60)
++ OR NEW.daily_break_seconds IS NOT (coalesce(NEW.break_end_minute-NEW.break_start_minute,0)*60)
++ OR NEW.weekly_contract_seconds IS NOT ((NEW.daily_scheduled_seconds-NEW.daily_break_seconds)*NEW.weekly_contract_days)
++)
++        BEGIN SELECT RAISE(ABORT,'Invalid contract schedule details'); END;
++
++CREATE TRIGGER tr_contract_schedule_update BEFORE UPDATE ON employment_terms
++        WHEN (NEW.work_weekday_mask IS NOT NULL OR NEW.work_start_minute IS NOT NULL OR NEW.work_end_minute IS NOT NULL OR NEW.break_start_minute IS NOT NULL OR NEW.break_end_minute IS NOT NULL) AND (
++ NEW.schedule_type <> 'FIXED' OR NEW.conditions_confirmed <> 1
++ OR NEW.work_weekday_mask IS NULL OR NEW.work_start_minute IS NULL OR NEW.work_end_minute IS NULL
++ OR NEW.work_end_minute <= NEW.work_start_minute OR NEW.work_end_minute >= NEW.work_start_minute + 1440
++ OR ((NEW.break_start_minute IS NULL) <> (NEW.break_end_minute IS NULL))
++ OR (NEW.break_start_minute IS NOT NULL AND
++    (NEW.break_start_minute < NEW.work_start_minute OR NEW.break_end_minute > NEW.work_end_minute
++     OR NEW.break_end_minute <= NEW.break_start_minute))
++ OR NEW.weekly_contract_days IS NOT (((NEW.work_weekday_mask >> 0) & 1)+((NEW.work_weekday_mask >> 1) & 1)+((NEW.work_weekday_mask >> 2) & 1)+((NEW.work_weekday_mask >> 3) & 1)+((NEW.work_weekday_mask >> 4) & 1)+((NEW.work_weekday_mask >> 5) & 1)+((NEW.work_weekday_mask >> 6) & 1))
++ OR NEW.daily_scheduled_seconds IS NOT ((NEW.work_end_minute-NEW.work_start_minute)*60)
++ OR NEW.daily_break_seconds IS NOT (coalesce(NEW.break_end_minute-NEW.break_start_minute,0)*60)
++ OR NEW.weekly_contract_seconds IS NOT ((NEW.daily_scheduled_seconds-NEW.daily_break_seconds)*NEW.weekly_contract_days)
++)
++        BEGIN SELECT RAISE(ABORT,'Invalid contract schedule details'); END;
++
++PRAGMA user_version = 6;
++COMMIT;
+--- a/app/database/schema_versions.py
++++ b/app/database/schema_versions.py
+@@ -1,9 +1,10 @@
+ """Attendance schema compatibility and administrator security versions."""
++from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
+ LEGACY_SCHEMA_VERSION = 1
+ ADMIN_ROLE_SCHEMA_VERSION = 2
+-CURRENT_SCHEMA_VERSION = 5
+-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4, 5})
+-ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4, 5})
++CURRENT_SCHEMA_VERSION = 6
++SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4, 5, 6})
++ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4, 5, 6})
+ ADMIN_ROLE_COLUMNS = frozenset({"role", "deleted_at", "deleted_by"})
+ ROLE_OBJECTS = frozenset({
+     ("index", "ux_single_super_admin"),
+@@ -58,7 +59,8 @@
+             (version in ROLE_SCHEMA_VERSIONS and role_schema_complete(conn)
+              and (version < 3 or employee_schema_complete(conn))
+              and (version < 4 or profile_schema_complete(conn))
+-             and (version < 5 or conditions_schema_complete(conn))))
++             and (version < 5 or conditions_schema_complete(conn))
++             and (version < 6 or schedule_schema_complete(conn))))
+ 
+ 
+ CONDITION_COLUMNS = frozenset({"daily_scheduled_seconds", "daily_break_seconds", "conditions_confirmed"})
+@@ -68,3 +70,12 @@
+ 
+ def conditions_schema_complete(conn):
+     return _complete(conn, "employment_terms", CONDITION_COLUMNS, CONDITION_OBJECTS)
++
++
++SCHEDULE_COLUMNS = frozenset(SCHEDULE_DETAIL_FIELDS)
++SCHEDULE_OBJECTS = frozenset({("trigger", "tr_contract_schedule_insert"),
++                              ("trigger", "tr_contract_schedule_update")})
++
++
++def schedule_schema_complete(conn):
++    return _complete(conn, "employment_terms", SCHEDULE_COLUMNS, SCHEDULE_OBJECTS)
+--- a/app/gui/employment_term_policy.py
++++ b/app/gui/employment_term_policy.py
+@@ -7,6 +7,8 @@
+ from datetime import date, timedelta
+ import re
+ 
++from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS, weekday_label
++from app.services.contract_schedule_policy import parse_fixed_schedule
+ from app.models.employment_term import EmploymentTermInput, EmploymentTermValidationError
+ from app.services.employment_term_policy import MAX_SQLITE_INT, normalize_term, term_date
+ 
+@@ -180,6 +182,19 @@
+     schedule = next((k for k, v in SCHEDULE_LABELS.items() if v == values["schedule_type"]), None)
+     if schedule is None:
+         raise EmploymentTermValidationError("schedule_type", "고정근무 또는 변동근무를 선택하세요.")
++    if values.get("schedule_details"):
++        if schedule != "FIXED":
++            raise EmploymentTermValidationError("schedule_type", "근무 요일·시각은 고정근무에만 적용됩니다.")
++        result = parse_fixed_schedule(values["work_weekday_mask"], values["work_start_minute"],
++                                      values["work_end_minute"], values["break_start_minute"],
++                                      values["break_end_minute"])
++        if values["week_start_weekday"] not in WEEKDAYS or values["weekly_rest_weekday"] not in ("", *WEEKDAYS):
++            raise EmploymentTermValidationError("week_start_weekday", "기준 요일을 확인하세요.")
++        return dict(schedule_type=schedule, conditions_confirmed=1,
++                    normal_worker_days_per_week=parse_days(values["normal_worker_days_per_week"], "normal_worker_days_per_week"),
++                    week_start_weekday=WEEKDAYS.index(values["week_start_weekday"]),
++                    weekly_rest_weekday=WEEKDAYS.index(values["weekly_rest_weekday"]) if values["weekly_rest_weekday"] else None,
++                    **result)
+     days = parse_days(values["weekly_contract_days"], "weekly_contract_days")
+     normal = parse_days(values["normal_worker_days_per_week"], "normal_worker_days_per_week")
+     gross = breaks = None
+@@ -197,7 +212,8 @@
+                 weekly_contract_seconds=seconds, normal_worker_days_per_week=normal,
+                 week_start_weekday=WEEKDAYS.index(values["week_start_weekday"]),
+                 weekly_rest_weekday=WEEKDAYS.index(values["weekly_rest_weekday"]) if values["weekly_rest_weekday"] else None,
+-                daily_scheduled_seconds=gross, daily_break_seconds=breaks, conditions_confirmed=1)
++                daily_scheduled_seconds=gross, daily_break_seconds=breaks, conditions_confirmed=1,
++                **dict.fromkeys(SCHEDULE_DETAIL_FIELDS))
+ 
+ 
+ def condition_label(term):
+@@ -209,7 +225,8 @@
+ def weekly_label(term):
+     if not term.weekly_conditions_ready:
+         return "미확정"
+-    return f"{duration_label(term.weekly_contract_seconds)} / {term.weekly_contract_days}일"
++    days = weekday_label(term.work_weekday_mask) if term.work_weekday_mask is not None else f"{term.weekly_contract_days}일"
++    return f"{duration_label(term.weekly_contract_seconds)} / {days}"
+ 
+ 
+ def daily_label(term):
+--- a/app/gui/pages/employment_terms.py
++++ b/app/gui/pages/employment_terms.py
+@@ -1,4 +1,4 @@
+-"""Employee contract editor with a shared change/renewal form (STEP 19.14.1)."""
++"""Employee contract editor with a shared change/renewal form (STEP 19.14.2)."""
+ import tkinter as tk
+ from tkinter import ttk
+ 
+@@ -14,6 +14,8 @@
+ )
+ from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS, NOTE_INK, BLUE
+ from app.infrastructure.system_clock import today_kst
++from app.models.contract_schedule import clock_label, weekday_label
++from app.services.contract_schedule_policy import parse_fixed_schedule
+ from app.models.auth import AuthError
+ from app.models.employment_term import (
+     EmploymentTermError, EmploymentTermUnavailable, EmploymentTermConflict,
+@@ -32,7 +34,7 @@
+ CONDITIONS_COLUMNS = (
+     *COLUMNS[:4],
+     TableColumn("schedule", "근무 유형", 100, 80),
+-    TableColumn("weekly", "주 소정시간 / 일수", 145, 100),
++    TableColumn("weekly", "주 소정시간 / 일수·요일", 245, 145),
+     TableColumn("daily", "일 순근무 / 휴게", 155, 100),
+     COLUMNS[-1],
+ )
+@@ -47,11 +49,12 @@
+ class EmploymentTermForm(tk.Frame):
+     """Ephemeral fields, no DB/session ownership. The parent manages saves."""
+ 
+-    def __init__(self, parent, theme, *, employee, mode, original, save, cancel, before_calendar, supports_conditions=False):
++    def __init__(self, parent, theme, *, employee, mode, original, save, cancel, before_calendar, supports_conditions=False, supports_schedule_details=False):
+         super().__init__(parent, bg=WHITE, highlightthickness=1, highlightbackground="#DCE3ED")
+         self.mode, self.original, self.employee = mode, original, employee
+         self.saving = False
+         self.supports_conditions = supports_conditions
++        self.supports_schedule_details = supports_schedule_details
+         self._combined = supports_conditions and mode in REVISION_OPTIONS
+         self._period_drafts = {}
+         self.revision_choice = self.revision_box = None
+@@ -133,7 +136,10 @@
+         self.indefinite_box.grid(row=4,column=1,sticky="w",pady=(0,4))
+         self.sync_end_state()
+         if supports_conditions:
+-            self._build_conditions(body, theme, original)
++            if supports_schedule_details:
++                self._build_schedule_conditions(body, theme, original)
++            else:
++                self._build_conditions(body, theme, original)
+             self._bind_scroll(body)
+         self.note = label(self, theme, self._hint(), font="small", fg=NOTE_INK, bg=WHITE, wraplength=460)
+         self.note.grid(row=3,column=0,sticky="ew",padx=14,pady=(8,2))
+@@ -305,6 +311,207 @@
+                 result = ""
+             values["weekly_contract_seconds"].set(result)
+ 
++
++    def _build_schedule_conditions(self, body, theme, original):
++        """Detailed fixed pattern; variable and legacy contracts keep their own summary input."""
++        def old(key, default=""):
++            value = getattr(original, key, None)
++            return default if value is None else str(value)
++
++        confirmed = bool(original and original.conditions_confirmed)
++        mask = getattr(original, "work_weekday_mask", None)
++        self._legacy_fixed = bool(original and original.schedule_type == "FIXED" and mask is None)
++        self._legacy_details = tk.BooleanVar(self, value=not self._legacy_fixed)
++        self.uniform = tk.BooleanVar(self, bool(original and original.daily_scheduled_seconds is not None))
++        values = {
++            "schedule_type": SCHEDULE_LABELS.get(original.schedule_type, "") if confirmed else "",
++            "weekly_contract_seconds": duration_label(original.weekly_contract_seconds) if original else "",
++            "weekly_contract_days": old("weekly_contract_days"),
++            "normal_worker_days_per_week": old("normal_worker_days_per_week"),
++            "week_start_weekday": WEEKDAYS[original.week_start_weekday] if original else WEEKDAYS[0],
++            "weekly_rest_weekday": WEEKDAYS[original.weekly_rest_weekday] if original and original.weekly_rest_weekday is not None else "",
++            "daily_scheduled_seconds": duration_label(original.daily_scheduled_seconds) if original else "",
++            "daily_break_seconds": duration_label(original.daily_break_seconds) if original and original.daily_break_seconds is not None else "00:00",
++        }
++        for key in ("work_start_minute", "work_end_minute", "break_start_minute", "break_end_minute"):
++            values[key] = clock_label(getattr(original, key, None), annotate=False)
++        self.condition_values = {k: tk.StringVar(self, value=v) for k, v in values.items()}
++        self.weekday_vars = [tk.BooleanVar(self, value=bool((mask or 0) & (1 << i))) for i in range(7)]
++
++        section = tk.Frame(body, bg=WHITE)
++        section.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(12, 4))
++        section.columnconfigure(1, weight=1)
++        label(section, theme, "근로조건 설정", font="section", bg=WHITE).grid(row=0, column=0, columnspan=2, sticky="w")
++        label(section, theme, "근무 유형 *", bg=WHITE).grid(row=1, column=0, sticky="w", padx=(0, 12), pady=5)
++        self.fields["schedule_type"] = combobox(section, theme, values=tuple(SCHEDULE_LABELS.values()),
++                                                textvariable=self.condition_values["schedule_type"])
++        self.fields["schedule_type"].grid(row=1, column=1, sticky="ew", pady=5)
++        self.schedule_hint = label(section, theme, "", font="small", fg=MUTED, bg=WHITE, wraplength=425)
++        self.schedule_hint.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 4))
++        self.schedule_hint.bind("<Configure>", lambda e: self.schedule_hint.configure(wraplength=max(120, e.width-2)))
++        self.legacy_box = checkbutton(section, "기존 계약에 정상 근무 요일·시각 등록",
++                                      variable=self._legacy_details)
++        self.legacy_box.grid(row=3, column=0, columnspan=2, sticky="w")
++
++        self.fixed_panel = panel(section)
++        self.fixed_panel.grid(row=4, column=0, columnspan=2, sticky="ew", pady=4)
++        self.fixed_panel.columnconfigure(0, weight=1)
++        label(self.fixed_panel, theme, "고정근무 · 정상 근무일", font="section", bg=WHITE).grid(row=0,column=0,sticky="w",padx=10,pady=(10,4))
++        weekdays = tk.Frame(self.fixed_panel, bg=WHITE)
++        weekdays.grid(row=1, column=0, sticky="ew", padx=10)
++        self.weekday_boxes = []
++        for i, name in enumerate(WEEKDAYS):
++            w = checkbutton(weekdays, name, variable=self.weekday_vars[i])
++            w.grid(row=0,column=i,sticky="w",padx=(0,5))
++            self.weekday_boxes.append(w)
++        self.fields["work_weekday_mask"] = self.weekday_boxes[0]
++        self.day_summary = label(self.fixed_panel, theme, "", fg=BLUE, font="body", bg=WHITE)
++        self.day_summary.grid(row=2,column=0,sticky="w",padx=10,pady=(4,8))
++
++        clocks = tk.Frame(self.fixed_panel,bg=WHITE)
++        clocks.grid(row=3,column=0,sticky="ew",padx=10)
++        clocks.columnconfigure(1,weight=1)
++        clocks.columnconfigure(3,weight=1)
++        for row, title, left, right in (
++            (0, "근무 시간 * (HH:MM)", "work_start_minute", "work_end_minute"),
++            (2, "일 휴게 구간 (HH:MM)", "break_start_minute", "break_end_minute"),
++        ):
++            label(clocks, theme, title, bg=WHITE).grid(row=row,column=0,columnspan=4,sticky="w",pady=(5,2))
++            label(clocks, theme, "시작", fg=MUTED,bg=WHITE).grid(row=row+1,column=0,sticky="w",padx=(0,4))
++            label(clocks, theme, "종료", fg=MUTED,bg=WHITE).grid(row=row+1,column=2,sticky="w",padx=(10,4))
++            for col, key in ((1,left),(3,right)):
++                self.fields[key] = entry(clocks,theme,textvariable=self.condition_values[key],width=8)
++                self.fields[key].grid(row=row+1,column=col,sticky="ew",pady=3)
++        label(self.fixed_panel,theme,"휴게 없음: 두 칸을 모두 비워두세요. 종료 시각이 이르면 익일로 계산합니다.",
++              font="small",fg=MUTED,bg=WHITE,wraplength=420).grid(row=4,column=0,sticky="w",padx=10,pady=4)
++        self.clock_summary = label(self.fixed_panel,theme,"",font="small",fg=BLUE,bg=WHITE,wraplength=420)
++        self.clock_summary.grid(row=5,column=0,sticky="w",padx=10,pady=(0,5))
++        totals = tk.Frame(self.fixed_panel,bg=WHITE)
++        totals.grid(row=6,column=0,sticky="ew",padx=10,pady=(2,10))
++        totals.columnconfigure(1,weight=1)
++        self.calculated = {}
++        for i, (key, caption) in enumerate((
++            ("daily_scheduled_seconds","일 근무시간 (휴게 포함)"),
++            ("daily_break_seconds","일 휴게시간"),
++            ("daily_net_seconds","일 순근로시간"),
++            ("weekly_contract_seconds","주 순근로시간"),
++        )):
++            label(totals,theme,caption,bg=WHITE,fg=MUTED).grid(row=i,column=0,sticky="w",pady=2,padx=(0,12))
++            widget=label(totals,theme,"—",font="section" if i==3 else "body",fg=BLUE,bg=WHITE)
++            widget.grid(row=i,column=1,sticky="w",pady=2)
++            self.calculated[key]=widget
++        self.schedule_error = label(self.fixed_panel,theme,"",font="small",fg=DANGER,bg=WHITE,wraplength=420)
++        self.schedule_error.grid(row=7,column=0,sticky="ew",padx=10,pady=(0,6))
++
++        self.summary_panel = panel(section)
++        self.summary_panel.grid(row=5,column=0,columnspan=2,sticky="ew",pady=4)
++        self.summary_panel.columnconfigure(1,weight=1)
++        self.summary_title=label(self.summary_panel,theme,"",font="section",bg=WHITE)
++        self.summary_title.grid(row=0,column=0,columnspan=2,sticky="w",padx=10,pady=(10,5))
++        self.summary_hint=label(self.summary_panel,theme,"",font="small",fg=MUTED,bg=WHITE,wraplength=425)
++        self.summary_hint.grid(row=1,column=0,columnspan=2,sticky="ew",padx=10)
++        checkbutton(self.summary_panel,"매 근무일 동일 시간·휴게 적용 (주 시간 자동 계산)",
++                    variable=self.uniform).grid(row=2,column=0,columnspan=2,sticky="w",padx=10,pady=4)
++        items = (
++            ("weekly_contract_days", "주 소정근로일수", ("", "1","2","3","4","5","6","7")),
++            ("daily_scheduled_seconds", "일 근무시간 (휴게 포함)", None),
++            ("daily_break_seconds", "일 휴게시간 (HH:MM)", None),
++            ("weekly_contract_seconds", "주 순근로시간 (HH:MM)", None),
++        )
++        for i,(key,caption,choices) in enumerate(items,3):
++            label(self.summary_panel,theme,caption,bg=WHITE).grid(row=i,column=0,sticky="w",padx=10,pady=4)
++            widget = (entry(self.summary_panel,theme,textvariable=self.condition_values[key],width=12) if choices is None
++                      else combobox(self.summary_panel,theme,values=choices,textvariable=self.condition_values[key],width=12))
++            self.fields[key]=widget
++            widget.grid(row=i,column=1,sticky="ew",padx=(0,10),pady=4)
++
++        reference = panel(section)
++        reference.grid(row=6,column=0,columnspan=2,sticky="ew",pady=(7,0))
++        reference.columnconfigure(1,weight=1)
++        label(reference,theme,"주간 산정 기준",font="section",bg=WHITE).grid(row=0,column=0,columnspan=2,sticky="w",padx=10,pady=(10,4))
++        label(reference,theme,"통상근로자 기준은 직원 본인의 정상 근무일수와 별개입니다.",
++              font="small",fg=MUTED,bg=WHITE,wraplength=425).grid(row=1,column=0,columnspan=2,sticky="w",padx=10)
++        for i,(key,caption,choices) in enumerate((
++            ("normal_worker_days_per_week","통상근로자 주 근무일수",("", "1","2","3","4","5","6","7")),
++            ("week_start_weekday","주 시작 요일",WEEKDAYS),
++            ("weekly_rest_weekday","주휴일 (미지정 가능)",("", *WEEKDAYS)),
++        ),2):
++            label(reference,theme,caption,bg=WHITE).grid(row=i,column=0,sticky="w",padx=10,pady=4)
++            widget=combobox(reference,theme,values=choices,textvariable=self.condition_values[key],width=12)
++            self.fields[key]=widget
++            widget.grid(row=i,column=1,sticky="ew",padx=(0,10),pady=4)
++
++        for key,var in self.condition_values.items():
++            if key != "weekly_contract_seconds":
++                var.trace_add("write",self._sync_schedule_conditions)
++        for var in (*self.weekday_vars,self.uniform,self._legacy_details):
++            var.trace_add("write",self._sync_schedule_conditions)
++        self._sync_schedule_conditions()
++
++    def _weekday_mask(self):
++        return sum(1 << i for i,var in enumerate(self.weekday_vars) if var.get())
++
++    def _details_enabled(self):
++        return (self.condition_values["schedule_type"].get() == "고정근무"
++                and (not self._legacy_fixed or self._legacy_details.get()))
++
++    def _sync_schedule_conditions(self, *_):
++        values = self.condition_values
++        schedule = values["schedule_type"].get()
++        fixed = schedule == "고정근무"
++        detailed = self._details_enabled()
++        self.schedule_hint.configure(text=(
++            "고정근무: 매주 같은 요일과 근무·휴게 시각을 적용합니다." if fixed else
++            "변동근무: 계약상 주 시간·일수 설정. 날짜별 달력은 STEP 19.14.2.7에서 연동합니다."
++            if schedule == "변동근무" else "근무 유형을 선택하세요."))
++        if fixed and self._legacy_fixed:
++            self.legacy_box.grid()
++        else:
++            self.legacy_box.grid_remove()
++        if detailed:
++            self.summary_panel.grid_remove()
++            self.fixed_panel.grid()
++            mask = self._weekday_mask()
++            self.day_summary.configure(text="주 " + weekday_label(mask) if mask else "정상 근무 요일을 선택하세요.")
++            try:
++                data = parse_fixed_schedule(mask, *(values[k].get() for k in (
++                    "work_start_minute","work_end_minute","break_start_minute","break_end_minute")))
++            except EmploymentTermValidationError as exc:
++                for widget in self.calculated.values():
++                    widget.configure(text="—")
++                self.schedule_error.configure(text=str(exc))
++                self.clock_summary.configure(text="")
++                return
++            for key,widget in self.calculated.items():
++                value = (data["daily_scheduled_seconds"] - data["daily_break_seconds"]
++                         if key == "daily_net_seconds" else data[key])
++                widget.configure(text=duration_label(value))
++            work = "근무 " + clock_label(data["work_start_minute"]) + " ~ " + clock_label(data["work_end_minute"])
++            rest = ("휴게 없음" if data["break_start_minute"] is None else
++                    "휴게 " + clock_label(data["break_start_minute"]) + " ~ " + clock_label(data["break_end_minute"]))
++            self.clock_summary.configure(text=work + "  /  " + rest)
++            self.schedule_error.configure(text="")
++        else:
++            self.fixed_panel.grid_remove()
++            self.summary_panel.grid()
++            self.summary_title.configure(text="기존 고정근무 요약" if fixed else "변동근무 · 계약 기준")
++            self.summary_hint.configure(text=(
++                "기존 v5 계약에 요일·시각 정보가 없습니다. 필요하면 위 체크박스를 선택하여 등록하세요." if fixed else
++                "계약상 주 소정근로시간과 일수를 입력하세요. 아직 미정이라면 두 항목을 비워둘 수 있습니다."))
++            uniform = self.uniform.get()
++            for key in ("daily_scheduled_seconds","daily_break_seconds"):
++                self.fields[key].state(["!disabled" if uniform else "disabled"])
++            self.fields["weekly_contract_seconds"].state(["disabled" if uniform else "!disabled"])
++            if uniform:
++                try:
++                    days = parse_days(values["weekly_contract_days"].get(),"weekly_contract_days")
++                    gross = parse_duration(values["daily_scheduled_seconds"].get(),"daily_scheduled_seconds")
++                    breaks = parse_duration(values["daily_break_seconds"].get(),"daily_break_seconds")
++                    result = duration_label((gross-breaks)*days) if days is not None and gross > breaks else ""
++                except EmploymentTermValidationError:
++                    result = ""
++                values["weekly_contract_seconds"].set(result)
++
+     def sync_end_state(self):
+         fixed = self.mode == "change"
+         if fixed:
+@@ -328,20 +535,26 @@
+     def data(self):
+         if self._combined and self.revision_choice.get() != REVISION_OPTIONS[self.mode]:
+             raise EmploymentTermValidationError("term", "변경 유형을 다시 선택하세요.")
++        conditions = None
++        if self.supports_conditions:
++            conditions = {**{k: v.get() for k, v in self.condition_values.items()},
++                          "uniform": self.uniform.get()}
++            if self.supports_schedule_details:
++                conditions.update(schedule_details=self._details_enabled(), work_weekday_mask=self._weekday_mask())
+         return prepare_term(self.mode, original=self.original,
+                             wage=self.values["hourly_wage_krw"].get(),
+                             start=self.values["effective_from"].get(),
+                             last_day=self.values["effective_to"].get(),
+                             indefinite=self.indefinite.get(),
+-                            conditions=({**{k: v.get() for k,v in self.condition_values.items()},
+-                                         "uniform": self.uniform.get()} if self.supports_conditions else None))
++                            conditions=conditions)
+ 
+     def set_error(self, message="", field=None):
+         self.error.configure(text=message)
+         for key, widget in self.fields.items():
+             set_invalid(widget, key == field)
+         if field in self.fields and not self.fields[field].instate(["disabled"]):
+-            self.fields[field].focus_set()
++            if self.fields[field].winfo_ismapped():
++                self.fields[field].focus_set()
+ 
+     def close_calendars(self):
+         for picker in self.pickers:
+@@ -360,6 +573,10 @@
+             for mode, name in var.trace_info():
+                 var.trace_remove(mode, name)
+             var.set("")
++        if self.supports_schedule_details:
++            for var in (*self.weekday_vars, self.uniform, self._legacy_details):
++                for mode, name in var.trace_info():
++                    var.trace_remove(mode, name)
+         self.condition_values.clear()
+         super().destroy()
+ 
+@@ -517,6 +734,10 @@
+             detail=f"{start_label(current.effective_from)} ~ {end_label(current.effective_to)} · 기준일 {view.as_of}"
+             if view.supports_conditions:
+                 detail+=f"\n{condition_label(current)} · 주 {weekly_label(current)} · 일 {daily_label(current)}"
++                if current.work_weekday_mask is not None:
++                    detail+=f"\n근무 {clock_label(current.work_start_minute)} ~ {clock_label(current.work_end_minute)}"
++                    if current.break_start_minute is not None:
++                        detail+=f" · 휴게 {clock_label(current.break_start_minute)} ~ {clock_label(current.break_end_minute)}"
+         self.summary_detail.configure(text=detail)
+         rows=[]
+         tags={}
+@@ -548,7 +769,8 @@
+             return False
+         self.form=EmploymentTermForm(self,self.theme,employee=self._overview.employee,
+                                      mode=mode,original=original,save=self.save,cancel=self.cancel,
+-                                     before_calendar=self._before_calendar, supports_conditions=self._overview.supports_conditions)
++                                     before_calendar=self._before_calendar, supports_conditions=self._overview.supports_conditions,
++                                     supports_schedule_details=self._overview.supports_schedule_details)
+         self.list_panel.grid_remove()
+         self.form.grid(row=0,column=0,sticky="nsew" if self._overview.supports_conditions else "new")
+         self.form.fields["hourly_wage_krw"].focus_set()
+@@ -634,6 +856,10 @@
+             if form.supports_conditions is True:
+                 weekly=duration_label(data.weekly_contract_seconds) or "미지정"
+                 prompt+=f"\n{SCHEDULE_LABELS[data.schedule_type]} · 주 {weekly} / {data.weekly_contract_days or '미지정'}일"
++                if data.work_weekday_mask is not None:
++                    prompt += f"\n정상 근무: {weekday_label(data.work_weekday_mask)} · {clock_label(data.work_start_minute)} ~ {clock_label(data.work_end_minute)}"
++                    if data.break_start_minute is not None:
++                        prompt += f"\n휴게: {clock_label(data.break_start_minute)} ~ {clock_label(data.break_end_minute)}"
+             if not confirm_save(form,self.theme,prompt):
+                 return False
+             # Modal confirmation may have processed a logout or navigation.
+--- /dev/null
++++ b/app/models/contract_schedule.py
+@@ -0,0 +1,21 @@
++"""Contract-level uniform fixed work schedule; times are minutes from work date."""
++SCHEDULE_DETAIL_FIELDS = (
++    "work_weekday_mask", "work_start_minute", "work_end_minute",
++    "break_start_minute", "break_end_minute",
++)
++WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
++
++
++def weekday_label(mask):
++    if type(mask) is not int or not 1 <= mask <= 127:
++        return "요일 미등록"
++    days = [name for i, name in enumerate(WEEKDAYS) if mask & (1 << i)]
++    return f"{len(days)}일 · " + " / ".join(days)
++
++
++def clock_label(value, *, annotate=True):
++    if type(value) is not int or not 0 <= value < 2880:
++        return ""
++    day, minute = divmod(value, 1440)
++    h, m = divmod(minute, 60)
++    return ("익일 " if day and annotate else "") + f"{h:02d}:{m:02d}"
+--- a/app/models/employment_term.py
++++ b/app/models/employment_term.py
+@@ -22,6 +22,13 @@
+     daily_scheduled_seconds: int | None = None
+     daily_break_seconds: int | None = None
+     conditions_confirmed: int = 0
++    # Mon=bit 0, Sun=bit 6. End/break minutes may extend into next day.
++    # All NULL means no clock/weekday details were recorded (legacy contracts).
++    work_weekday_mask: int | None = None
++    work_start_minute: int | None = None
++    work_end_minute: int | None = None
++    break_start_minute: int | None = None
++    break_end_minute: int | None = None
+ 
+ 
+ @dataclass(frozen=True)
+@@ -42,6 +49,13 @@
+     daily_scheduled_seconds: int | None = None
+     daily_break_seconds: int | None = None
+     conditions_confirmed: int = 0
++    # Mon=bit 0, Sun=bit 6. End/break minutes may extend into next day.
++    # All NULL means no clock/weekday details were recorded (legacy contracts).
++    work_weekday_mask: int | None = None
++    work_start_minute: int | None = None
++    work_end_minute: int | None = None
++    break_start_minute: int | None = None
++    break_end_minute: int | None = None
+ 
+     @property
+     def daily_net_seconds(self):
+@@ -49,7 +63,13 @@
+                 if self.daily_scheduled_seconds is not None and self.daily_break_seconds is not None else None)
+ 
+     @property
++    def has_schedule_details(self):
++        return self.work_weekday_mask is not None
++
++    @property
+     def recurring_pattern_enabled(self):
++        # Legacy flag means a fixed contract, not that concrete weekdays exist.
++        # STEP 22 must also check has_schedule_details before generating dates.
+         return self.conditions_confirmed == 1 and self.schedule_type == "FIXED"
+ 
+     @property
+@@ -78,6 +98,7 @@
+     current: EmploymentTerm | None
+     current_review_required: bool = False
+     supports_conditions: bool = False
++    supports_schedule_details: bool = False
+ 
+ 
+ class EmploymentTermError(Exception):
+--- a/app/repositories/audit_repository.py
++++ b/app/repositories/audit_repository.py
+@@ -7,6 +7,7 @@
+ import json
+ from uuid import uuid4
+ 
++from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
+ from app.models.audit import AuditActor, AuditLog
+ from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
+ 
+@@ -81,14 +82,16 @@
+         if table == "admin_users" and schema_version(self.conn) in ROLE_SCHEMA_VERSIONS:
+             rule = spec("admin_id", "is_active role deleted_at deleted_by",
+                         "username display_name password_hash", scope="NULL")
+-        if table == "employees" and schema_version(self.conn) in (3, 4, 5):
++        if table == "employees" and schema_version(self.conn) in (3, 4, 5, 6):
+             rule = spec("employee_id", "hired_on resigned_on status", "employee_code name phone position")
+-            if schema_version(self.conn) in (4, 5):
++            if schema_version(self.conn) in (4, 5, 6):
+                 rule = spec("employee_id", "hired_on resigned_on status workplace_code deleted_at deleted_by",
+                             "employee_code name phone position")
+-        if table == "employment_terms" and schema_version(self.conn) == 5:
++        if table == "employment_terms" and schema_version(self.conn) >= 5:
+             rule = TargetSpec(rule.pk, rule.fields + ("daily_scheduled_seconds", "daily_break_seconds", "conditions_confirmed"),
+                               rule.private, rule.join, rule.scope)
++        if table == "employment_terms" and schema_version(self.conn) >= 6:
++            rule = TargetSpec(rule.pk, rule.fields + SCHEDULE_DETAIL_FIELDS, rule.private, rule.join, rule.scope)
+         cols = rule.fields + rule.private
+         select = ", ".join("t." + field for field in cols)
+         # rule, table and field names are all from the static registry above.
+--- a/app/repositories/dashboard_repository.py
++++ b/app/repositories/dashboard_repository.py
+@@ -14,7 +14,7 @@
+         # Each subquery is correlated only to the authenticated branch.
+         # DISTINCT is intentional: multiple shifts on the same civil day count
+         # one employee, including checkouts from yesterday's overnight shift.
+-        visible = " AND e.deleted_at IS NULL" if schema_version(self.conn) in (4, 5) else ""
++        visible = " AND e.deleted_at IS NULL" if schema_version(self.conn) in (4, 5, 6) else ""
+         row = self.conn.execute(f"""
+             SELECT b.branch_code, b.name,
+               (SELECT count(*) FROM employees e
+--- a/app/repositories/employee_repository.py
++++ b/app/repositories/employee_repository.py
+@@ -8,7 +8,7 @@
+ class EmployeeRepository:
+     def __init__(self, conn: sqlite3.Connection) -> None:
+         self.conn = conn
+-        self.profile = schema_version(conn) in (4, 5)
++        self.profile = schema_version(conn) in (4, 5, 6)
+ 
+     def get_employee(
+         self, branch_id: str, employee_id: str
+--- a/app/repositories/employment_term_repository.py
++++ b/app/repositories/employment_term_repository.py
+@@ -1,10 +1,10 @@
+ """Branch-scoped employment_terms persistence. No commits or auth bypasses.
+ 
+-The repository accepts v4/v5 connections. The caller owns authentication and
++The repository accepts v4/v5/v6 connections. The caller owns authentication and
+ the transaction. Reads include deleted employees' terms for historical
+ consumers; writes always require a visible employee.
+ """
+-from app.database.schema_versions import schema_version, CONDITION_COLUMNS
++from app.database.schema_versions import schema_version, CONDITION_COLUMNS, SCHEDULE_COLUMNS
+ from app.models.employment_term import (
+     EmploymentTerm, EmploymentTermPage, EmploymentTermConflict,
+     EmploymentTermNotFound, EmploymentTermUnavailable,
+@@ -20,11 +20,18 @@
+ class EmploymentTermRepository:
+     def __init__(self, conn):
+         self.conn = conn
+-        fields = tuple(f for f in _FIELDS if schema_version(conn) >= 5 or f not in CONDITION_COLUMNS)
++        version = schema_version(conn)
++        fields = tuple(f for f in _FIELDS
++                       if (version >= 5 or f not in CONDITION_COLUMNS)
++                       and (version >= 6 or f not in SCHEDULE_COLUMNS))
+         self._select = "SELECT " + ",".join("t." + f for f in fields) + " FROM employment_terms t JOIN employees e ON e.employee_id=t.employee_id"
+         self._input_fields = tuple(f for f in _INPUT_FIELDS if f in fields)
+ 
+     def _check_data_version(self, data):
++        if "work_weekday_mask" not in self._input_fields and any(
++            getattr(data, key) is not None for key in SCHEDULE_COLUMNS
++        ):
++            raise EmploymentTermUnavailable("요일·근무 시각 저장에는 v6 DB 마이그레이션이 필요합니다.")
+         if "conditions_confirmed" not in self._input_fields and (
+             data.conditions_confirmed or data.daily_scheduled_seconds is not None or data.daily_break_seconds is not None
+         ):
+--- a/app/services/admin_audit_query.py
++++ b/app/services/admin_audit_query.py
+@@ -11,6 +11,7 @@
+ from uuid import UUID
+ 
+ from app.database.connection import get_connection
++from app.models.contract_schedule import clock_label, weekday_label
+ from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
+ from app.infrastructure.system_clock import KST, local_datetime, today_kst
+ from app.models.audit import AuditActor
+@@ -73,6 +74,8 @@
+     "week_start_weekday": "주 시작 요일", "weekly_rest_weekday": "주휴일",
+     "daily_scheduled_seconds": "일 근무시간 (휴게 포함)", "daily_break_seconds": "일 휴게시간",
+     "conditions_confirmed": "근무조건 확인", "note": "메모 (값 비공개)",
++    "work_weekday_mask": "정상 근무 요일", "work_start_minute": "근무 시작",
++    "work_end_minute": "근무 종료", "break_start_minute": "휴게 시작", "break_end_minute": "휴게 종료",
+ }
+ PAGE_SIZE = 100
+ 
+@@ -293,6 +296,11 @@
+             fields.append(TERM_FIELD_LABELS[key] + ": " + ("월","화","수","목","금","토","일")[value])
+         elif key in obj and value is None:
+             fields.append(TERM_FIELD_LABELS[key] + ": 미지정")
++    if "work_weekday_mask" in obj:
++        fields.append("정상 근무 요일: " + weekday_label(obj["work_weekday_mask"]))
++    for key in ("work_start_minute","work_end_minute","break_start_minute","break_end_minute"):
++        if key in obj:
++            fields.append(TERM_FIELD_LABELS[key] + ": " + (clock_label(obj[key]) or "미지정"))
+     employee_id = _id(obj.get("employee_id"))
+     if employee_id != "—":
+         fields.append("직원 ID: " + employee_id)
+--- /dev/null
++++ b/app/services/contract_schedule_policy.py
+@@ -0,0 +1,70 @@
++"""Validate and calculate contract schedule details without Tkinter or SQL."""
++import re
++from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
++from app.models.employment_term import EmploymentTermValidationError
++
++
++def _error(field, message):
++    raise EmploymentTermValidationError(field, message)
++
++
++def parse_clock(value, field):
++    if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value.strip()):
++        _error(field, "시각을 HH:MM 형식으로 입력하세요. (00:00~23:59)")
++    h, m = map(int, value.split(":"))
++    return h * 60 + m
++
++
++def fixed_totals(mask, start, end, break_start=None, break_end=None):
++    if type(mask) is not int or not 1 <= mask <= 127:
++        _error("work_weekday_mask", "정상 근무 요일을 한 개 이상 선택하세요.")
++    if type(start) is not int or not 0 <= start < 1440:
++        _error("work_start_minute", "출근 예정 시각을 확인하세요.")
++    if type(end) is not int or not start < end < start + 1440:
++        _error("work_end_minute", "근무시간은 0시간보다 길고 24시간보다 짧아야 합니다.")
++    if (break_start is None) != (break_end is None):
++        _error("break_end_minute", "휴게 시작·종료 시각을 모두 입력하세요.")
++    if break_start is not None:
++        if type(break_start) is not int or not start <= break_start < end:
++            _error("break_start_minute", "휴게 시작 시각은 근무시간 안에 있어야 합니다.")
++        if type(break_end) is not int or not break_start < break_end <= end:
++            _error("break_end_minute", "휴게 종료 시각은 휴게 시작 후 근무 종료 이전이어야 합니다.")
++    gross = (end - start) * 60
++    breaks = 0 if break_start is None else (break_end - break_start) * 60
++    if breaks >= gross:
++        _error("break_end_minute", "휴게시간은 전체 근무시간보다 짧아야 합니다.")
++    days = mask.bit_count()
++    weekly = (gross - breaks) * days
++    if weekly > 144000:
++        _error("weekly_contract_seconds", "주 소정근로시간은 기존 계약 기준인 40시간을 초과할 수 없습니다.")
++    return dict(daily_scheduled_seconds=gross, daily_break_seconds=breaks,
++                weekly_contract_days=days, weekly_contract_seconds=weekly)
++
++
++def parse_fixed_schedule(mask, start_text, end_text, break_start_text="", break_end_text=""):
++    start = parse_clock(start_text, "work_start_minute")
++    end = parse_clock(end_text, "work_end_minute")
++    if end < start:
++        end += 1440
++    if not isinstance(break_start_text, str) or not isinstance(break_end_text, str):
++        _error("break_start_minute", "휴게 시각을 HH:MM 형식으로 입력하세요.")
++    bstart = None if not break_start_text.strip() else parse_clock(break_start_text, "break_start_minute")
++    bend = None if not break_end_text.strip() else parse_clock(break_end_text, "break_end_minute")
++    if bstart is not None and bstart < start:
++        bstart += 1440
++    if bend is not None and bstart is not None:
++        if bend < bstart:
++            bend += 1440
++    return dict(zip(SCHEDULE_DETAIL_FIELDS, (mask, start, end, bstart, bend))) | fixed_totals(mask, start, end, bstart, bend)
++
++
++def validate_schedule_details(data):
++    values = tuple(getattr(data, key) for key in SCHEDULE_DETAIL_FIELDS)
++    if all(value is None for value in values):
++        return
++    if data.schedule_type != "FIXED" or data.conditions_confirmed != 1:
++        _error("schedule_type", "요일별 시각은 확정된 고정근무에만 등록할 수 있습니다.")
++    totals = fixed_totals(*values)
++    for key, value in totals.items():
++        if getattr(data, key) != value:
++            _error(key, "요일 및 근무·휴게 시각으로 산정한 시간과 일치하지 않습니다.")
+--- a/app/services/employee_service.py
++++ b/app/services/employee_service.py
+@@ -32,9 +32,9 @@
+     @contextmanager
+     def _scope(self, *, write=False):
+         with self._access.authorized_connection(write=write) as (conn, session):
+-            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (3, 4, 5) or not employee_schema_complete(conn):
++            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (3, 4, 5, 6) or not employee_schema_complete(conn):
+                 raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v3)이 필요합니다.")
+-            if (self._require_profile or schema_version(conn) in (4, 5)) and (schema_version(conn) not in (4, 5) or not profile_schema_complete(conn)):
++            if (self._require_profile or schema_version(conn) in (4, 5, 6)) and (schema_version(conn) not in (4, 5, 6) or not profile_schema_complete(conn)):
+                 raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
+             try:
+                 yield EmployeeRepository(conn), session
+--- a/app/services/employment_term_policy.py
++++ b/app/services/employment_term_policy.py
+@@ -5,6 +5,8 @@
+ from app.models.employment_term import (
+     EmploymentTermInput, EmploymentTermValidationError, SCHEDULE_TYPES,
+ )
++from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
++from app.services.contract_schedule_policy import validate_schedule_details
+ from app.models.employee import EmployeeValidationError
+ from app.services.employee_policy import text, iso_date
+ 
+@@ -71,6 +73,7 @@
+             raise EmploymentTermValidationError("daily_break_seconds", "휴게시간은 일별 근무시간보다 짧아야 합니다.")
+         if days is None or seconds != (gross - breaks) * days:
+             raise EmploymentTermValidationError("weekly_contract_seconds", "주 소정근로시간은 일별 순근무시간 × 주 소정근로일수와 일치해야 합니다.")
++    validate_schedule_details(data)
+     try:
+         note = text(data.note, "note", 500, optional=True)
+     except EmployeeValidationError:
+@@ -114,7 +117,7 @@
+     fields = ("hourly_wage_krw", "schedule_type", "weekly_contract_seconds",
+               "weekly_contract_days", "normal_worker_days_per_week",
+               "week_start_weekday", "weekly_rest_weekday", "daily_scheduled_seconds",
+-              "daily_break_seconds", "conditions_confirmed")
++              "daily_break_seconds", "conditions_confirmed") + SCHEDULE_DETAIL_FIELDS
+     if any(getattr(before, name) != getattr(after, name) for name in fields):
+         return [(before.effective_from, before.effective_to),
+                 (after.effective_from, after.effective_to)]
+--- a/app/services/employment_term_service.py
++++ b/app/services/employment_term_service.py
+@@ -4,7 +4,7 @@
+ import sqlite3
+ from uuid import uuid4
+ 
+-from app.database.schema_versions import schema_version, profile_schema_complete, conditions_schema_complete, CONDITION_COLUMNS
++from app.database.schema_versions import schema_version, profile_schema_complete, conditions_schema_complete, CONDITION_COLUMNS, SCHEDULE_COLUMNS, schedule_schema_complete
+ from app.infrastructure.system_clock import today_kst
+ from app.models.audit import AuditActor
+ from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
+@@ -37,15 +37,16 @@
+     @contextmanager
+     def _scope(self, *, write=False):
+         with self._access.authorized_connection(write=write) as (conn, session):
+-            if (session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (4, 5)
++            if (session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (4, 5, 6)
+                     or not profile_schema_complete(conn)
+-                    or (schema_version(conn) == 5 and not conditions_schema_complete(conn))):
++                    or (schema_version(conn) >= 5 and not conditions_schema_complete(conn))
++                    or (schema_version(conn) >= 6 and not schedule_schema_complete(conn))):
+                 raise EmploymentTermUnavailable("근로계약 관리에는 v4 이상 DB가 필요합니다.")
+             try:
+                 columns = {r[1] for r in conn.execute("PRAGMA table_info(employment_terms)")}
+                 guards = {r[0] for r in conn.execute(
+                     "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='employment_terms'")}
+-                if not (set(EmploymentTerm.__dataclass_fields__) - (CONDITION_COLUMNS if schema_version(conn) == 4 else set())) <= columns or not {
++                if not (set(EmploymentTerm.__dataclass_fields__) - (CONDITION_COLUMNS if schema_version(conn) == 4 else set()) - (SCHEDULE_COLUMNS if schema_version(conn) < 6 else set())) <= columns or not {
+                     "employment_terms_overlap_insert", "employment_terms_overlap_update",
+                 } <= guards:
+                     raise EmploymentTermUnavailable("근로계약 DB 구조가 올바르지 않습니다.")
+@@ -137,8 +138,8 @@
+             try:
+                 current = self._applicable(repo, branch, employee, day)
+             except EmploymentTermUnavailable:
+-                return EmploymentTermOverview(employee, day, history, None, True, schema_version(repo.conn) == 5)
+-            return EmploymentTermOverview(employee, day, history, current, False, schema_version(repo.conn) == 5)
++                return EmploymentTermOverview(employee, day, history, None, True, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6)
++            return EmploymentTermOverview(employee, day, history, current, False, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6)
+ 
+     def current(self, employee_id):
+         """KST calendar date; independent of the host's local timezone."""
+--- /dev/null
++++ b/scripts/migrate_contract_schedule.py
+@@ -0,0 +1,38 @@
++"""STEP 19.14.2: migrate an existing offline v5 SQLite database to v6."""
++import argparse
++import sqlite3
++import sys
++
++from app.database.admin_roles_migration import MigrationError
++from app.database.contract_schedule_migration import check_migration, migrate
++
++
++def main(argv=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--db", required=True, help="Existing database file")
++    parser.add_argument("--backup", help="New, non-existing .db backup path")
++    mode = parser.add_mutually_exclusive_group(required=True)
++    mode.add_argument("--check", action="store_true", help="Read-only preflight")
++    mode.add_argument("--apply", action="store_true",
++                      help="Confirm CLI, employee GUI and admin GUI are stopped")
++    args = parser.parse_args(argv)
++    if args.check and args.backup:
++        parser.error("--backup is available only with --apply")
++    try:
++        if args.check:
++            version, count = check_migration(args.db)
++            print(f"MIGRATION_CHECK_OK schema={version} terms={count} (no migration)")
++        else:
++            result = migrate(args.db, backup=args.backup)
++            print(f"{'MIGRATION_OK' if result.migrated else 'ALREADY_MIGRATED'} schema=6 terms={result.term_count}")
++            if result.backup:
++                print(f"PRE_MIGRATION_BACKUP={result.backup}")
++        return 0
++    except (MigrationError, sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
++        print("MIGRATION_ERROR: " + (str(exc) if isinstance(exc, MigrationError) else
++              "DB 상태·잠금·파일 권한을 확인하세요. 생성된 백업은 보존됩니다."), file=sys.stderr)
++        return 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+--- /dev/null
++++ b/tests/test_admin_contract_schedule.py
+@@ -0,0 +1,308 @@
++"""STEP 19.14.2.1–6: fixed clock intervals, v6 migration and authenticated GUI path."""
++from contextlib import closing
++from dataclasses import replace
++import sqlite3
++import unittest
++from unittest.mock import Mock, patch
++
++from app.database.admin_roles_migration import MigrationError
++from app.database.connection import get_connection
++from app.database.contract_schedule_migration import check_migration, migrate
++from app.database.schema_versions import supports_attendance_schema
++from app.gui.employment_term_policy import prepare_term, weekly_label
++from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS, clock_label, weekday_label
++from app.models.employment_term import EmploymentTermStateError, EmploymentTermUnavailable, EmploymentTermValidationError
++from app.services.admin_audit_query import AdminAuditQueryService, AuditQuery
++from app.services.backup_service import create_snapshot, verify_snapshot
++from app.services.contract_schedule_policy import parse_fixed_schedule
++from app.services.employee_service import EmployeeService
++from app.services.employment_term_policy import normalize_term
++from app.services.employment_term_service import EmploymentTermService
++from test_admin_employee_management import Fixture, NOW
++from test_admin_employment_conditions import FIXED, VALUES
++from test_admin_employment_revision_gui import make_form
++from test_admin_employment_term_gui import term_snapshot
++from test_admin_employment_terms import PROFILE
++from test_admin_login import PASSWORD, tk
++
++MASK = (1 << 0) | (1 << 3) | (1 << 4)
++DETAILS = parse_fixed_schedule(MASK, "10:00", "17:00", "13:00", "14:00")
++TERM = replace(FIXED, **DETAILS)
++CLOCK_VALUES = VALUES | dict(schedule_details=True, work_weekday_mask=MASK,
++                            work_start_minute="10:00", work_end_minute="17:00",
++                            break_start_minute="13:00", break_end_minute="14:00")
++
++
++class ClockPolicyTests(unittest.TestCase):
++    def test_daytime_calculation_and_comparator_separation(self):
++        data = prepare_term("new", wage="12000", start="2027-01-01",
++                            last_day="2027-03-31", indefinite=False, conditions=CLOCK_VALUES)
++        self.assertEqual((data.daily_scheduled_seconds, data.daily_break_seconds,
++                          data.weekly_contract_seconds,data.weekly_contract_days), (25200,3600,64800,3))
++        self.assertEqual(data.normal_worker_days_per_week,5)
++        self.assertEqual(weekday_label(data.work_weekday_mask),"3일 · 월 / 목 / 금")
++        self.assertEqual(weekly_label(term_snapshot(data)),"18:00 / 3일 · 월 / 목 / 금")
++
++    def test_overnight_break_and_no_break(self):
++        detail=parse_fixed_schedule(1,"22:00","06:00","01:00","01:30")
++        self.assertEqual((detail["work_end_minute"],detail["break_start_minute"],detail["break_end_minute"]),
++                         (1800,1500,1530))
++        self.assertEqual(clock_label(detail["work_end_minute"]),"익일 06:00")
++        self.assertEqual(detail["weekly_contract_seconds"],27000)
++        crossing=parse_fixed_schedule(1,"22:00","06:00","23:30","00:30")
++        self.assertEqual(crossing["daily_break_seconds"],3600)
++        self.assertEqual(crossing["break_end_minute"],1470)
++        none=parse_fixed_schedule(1,"20:00","00:00")
++        self.assertEqual(none["work_end_minute"],1440)
++        self.assertEqual(none["daily_break_seconds"],0)
++        self.assertIsNone(none["break_start_minute"])
++
++    def test_boundary_and_invalid_inputs(self):
++        self.assertEqual(parse_fixed_schedule(1,"00:00","08:00","00:00","00:30")["daily_break_seconds"],1800)
++        for args in ((0,"10:00","17:00"), (128,"10:00","17:00"),
++                     (True,"10:00","17:00"), (1,"24:00","17:00"),
++                     (1,"9:00","17:00"), (1,"10:00","10:00"),
++                     (1,"10:00","17:00","12:00",""), (1,"10:00","17:00","","12:00"),
++                     (1,"10:00","17:00","13:00","13:00"),
++                     (1,"10:00","17:00","09:00","10:00"),
++                     (1,"10:00","17:00","16:00","18:00"),
++                     (1,"10:00","17:00","10:00","17:00"),
++                     (1,"22:00","06:00","08:00","09:00"),
++                     (127,"10:00","18:00")):
++            with self.subTest(args=args), self.assertRaises(EmploymentTermValidationError):
++                parse_fixed_schedule(*args)
++
++    def test_direct_service_dto_requires_matching_aggregates(self):
++        self.assertEqual(normalize_term(TERM),TERM)
++        for changes in (dict(work_weekday_mask=None),dict(work_start_minute=None),
++                        dict(work_end_minute=600),dict(break_end_minute=None),
++                        dict(work_weekday_mask=True),dict(weekly_contract_days=2),
++                        dict(schedule_type="VARIABLE"),dict(conditions_confirmed=0),
++                        dict(work_start_minute=0),dict(break_end_minute=900)):
++            with self.subTest(changes=changes), self.assertRaises(EmploymentTermValidationError):
++                normalize_term(replace(TERM,**changes))
++
++    def test_legacy_and_variable_are_not_assigned_guessed_times(self):
++        legacy = normalize_term(FIXED)
++        self.assertIsNone(legacy.work_weekday_mask)
++        result=prepare_term("new",wage="12000",start="2027-01-01",last_day="2027-03-31",indefinite=False,
++                            conditions=CLOCK_VALUES | dict(schedule_details=False, schedule_type="변동근무",
++                                                           uniform=False,weekly_contract_days="",weekly_contract_seconds=""))
++        self.assertTrue(all(getattr(result,k) is None for k in SCHEDULE_DETAIL_FIELDS))
++        self.assertIsNone(result.weekly_contract_seconds)
++
++
++class MigrationTests(Fixture):
++    VERSION=5
++
++    def test_preserve_old_data_backup_and_v5_api_then_v6(self):
++        _,access=self.setup_admin()
++        emp=EmployeeService(access).register(PROFILE)
++        service=EmploymentTermService(access)
++        original=service.register(emp.employee_id,FIXED)
++        with self.assertRaises(EmploymentTermUnavailable):
++            service.update(original.term_id,TERM,expected=original)
++        tables=[r[0] for r in self.query("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
++        before={t:self.query(f"SELECT * FROM {t} ORDER BY rowid") for t in tables}
++        self.assertEqual(check_migration(self.db),(5,1))
++        self.assertEqual(self.query("PRAGMA user_version"),[(5,)])
++        result=migrate(self.db)
++        self.assertTrue(result.migrated)
++        self.assertTrue(result.backup.is_file())
++        self.assertEqual(self.query("PRAGMA user_version",db=result.backup),[(5,)])
++        for table,rows in before.items():
++            self.assertEqual(self.query(f"SELECT * FROM {table} ORDER BY rowid", db=result.backup),rows)
++            self.assertEqual(self.query(f"SELECT * FROM {table} ORDER BY rowid"),
++                             [r+(None,)*5 for r in rows] if table=="employment_terms" else rows)
++        self.assertEqual(service.get(original.term_id),original)
++        self.assertTrue(service.overview(emp.employee_id).supports_schedule_details)
++        self.assertEqual(service.update(original.term_id,TERM,expected=original).as_input(),TERM)
++        self.assertFalse(migrate(self.db).migrated)
++        self.integrity()
++
++    def test_partial_schema_and_failed_backup(self):
++        with patch("app.database.contract_schedule_migration._backup",side_effect=OSError):
++            with self.assertRaises(OSError):
++                migrate(self.db)
++        self.assertEqual(self.query("PRAGMA user_version"),[(5,)])
++        self.write("ALTER TABLE employment_terms ADD COLUMN work_weekday_mask INTEGER")
++        with self.assertRaises(MigrationError):
++            migrate(self.db)
++        self.assertEqual(self.query("PRAGMA user_version"),[(5,)])
++
++    def test_ddl_error_rolls_back_and_keeps_independent_backup(self):
++        from app.database.contract_schedule_schema import SCHEDULE_COLUMNS_SQL
++        with patch("app.database.contract_schedule_migration.SCHEDULE_COLUMNS_SQL",
++                   SCHEDULE_COLUMNS_SQL + ("not valid SQL",)):
++            with self.assertRaises(sqlite3.Error):
++                migrate(self.db)
++        self.assertEqual(self.query("PRAGMA user_version"),[(5,)])
++        self.assertNotIn("work_weekday_mask",[r[1] for r in self.query("PRAGMA table_info(employment_terms)")])
++        backups=list(self.folder.glob("*.pre_v6_*.db"))
++        self.assertEqual(len(backups),1)
++        self.assertEqual(self.query("PRAGMA user_version",db=backups[0]),[(5,)])
++        self.integrity()
++
++
++class V6IntegrationTests(Fixture):
++    VERSION=6
++
++    def setUp(self):
++        super().setUp()
++        self.owner,self.access=self.setup_admin()
++        self.employee=EmployeeService(self.access).register(PROFILE)
++        self.service=EmploymentTermService(self.access)
++
++    def test_new_change_renew_keep_old_weekdays_and_audit(self):
++        original=self.service.register(self.employee.employee_id,TERM)
++        second_data=replace(TERM,effective_from="2027-02-01",**parse_fixed_schedule(5,"22:00","06:00","01:00","01:30"))
++        second=self.service.change(original.term_id,second_data,expected=original)
++        old=self.service.get(original.term_id)
++        self.assertEqual(old.as_input(),replace(TERM,effective_to="2027-02-01"))
++        self.assertEqual(second.as_input(),second_data)
++        third=self.service.renew(second.term_id,replace(second_data,effective_from="2027-04-01",effective_to=None),expected=second)
++        self.assertEqual(third.work_end_minute,1800)
++        result=AdminAuditQueryService(self.access).load(AuditQuery(category="employment_terms"))
++        self.assertIn("익일 06:00"," ".join(r.detail for r in result.rows))
++        self.assertIn("월 / 목 / 금"," ".join(r.detail for r in result.rows))
++        self.integrity()
++
++    def test_sql_guards_and_malformed_schema(self):
++        self.service.register(self.employee.employee_id,TERM)
++        for change in ("work_weekday_mask=0","work_weekday_mask=NULL","work_weekday_mask=1",
++                       "work_start_minute=NULL","work_end_minute=601","break_end_minute=NULL",
++                       "break_start_minute=1","break_end_minute=1200","schedule_type='VARIABLE'",
++                       "daily_scheduled_seconds=30000","weekly_contract_seconds=0"):
++            with self.subTest(change=change), self.assertRaises(sqlite3.IntegrityError):
++                self.write("UPDATE employment_terms SET "+change)
++        with closing(get_connection(self.db)) as conn:
++            self.assertTrue(supports_attendance_schema(conn))
++            conn.execute("DROP TRIGGER tr_contract_schedule_update")
++            self.assertFalse(supports_attendance_schema(conn))
++
++    def test_final_payroll_blocks_clock_only_change(self):
++        original=self.service.register(self.employee.employee_id,TERM)
++        self.write("""INSERT INTO payroll(payroll_id,branch_id,employee_id,period_start,period_end,
++                      calc_rule_version,input_snapshot_json) VALUES('p','b',?,'2027-01-01','2027-02-01','test','{}')""",
++                   (self.employee.employee_id,))
++        self.write("UPDATE payroll SET status='FINAL',finalized_at=?,finalized_by=? WHERE payroll_id='p'",
++                   (NOW,self.owner.admin_id))
++        # Same totals; only hours shifted.
++        changed=replace(TERM,**parse_fixed_schedule(MASK,"11:00","18:00","14:00","15:00"))
++        with self.assertRaises(EmploymentTermStateError):
++            self.service.update(original.term_id,changed,expected=original)
++        self.assertEqual(self.service.get(original.term_id),original)
++
++    def test_employee_rfid_and_backup_compatibility(self):
++        self.service.register(self.employee.employee_id,TERM)
++        self.assign(self.employee.employee_id,self.owner.admin_id)
++        self.assertEqual(self.tag(NOW,100,"CHECK_IN").outcome,"CHECK_IN")
++        self.assertEqual(self.tag(NOW+600,700,"CHECK_OUT").outcome,"CHECK_OUT")
++        result=create_snapshot(self.db,self.folder/"backups")
++        self.assertEqual(verify_snapshot(result.snapshot.folder).schema_version,6)
++        self.integrity()
++
++
++@unittest.skipIf(tk is None,"Tkinter unavailable")
++class TclFormTests(unittest.TestCase):
++    def test_live_derived_values_mode_switch_and_invalid_input(self):
++        interp=tk.Tcl()
++        form=make_form(interp,None,term_snapshot(TERM))
++        form.supports_schedule_details=True
++        form._legacy_fixed=False
++        form.weekday_vars=[tk.BooleanVar(interp,value=bool(MASK & (1<<i))) for i in range(7)]
++        for key in SCHEDULE_DETAIL_FIELDS[1:]:
++            form.condition_values[key]=tk.StringVar(interp,value=CLOCK_VALUES[key])
++        form._legacy_details=tk.BooleanVar(interp,value=True)
++        form.calculated={k:Mock() for k in ("daily_scheduled_seconds","daily_break_seconds","daily_net_seconds","weekly_contract_seconds")}
++        for key in ("schedule_hint","legacy_box","fixed_panel","summary_panel","day_summary",
++                    "clock_summary","schedule_error","summary_title","summary_hint"):
++            setattr(form,key,Mock())
++        form.fields={k:Mock() for k in ("daily_scheduled_seconds","daily_break_seconds","weekly_contract_seconds")}
++        form._sync_schedule_conditions()
++        form.calculated["weekly_contract_seconds"].configure.assert_called_with(text="18:00")
++        form.weekday_vars[1].set(True)
++        form._sync_schedule_conditions()
++        form.calculated["weekly_contract_seconds"].configure.assert_called_with(text="24:00")
++        form.condition_values["work_end_minute"].set("99:00")
++        form._sync_schedule_conditions()
++        form.calculated["weekly_contract_seconds"].configure.assert_called_with(text="—")
++        form.values["effective_from"].set("2027-02-01")
++        with self.assertRaises(EmploymentTermValidationError):
++            form.data()
++        form.condition_values["work_end_minute"].set("17:00")
++        self.assertEqual(form.data().weekly_contract_days,4)
++        form.condition_values["schedule_type"].set("변동근무")
++        form._sync_schedule_conditions()
++        self.assertIsNone(form.data().work_weekday_mask)
++        form.condition_values["schedule_type"].set("고정근무")
++        form._sync_schedule_conditions()
++        self.assertEqual(form.data().weekly_contract_days,4)
++
++    def test_legacy_form_preserves_unknown_clock_values(self):
++        interp=tk.Tcl()
++        form=make_form(interp,None,term_snapshot(FIXED))
++        form.supports_schedule_details=True
++        form._legacy_fixed=True
++        form._legacy_details=tk.BooleanVar(interp,value=False)
++        form.weekday_vars=[tk.BooleanVar(interp,value=False) for _ in range(7)]
++        for key in SCHEDULE_DETAIL_FIELDS[1:]:
++            form.condition_values[key]=tk.StringVar(interp,value="")
++        form.values["hourly_wage_krw"].set("13000")
++        form.values["effective_from"].set("2027-02-01")
++        self.assertEqual(form.data(),replace(FIXED,hourly_wage_krw=13000,effective_from="2027-02-01"))
++        form._legacy_details.set(True)
++        with self.assertRaises(EmploymentTermValidationError):
++            form.data()
++
++
++@unittest.skipIf(tk is None,"Tkinter unavailable")
++class RealGuiTests(Fixture):
++    VERSION=6
++    def test_fixed_gui_save_reopen_and_change(self):
++        try:
++            root=tk.Tk()
++        except tk.TclError:
++            self.skipTest("No graphical display")
++        errors=[]
++        root.report_callback_exception=lambda *args:errors.append(args)
++        self.addCleanup(lambda:self.assertFalse(errors))
++        _,access=self.setup_admin()
++        employee=EmployeeService(access).register(PROFILE)
++        auth=access.auth
++        auth.logout()
++        from app.gui.auth_controller import AuthController
++        from app.gui.context import AdminContext,AdminSettings
++        controller=AuthController(root,auth,initial="employees",context=AdminContext(AdminSettings(self.db,"BR"),auth))
++        self.addCleanup(controller.close)
++        self.assertIsNone(controller.submit_login("owner",PASSWORD))
++        root.update()
++        page=controller.app.pages["employees"]
++        page.table.tree.selection_set(employee.employee_id)
++        root.update()
++        self.assertTrue(page.open_terms())
++        panel=page.terms_view
++        self.assertTrue(panel.open_new())
++        form=panel.form
++        form.values["hourly_wage_krw"].set("12000")
++        form.values["effective_from"].set("2027-01-01")
++        form.values["effective_to"].set("2027-03-31")
++        form.condition_values["schedule_type"].set("고정근무")
++        for i in (0,3,4):
++            form.weekday_boxes[i].invoke()
++        for key in SCHEDULE_DETAIL_FIELDS[1:]:
++            form.condition_values[key].set(CLOCK_VALUES[key])
++        form.condition_values["normal_worker_days_per_week"].set("5")
++        root.update()
++        self.assertEqual(form.calculated["weekly_contract_seconds"].cget("text"),"18:00")
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(panel.save())
++            root.update()
++            self.assertTrue(panel.open_change())
++            self.assertEqual(panel.form._weekday_mask(),MASK)
++            panel.form.values["effective_from"].set("2027-02-01")
++            panel.form.weekday_boxes[1].invoke()
++            self.assertTrue(panel.save())
++        self.assertEqual(self.query("SELECT work_weekday_mask,weekly_contract_seconds FROM employment_terms ORDER BY effective_from"),
++                         [(MASK,64800),(MASK|2,86400)])
++        self.assertFalse(errors)
+--- a/tests/test_admin_employment_revision_gui.py
++++ b/tests/test_admin_employment_revision_gui.py
+@@ -48,6 +48,7 @@
+     form = object.__new__(EmploymentTermForm)
+     form.mode, form.original, form.employee = mode, original, employee
+     form.supports_conditions = supports_conditions
++    form.supports_schedule_details = False
+     form._combined = supports_conditions and mode in REVISION_OPTIONS
+     form.saving = False
+     form._period_drafts = {}
+--- a/tests/test_admin_integration.py
++++ b/tests/test_admin_integration.py
+@@ -220,7 +220,7 @@
+             self.route(app,key)
+         system = app.pages["system"]
+         self.assertEqual(system.snapshot.last_backup_at,datetime.fromisoformat(snap.created_at))
+-        self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1/v2/v3/v4/v5)")
++        self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1/v2/v3/v4/v5/v6)")
+         self.assertIn("KST",system.values["backup_at"].cget("text"))
+         self.assertIs(self.route(app,"home"),home)
+         self.assertIs(self.route(app,"system"),system)

@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 import re
 
+from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS, weekday_label
+from app.services.contract_schedule_policy import parse_fixed_schedule
 from app.models.employment_term import EmploymentTermInput, EmploymentTermValidationError
 from app.services.employment_term_policy import MAX_SQLITE_INT, normalize_term, term_date
 
@@ -180,6 +182,19 @@ def parse_conditions(values):
     schedule = next((k for k, v in SCHEDULE_LABELS.items() if v == values["schedule_type"]), None)
     if schedule is None:
         raise EmploymentTermValidationError("schedule_type", "고정근무 또는 변동근무를 선택하세요.")
+    if values.get("schedule_details"):
+        if schedule != "FIXED":
+            raise EmploymentTermValidationError("schedule_type", "근무 요일·시각은 고정근무에만 적용됩니다.")
+        result = parse_fixed_schedule(values["work_weekday_mask"], values["work_start_minute"],
+                                      values["work_end_minute"], values["break_start_minute"],
+                                      values["break_end_minute"])
+        if values["week_start_weekday"] not in WEEKDAYS or values["weekly_rest_weekday"] not in ("", *WEEKDAYS):
+            raise EmploymentTermValidationError("week_start_weekday", "기준 요일을 확인하세요.")
+        return dict(schedule_type=schedule, conditions_confirmed=1,
+                    normal_worker_days_per_week=parse_days(values["normal_worker_days_per_week"], "normal_worker_days_per_week"),
+                    week_start_weekday=WEEKDAYS.index(values["week_start_weekday"]),
+                    weekly_rest_weekday=WEEKDAYS.index(values["weekly_rest_weekday"]) if values["weekly_rest_weekday"] else None,
+                    **result)
     days = parse_days(values["weekly_contract_days"], "weekly_contract_days")
     normal = parse_days(values["normal_worker_days_per_week"], "normal_worker_days_per_week")
     gross = breaks = None
@@ -197,7 +212,8 @@ def parse_conditions(values):
                 weekly_contract_seconds=seconds, normal_worker_days_per_week=normal,
                 week_start_weekday=WEEKDAYS.index(values["week_start_weekday"]),
                 weekly_rest_weekday=WEEKDAYS.index(values["weekly_rest_weekday"]) if values["weekly_rest_weekday"] else None,
-                daily_scheduled_seconds=gross, daily_break_seconds=breaks, conditions_confirmed=1)
+                daily_scheduled_seconds=gross, daily_break_seconds=breaks, conditions_confirmed=1,
+                **dict.fromkeys(SCHEDULE_DETAIL_FIELDS))
 
 
 def condition_label(term):
@@ -209,7 +225,8 @@ def condition_label(term):
 def weekly_label(term):
     if not term.weekly_conditions_ready:
         return "미확정"
-    return f"{duration_label(term.weekly_contract_seconds)} / {term.weekly_contract_days}일"
+    days = weekday_label(term.work_weekday_mask) if term.work_weekday_mask is not None else f"{term.weekly_contract_days}일"
+    return f"{duration_label(term.weekly_contract_seconds)} / {days}"
 
 
 def daily_label(term):

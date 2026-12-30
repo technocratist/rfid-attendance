@@ -1,9 +1,10 @@
 """Attendance schema compatibility and administrator security versions."""
+from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 LEGACY_SCHEMA_VERSION = 1
 ADMIN_ROLE_SCHEMA_VERSION = 2
-CURRENT_SCHEMA_VERSION = 5
-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4, 5})
-ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4, 5})
+CURRENT_SCHEMA_VERSION = 6
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4, 5, 6})
+ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4, 5, 6})
 ADMIN_ROLE_COLUMNS = frozenset({"role", "deleted_at", "deleted_by"})
 ROLE_OBJECTS = frozenset({
     ("index", "ux_single_super_admin"),
@@ -58,7 +59,8 @@ def supports_attendance_schema(conn):
             (version in ROLE_SCHEMA_VERSIONS and role_schema_complete(conn)
              and (version < 3 or employee_schema_complete(conn))
              and (version < 4 or profile_schema_complete(conn))
-             and (version < 5 or conditions_schema_complete(conn))))
+             and (version < 5 or conditions_schema_complete(conn))
+             and (version < 6 or schedule_schema_complete(conn))))
 
 
 CONDITION_COLUMNS = frozenset({"daily_scheduled_seconds", "daily_break_seconds", "conditions_confirmed"})
@@ -68,3 +70,12 @@ CONDITION_OBJECTS = frozenset({("trigger", "tr_employment_conditions_insert"),
 
 def conditions_schema_complete(conn):
     return _complete(conn, "employment_terms", CONDITION_COLUMNS, CONDITION_OBJECTS)
+
+
+SCHEDULE_COLUMNS = frozenset(SCHEDULE_DETAIL_FIELDS)
+SCHEDULE_OBJECTS = frozenset({("trigger", "tr_contract_schedule_insert"),
+                              ("trigger", "tr_contract_schedule_update")})
+
+
+def schedule_schema_complete(conn):
+    return _complete(conn, "employment_terms", SCHEDULE_COLUMNS, SCHEDULE_OBJECTS)
