@@ -1,0 +1,58 @@
+STEP 19.20 직원 등록 및 근로계약 통합 테스트 결과
+실행일: 2026-12-30 (KST)
+환경: Linux, Python 3.12.16, SQLite 3.55.0, Rich 13.9.4
+기존 설치된 Rich 13.9.4를 PYTHONPATH=/usr/lib/python3/dist-packages 로 노출하여 사용.
+실제 GUI 디스플레이 및 물리 RFID 장치 없음.
+테스트 기준: STEP 19.16~19.19 배포 패치를 포함한 재구성된 소스 트리.
+기존 배포 ZIP 내 13개 Python 파일과 일치 확인. 운영 및 개발 DB 미사용.
+
+범위                                      전체  성공  실패/오류  Skip
+STEP 19.20 단일                              9     7         0      2
+관리자 GUI 범위 (전체 실행 결과에서 집계)      750   631         0    119
+전체 프로젝트 회귀 테스트                  1240  1108         0    132
+
+전체 프로젝트 실제 실행: 308.858초, OK (skipped=132).
+관리자 GUI 범위는 scripts.run_admin_gui_tests의 발견 패턴과 같은 모듈을
+전체 프로젝트 실행에서 집계한 것으로, 별도 --require-gui 실행 결과가 아님.
+Windows --require-gui, 물리 RFID, 실제 사용자 DB 검증 미실행.
+실제 화면 테스트는 Windows에서 실행하여 확인할 것.
+
+Skip 사유:
+46: skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+37: skipped 'No graphical display'
+32: skipped 'No graphical DISPLAY available'
+3: skipped 'GUI display unavailable'
+1: skipped 'no display name and no $DISPLAY environment variable'
+10: skipped 'No usable graphical display (TclError)'
+1: skipped 'No usable graphical display'
+1: skipped 'Build Windows GUI EXE first'
+1: skipped 'Windows PowerShell required'
+
+[STEP 19.20 단일 테스트]
+test_backup_restore_preserves_v7_employee_contract_and_audit_snapshot (test_admin_employee_contract_integration.EmployeeContractIntegrationTests.test_backup_restore_preserves_v7_employee_contract_and_audit_snapshot) ... ok
+test_failed_input_stale_versions_and_overlapping_contracts_do_not_write (test_admin_employee_contract_integration.EmployeeContractIntegrationTests.test_failed_input_stale_versions_and_overlapping_contracts_do_not_write) ... ok
+test_general_admin_isolation_and_session_expiry (test_admin_employee_contract_integration.EmployeeContractIntegrationTests.test_general_admin_isolation_and_session_expiry) ... ok
+test_open_rfid_guard_status_delete_and_historical_preservation (test_admin_employee_contract_integration.EmployeeContractIntegrationTests.test_open_rfid_guard_status_delete_and_historical_preservation) ... ok
+test_registration_edit_status_contract_history_roster_and_audit (test_admin_employee_contract_integration.EmployeeContractIntegrationTests.test_registration_edit_status_contract_history_roster_and_audit) ... ok
+test_renewal_failure_rolls_back_old_contract_new_shifts_and_audit (test_admin_employee_contract_integration.EmployeeContractIntegrationTests.test_renewal_failure_rolls_back_old_contract_new_shifts_and_audit) ... ok
+test_form_save_to_roster_and_contract_audit_workflow (test_admin_employee_contract_integration.HeadlessWorkflowTests.test_form_save_to_roster_and_contract_audit_workflow) ... ok
+test_general_admin_can_edit_but_cannot_open_audit_and_expiration_clears (test_admin_employee_contract_integration.RealEmployeeContractWorkflowTests.test_general_admin_can_edit_but_cannot_open_audit_and_expiration_clears) ... skipped 'No graphical display'
+test_new_employee_through_contract_renewal_detail_and_audit_gui (test_admin_employee_contract_integration.RealEmployeeContractWorkflowTests.test_new_employee_through_contract_renewal_detail_and_audit_gui) ... skipped 'No graphical display'
+
+----------------------------------------------------------------------
+Ran 9 tests in 10.632s
+
+OK (skipped=2)
+
+[전체 회귀 테스트 최종 표시]
+----------------------------------------------------------------------
+Ran 1240 tests in 308.858s
+
+OK (skipped=132)
+MIGRATION_CHECK_OK schema=2 employees=0 (no migration)
+MIGRATION_OK schema=3 employees=0
+PRE_MIGRATION_BACKUP=/tmp/rfid-step19-3052kte2/fixture.pre_v3_20261230T094800_b9cbcc4c.db
+ALREADY_MIGRATED schema=3 employees=0
+RECOVERY_CHECK_OK: 무결성 및 단말 검사 완료. 이전 태그는 자동 재입력하지 않습니다.
+GUI 비정상 종료 · 1초 후 재실행 (버튼 선택 초기화)
+STARTUP_CHECK_OK mode=HID (no attendance recorded)
