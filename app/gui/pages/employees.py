@@ -1,35 +1,29 @@
-"""STEP 19.4–19.7: employee enrollment, editing and employment status.
+"""Employee enrollment, editing, employment status and STEP 19.15 roster.
 
-All DB work passes through the authenticated application/service. This small
-selector is not the full employee roster planned for STEP 19.15.
+All DB work passes through the authenticated application/services.
 """
 import tkinter as tk
 
 from app.gui.components import label, button, entry, combobox, panel
 from app.gui.components.date_picker import DatePicker, MAX_DATE
 from app.gui.components.dialogs import confirm_save, confirm_delete
-from app.gui.components.table import DataTable, TableColumn
+from app.gui.components.table import DataTable
+from app.gui.employee_roster import COLUMNS, STATUSES, row_values
 from app.gui.components.widgets import set_invalid
 from app.gui.pages.base import BasePage
 from app.gui.pages.placeholder import PlaceholderPage
 from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS, NOTE_INK
 from app.infrastructure.system_clock import today_kst
 from app.models.auth import AuthError
+from app.models.employee_roster import EmployeeRosterItem
+from app.models.employment_term import EmploymentTermError
 from app.models.employee import EmployeeInput, EmployeeError, EmployeeValidationError, EmployeeConflict, EMPLOYEE_POSITIONS, WORKPLACES
 from app.services.employee_policy import normalize_employee
 
-STATUSES = {"ACTIVE": "재직", "INACTIVE": "휴직 / 비활성", "RESIGNED": "퇴직"}
 STATUS_CODES = {label: code for code, label in STATUSES.items()}
 WORKPLACE_CODES = {label: code for code, label in WORKPLACES.items()}
 ALL_STATUS = "전체"
 PAGE_LIMIT = 50
-COLUMNS = (
-    TableColumn("code", "사번", 105, 70),
-    TableColumn("name", "이름", 135, 80),
-    TableColumn("position", "직책", 125, 75),
-    TableColumn("workplace", "소속 지점", 195, 95),
-    TableColumn("status", "재직 상태", 115, 80),
-)
 
 
 class EmployeeForm(tk.Frame):
@@ -191,7 +185,12 @@ class EmployeesPage(PlaceholderPage):
         self.delete_button.grid(row=0, column=4, padx=(5,0))
         label(filters, theme, "이름 · 사번 · 전화번호 · 직책 검색", font="small", fg=MUTED).grid(
             row=1, column=0, columnspan=5, sticky="w", pady=(3,0))
-        self.table = DataTable(self.list_panel, COLUMNS, height=5)
+        self.table = DataTable(self.list_panel, COLUMNS, height=10)
+        # The natural Treeview width is the sum of all 17 columns. Do not
+        # propagate that width into the root's screen-based minimum; the
+        # viewport expands with the window and scrolls the remaining columns.
+        self.table.configure(width=680, height=300)
+        self.table.grid_propagate(False)
         self.table.grid(row=2, column=0, sticky="nsew")
         self.table.tree.bind("<<TreeviewSelect>>", self._selection_changed, add="+")
         self.table.tree.bind("<Double-1>", self._double_click, add="+")
@@ -268,16 +267,23 @@ class EmployeesPage(PlaceholderPage):
         try:
             self._branch = self.operation("branch_info")
             self.branch_label.configure(text="출퇴근 DB 지점: " + self._branch[0])
-            result = self.operation("search", keyword=keyword, status=status,
-                                    limit=PAGE_LIMIT, offset=offset)
+            # One authenticated snapshot for the employees and current terms.
+            # Context-free legacy callers may not supply a contract operation.
+            loader = self.term_operation or self.operation
+            method = "roster" if self.term_operation is not None else "search"
+            result = loader(method, keyword=keyword, status=status, limit=PAGE_LIMIT, offset=offset)
             # If a concurrent update shrank the last page, return to the first.
             if offset and not result.items:
-                result = self.operation("search", keyword=keyword, status=status,
-                                        limit=PAGE_LIMIT, offset=0)
+                result = loader(method, keyword=keyword, status=status, limit=PAGE_LIMIT, offset=0)
+            if self.term_operation is not None:
+                items = result.items
+                self.branch_label.configure(text=f"출퇴근 DB 지점: {self._branch[0]} · 계약 기준일: {result.as_of} KST")
+            else:
+                items = tuple(EmployeeRosterItem(e, None) for e in result.items)
         except AuthError:
             self._auth_failed()
             return False
-        except EmployeeError as exc:
+        except (EmployeeError, EmploymentTermError) as exc:
             self._message(str(exc), DANGER)
             self._buttons()
             return False
@@ -287,11 +293,14 @@ class EmployeesPage(PlaceholderPage):
             return False
         self._filters = (keyword, status)
         self._offset, self._total = result.offset, result.total
-        self._rows = {row.employee_id: row for row in result.items}
-        self.table.set_rows((r.employee_id, (r.employee_code, r.name, r.position, WORKPLACES.get(r.workplace_code, "미지정"),
-                             STATUSES.get(r.status, "확인 필요"))) for r in result.items)
-        for r in result.items:
-            self.table.tree.item(r.employee_id, tags=(r.status,))
+        self._rows = {item.employee.employee_id: item.employee for item in items}
+        self.table.set_rows((item.employee.employee_id,
+                             row_values(item, contract_available=self.term_operation is not None))
+                            for item in items)
+        for index, item in enumerate(items):
+            employee = item.employee
+            self.table.tree.item(employee.employee_id,
+                                 tags=("admin_odd" if index % 2 else "admin_even", employee.status))
         self._message(f"총 {result.total}명 · {result.offset // PAGE_LIMIT + 1} 페이지")
         self._buttons()
         return True

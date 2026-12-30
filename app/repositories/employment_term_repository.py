@@ -82,6 +82,51 @@ class EmploymentTermRepository:
             raise EmploymentTermUnavailable("중복 적용되는 근로계약이 있습니다. 관리자 검토가 필요합니다.")
         return self._record(rows[0]) if rows else None
 
+    def applicable_many(self, branch_id, employee_ids, on_date):
+        """Fetch current contracts for one bounded roster page in bulk.
+
+        Return a map of unambiguous candidates and IDs with multiple matches.
+        The caller owns a consistent read transaction and validates the
+        employee's employment period and full term data. Never choose a winner
+        when corrupt legacy data contain overlapping contracts.
+        """
+        employee_ids = tuple(dict.fromkeys(employee_ids))
+        if len(employee_ids) > 500:
+            raise ValueError("Invalid roster page size")
+        if not employee_ids:
+            return {}, frozenset()
+        placeholders = ",".join("?" for _ in employee_ids)
+        matches = {}
+        ambiguous = set()
+        for row in self.conn.execute(self._select + _SCOPE + _VISIBLE +
+                f" AND t.employee_id IN ({placeholders})"
+                " AND t.effective_from<=? AND (t.effective_to IS NULL OR ?<t.effective_to)",
+                (branch_id, *employee_ids, on_date, on_date)):
+            employee_id = row["employee_id"]
+            if employee_id in ambiguous:
+                continue
+            if employee_id in matches:
+                del matches[employee_id]
+                ambiguous.add(employee_id)
+            else:
+                matches[employee_id] = row
+
+        # No N+1 queries for the v7 calendar. Retrieve only child rows of
+        # unambiguous current terms in the already branch-scoped page.
+        by_term = {row["term_id"]: [] for row in matches.values()}
+        if self._variable and by_term:
+            placeholders = ",".join("?" for _ in by_term)
+            fields = ",".join(VARIABLE_SHIFT_FIELDS)
+            for row in self.conn.execute(
+                f"SELECT term_id,{fields} FROM employment_variable_shifts"
+                f" WHERE term_id IN ({placeholders}) ORDER BY term_id,work_date",
+                tuple(by_term),
+            ):
+                by_term[row["term_id"]].append(VariableShift(*(row[f] for f in VARIABLE_SHIFT_FIELDS)))
+        terms = {employee_id: EmploymentTerm(**dict(row), variable_shifts=tuple(by_term[row["term_id"]]))
+                 for employee_id, row in matches.items()}
+        return terms, frozenset(ambiguous)
+
     def overlaps(self, branch_id, employee_id, start, end, *, exclude_term_id=None):
         return self.conn.execute("""SELECT 1 FROM employment_terms t
               JOIN employees e ON e.employee_id=t.employee_id

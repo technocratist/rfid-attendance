@@ -1,0 +1,101 @@
+STEP 19.14.2.10. 근로계약 관리 통합 테스트 작성 완료
+
+기존 STEP 19.14.2.1~19.14.2.9에서 개발한 고정근무, 변동근무 달력, 근로시간 자동 계산, 계약 변경·갱신 및 감사 로그 기능에 대한 통합 테스트를 작성했습니다.
+
+1. 주요 개발 내용
+테스트 항목	주요 검증 내용
+고정근무 UI	정상 근무 요일 선택·해제 및 버튼 토글
+근로시간 자동 계산	일 근무시간, 휴게시간, 일 순근로시간, 주 순근로시간
+직원 명부 표시	19:30 / 3일 / 월·화·수 형식 검증
+변동근무 달력	날짜 선택, 월별 이동, 근무일 지정 및 해제
+변동근무 시간 계산	월별 예정 근무일수 및 순근로시간
+자정 교차 근무	익일 퇴근 및 익일 휴게시간 계산
+입력값 검증	잘못된 시각, 휴게 구간 및 중복 근무 차단
+계약 관리 통합	신규 등록·정보 정정·조건 변경·갱신
+기존 데이터 보존	v5→v7 마이그레이션 및 기존 계약 이력 보존
+감사 로그	처리 관리자, 변경 사유, 변경 전후 데이터 검증
+관리자 인증	저장 확인 중 세션 만료 시 저장 차단
+RFID 기록 보존	근로계약 변경 시 기존 출퇴근 기록 불변
+DB 무결성	트랜잭션 및 SQLite 무결성 검증
+
+2. 근로시간 자동 계산 테스트
+고정근무 테스트
+
+자정 교차 근무 테스트
+항목	테스트 데이터
+출근 예정 시각	22:00
+퇴근 예정 시각	익일 06:00
+휴게시간	익일 01:00~01:30
+일 근무시간	8시간
+일 휴게시간	30분
+일 순근로시간	7시간 30분
+주 2일 근무 시	15시간
+
+비정상 입력 검증
+입력 조건	기대 결과
+정상 근무 요일 미선택	저장 차단
+24:00 입력	저장 차단
+09:60 입력	저장 차단
+출근·퇴근 예정 시각 동일	저장 차단
+휴게 시작 또는 종료 시각 누락	저장 차단
+근무시간 밖 휴게시간 지정	저장 차단
+전체 근무시간을 휴게시간으로 지정	저장 차단
+기존 주 소정근로시간 상한 초과	저장 차단
+계약 기간 밖 변동근무 지정	저장 차단
+전날 야간근무와 다음날 근무시간 충돌	저장 차단
+
+3. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── tests/
+│   └── test_admin_contract_acceptance.py    # 신규
+│
+├── STEP19_14_2_10_README.md                 # 신규
+└── STEP19_14_2_10_TEST_RESULTS.txt           # 신규
+
+이번 단계에서는 테스트 코드와 문서만 추가했습니다.
+
+DB 변경 사항없습니다. SQLite v7 스키마를 그대로 유지합니다.
+
+데이터베이스	변경 사항
+attendance.db	없음
+attendance_dev_test.db	없음
+attendance_test_v4.db	없음
+
+- 추가 마이그레이션 불필요
+- 기존 Service 및 Repository 수정 없음
+- 기존 직원용 CLI·GUI 수정 없음
+- 기존 근로계약 GUI 변경 없음
+- 추가 패키지 설치 불필요
+- 자동 테스트는 독립적인 임시 SQLite DB 사용
+
+// 19.14.2.10 테스트
+python -m unittest discover -s tests -p "test_admin_contract_acceptance.py" -v
+// 기존 계약 관리 통합 테스트
+python -m unittest discover -s tests -p "test_admin_contract_integration_v7.py" -v
+// 고정근무 테스트
+python -m unittest discover -s tests -p "test_admin_contract_schedule.py" -v
+// 변동근무 테스트
+python -m unittest discover -s tests -p "test_admin_variable_schedule.py" -v
+// 관리자 GUI 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+// 전체 프로젝트 회귀 테스트
+python -m unittest discover -s tests -v
+
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+수동 테스트 체크리스트
+[ ] 고정근무 요일 버튼 선택 및 해제
+[ ] 요일 변경 시 주 순근로시간 실시간 갱신
+[ ] 근무시간 및 휴게시간 변경 시 자동 계산
+[ ] 자정 교차 근무 및 휴게시간 계산
+[ ] 잘못된 시각 입력 시 저장 차단
+[ ] 변동근무 달력 이전 달·다음 달 이동
+[ ] 날짜별 근무시간 및 휴게시간 등록
+[ ] 변동근무 월별 근무시간 자동 집계
+[ ] 계약 저장 후 기존 입력값 복원
+[ ] 정보 정정·계약 변경·갱신 정상 처리
+[ ] 기존 근로계약 이력 보존
+[ ] 최고 관리자 감사 로그에서 변경 전후 정보 확인
+
+git add tests/test_admin_contract_acceptance.py STEP19_14_2_10_README.md STEP19_14_2_10_TEST_RESULTS.txt
+
+git commit -m "test(employment): add end-to-end schedule and audit regression coverage"

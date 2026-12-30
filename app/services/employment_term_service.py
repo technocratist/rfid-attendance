@@ -7,6 +7,7 @@ from uuid import uuid4
 from app.database.schema_versions import schema_version, profile_schema_complete, conditions_schema_complete, CONDITION_COLUMNS, SCHEDULE_COLUMNS, schedule_schema_complete, variable_schema_complete
 from app.infrastructure.system_clock import today_kst
 from app.models.audit import AuditActor
+from app.models.employee_roster import EmployeeRosterItem, EmployeeRosterPage
 from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
 from app.models.employment_term import (
     EmploymentTerm, EmploymentTermOverview, EmploymentTermConflict, EmploymentTermNotFound,
@@ -17,6 +18,7 @@ from app.repositories.employee_repository import EmployeeRepository
 from app.repositories.employment_term_repository import EmploymentTermRepository
 from app.services.admin_session_access import AdminSessionAccess
 from app.services.audit_service import AuditService
+from app.services.employee_policy import validate_search
 from app.services.employment_term_policy import (
     affected_windows, identifier, normalize_term, term_date, validate_employee_period,
 )
@@ -103,10 +105,11 @@ class EmploymentTermService:
             return repo.history(session.branch_id, employee.employee_id, limit=limit, offset=offset)
 
     @staticmethod
-    def _applicable(repo, branch, employee, day):
-        if day < employee.hired_on or (employee.resigned_on is not None and day > employee.resigned_on):
-            return None
-        term = repo.applicable(branch, employee.employee_id, day)
+    def _eligible_date(employee, day):
+        return day >= employee.hired_on and (employee.resigned_on is None or day <= employee.resigned_on)
+
+    @staticmethod
+    def _validate_current(employee, term):
         if term is not None:
             try:
                 normalize_term(term.as_input())
@@ -115,6 +118,39 @@ class EmploymentTermService:
             except EmploymentTermValidationError:
                 raise EmploymentTermUnavailable("기존 근로계약 데이터의 관리자 검토가 필요합니다.") from None
         return term
+
+    @classmethod
+    def _applicable(cls, repo, branch, employee, day):
+        if not cls._eligible_date(employee, day):
+            return None
+        return cls._validate_current(employee, repo.applicable(branch, employee.employee_id, day))
+
+    def roster(self, *, keyword="", status=None, limit=50, offset=0):
+        """Read one employee page plus today's current contracts atomically.
+
+        Preserve employee search/pagination and branch scope; no future or
+        expired term is substituted for a missing current contract.
+        """
+        with self._scope() as (repo, session):
+            keyword = validate_search(keyword, status, limit, offset)
+            day = today_kst().isoformat()
+            branch = session.branch_id
+            page = EmployeeRepository(repo.conn).search(
+                branch, keyword=keyword, status=status, limit=limit, offset=offset)
+            eligible = tuple(e.employee_id for e in page.items if self._eligible_date(e, day))
+            terms, ambiguous = repo.applicable_many(branch, eligible, day)
+            items = []
+            for employee in page.items:
+                if employee.employee_id in ambiguous:
+                    items.append(EmployeeRosterItem(employee, None, True))
+                    continue
+                try:
+                    term = self._validate_current(employee, terms.get(employee.employee_id))
+                except EmploymentTermUnavailable:
+                    items.append(EmployeeRosterItem(employee, None, True))
+                else:
+                    items.append(EmployeeRosterItem(employee, term))
+            return EmployeeRosterPage(day, tuple(items), page.total, page.limit, page.offset)
 
     def applicable(self, employee_id, on_date):
         """Resolve one contract for a business work date. Gaps return None."""
