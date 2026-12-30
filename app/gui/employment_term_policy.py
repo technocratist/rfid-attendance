@@ -3,7 +3,7 @@
 The domain Service still validates all business conditions independently.
 Dates in forms are inclusive; storage uses the existing exclusive end.
 """
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 import re
 
@@ -49,6 +49,38 @@ def end_label(exclusive):
         return inclusive_end(exclusive)
     except (EmploymentTermValidationError, ValueError, OverflowError):
         return "확인 필요"
+
+
+# Shared input form, but the operation remains explicit: never infer a
+# correction/change/renewal from the entered dates or wages.
+REVISION_OPTIONS = {
+    "change": "기존 계약 기간 내 조건 변경",
+    "renew": "새 계약 기간으로 갱신",
+}
+
+
+@dataclass(frozen=True)
+class PeriodDraft:
+    start: str
+    last_day: str
+    indefinite: bool
+
+
+def initial_period_draft(mode, *, original=None, default_start=""):
+    if mode not in MODES or (mode == "new") != (original is None):
+        raise EmploymentTermValidationError("term", "계약 편집 상태를 확인하세요.")
+    if mode == "new":
+        return PeriodDraft(default_start, "", False)
+    if mode == "renew":
+        # Exclusive old end is the first day after its last inclusive day.
+        # Open-ended contracts require an explicit new start.
+        return PeriodDraft(original.effective_to or "", "", original.effective_to is None)
+    try:
+        last_day = inclusive_end(original.effective_to)
+    except (EmploymentTermValidationError, ValueError, OverflowError):
+        last_day = ""
+    return PeriodDraft("" if mode == "change" else original.effective_from,
+                       last_day, original.effective_to is None)
 
 
 def start_label(start):
