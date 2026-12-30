@@ -214,16 +214,17 @@ class TclFormTests(unittest.TestCase):
         for key in SCHEDULE_DETAIL_FIELDS[1:]:
             form.condition_values[key]=tk.StringVar(interp,value=CLOCK_VALUES[key])
         form._legacy_details=tk.BooleanVar(interp,value=True)
+        form.weekday_boxes=[Mock() for _ in range(7)]
         form.calculated={k:Mock() for k in ("daily_scheduled_seconds","daily_break_seconds","daily_net_seconds","weekly_contract_seconds")}
         for key in ("schedule_hint","legacy_box","fixed_panel","summary_panel","day_summary",
                     "clock_summary","schedule_error","summary_title","summary_hint"):
             setattr(form,key,Mock())
         form.fields={k:Mock() for k in ("daily_scheduled_seconds","daily_break_seconds","weekly_contract_seconds")}
         form._sync_schedule_conditions()
-        form.calculated["weekly_contract_seconds"].configure.assert_called_with(text="18:00")
+        form.calculated["weekly_contract_seconds"].configure.assert_called_with(text="18시간 0분")
         form.weekday_vars[1].set(True)
         form._sync_schedule_conditions()
-        form.calculated["weekly_contract_seconds"].configure.assert_called_with(text="24:00")
+        form.calculated["weekly_contract_seconds"].configure.assert_called_with(text="24시간 0분")
         form.condition_values["work_end_minute"].set("99:00")
         form._sync_schedule_conditions()
         form.calculated["weekly_contract_seconds"].configure.assert_called_with(text="—")
@@ -294,7 +295,7 @@ class RealGuiTests(Fixture):
             form.condition_values[key].set(CLOCK_VALUES[key])
         form.condition_values["normal_worker_days_per_week"].set("5")
         root.update()
-        self.assertEqual(form.calculated["weekly_contract_seconds"].cget("text"),"18:00")
+        self.assertEqual(form.calculated["weekly_contract_seconds"].cget("text"),"18시간 0분")
         with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
             self.assertTrue(panel.save())
             root.update()

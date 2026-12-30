@@ -35,6 +35,11 @@ def register_admin_styles(style, fonts):
     button("Admin.Tile.TButton", c.WHITE, c.BLUE_DARK, c.BLUE_LIGHT,
            pad=(0, 4), font="card", anchor="w", focus=c.FOCUS)
 
+    button("Admin.WeekdayOff.TButton", "#F1F3F6", c.INK, c.BLUE_LIGHT,
+           pad=(2, 9), font="body", border=c.BORDER, focus=c.FOCUS)
+    button("Admin.WeekdayOn.TButton", c.BLUE, c.WHITE, c.BLUE_DARK,
+           pad=(2, 9), font="body", border=c.BLUE, focus=c.WHITE)
+
     # Explicit styles for editable, readonly, invalid and disabled inputs.
     field_maps = {
         "fieldbackground": [("disabled", c.DISABLED_BG), ("invalid", c.DANGER_LIGHT),

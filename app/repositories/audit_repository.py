@@ -8,6 +8,7 @@ import json
 from uuid import uuid4
 
 from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
+from app.models.variable_schedule import VARIABLE_SHIFT_FIELDS
 from app.models.audit import AuditActor, AuditLog
 from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 
@@ -82,9 +83,9 @@ class AuditRepository:
         if table == "admin_users" and schema_version(self.conn) in ROLE_SCHEMA_VERSIONS:
             rule = spec("admin_id", "is_active role deleted_at deleted_by",
                         "username display_name password_hash", scope="NULL")
-        if table == "employees" and schema_version(self.conn) in (3, 4, 5, 6):
+        if table == "employees" and schema_version(self.conn) in (3, 4, 5, 6, 7):
             rule = spec("employee_id", "hired_on resigned_on status", "employee_code name phone position")
-            if schema_version(self.conn) in (4, 5, 6):
+            if schema_version(self.conn) in (4, 5, 6, 7):
                 rule = spec("employee_id", "hired_on resigned_on status workplace_code deleted_at deleted_by",
                             "employee_code name phone position")
         if table == "employment_terms" and schema_version(self.conn) >= 5:
@@ -103,7 +104,12 @@ class AuditRepository:
             return None
         if rule.scope != "NULL" and row["audit_scope"] != branch_id:
             raise ValueError("Audit target belongs to a different branch")
-        return Snapshot({k: row[k] for k in rule.fields}, {k: row[k] for k in rule.private})
+        public = {k: row[k] for k in rule.fields}
+        if table == "employment_terms" and schema_version(self.conn) >= 7:
+            public["variable_shifts"] = [dict(r) for r in self.conn.execute(
+                "SELECT " + ",".join(VARIABLE_SHIFT_FIELDS) + " FROM employment_variable_shifts WHERE term_id=? ORDER BY work_date",
+                (target_id,))]
+        return Snapshot(public, {k: row[k] for k in rule.private})
 
     def _setting_snapshot(self, branch_id, key):
         is_clock = key.startswith("clock_hold:")

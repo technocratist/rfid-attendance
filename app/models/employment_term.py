@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from app.models.employee import Employee
+from app.models.variable_schedule import VariableShift
 
 SCHEDULE_TYPES = frozenset({"FIXED", "VARIABLE"})
 
@@ -29,6 +30,7 @@ class EmploymentTermInput:
     work_end_minute: int | None = None
     break_start_minute: int | None = None
     break_end_minute: int | None = None
+    variable_shifts: tuple[VariableShift, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,7 @@ class EmploymentTerm:
     work_end_minute: int | None = None
     break_start_minute: int | None = None
     break_end_minute: int | None = None
+    variable_shifts: tuple[VariableShift, ...] = ()
 
     @property
     def daily_net_seconds(self):
@@ -99,6 +102,7 @@ class EmploymentTermOverview:
     current_review_required: bool = False
     supports_conditions: bool = False
     supports_schedule_details: bool = False
+    supports_variable_schedule: bool = False
 
 
 class EmploymentTermError(Exception):

@@ -1,16 +1,17 @@
 """Branch-scoped employment_terms persistence. No commits or auth bypasses.
 
-The repository accepts v4/v5/v6 connections. The caller owns authentication and
+The repository accepts v4 through v7 connections. The caller owns authentication and
 the transaction. Reads include deleted employees' terms for historical
 consumers; writes always require a visible employee.
 """
 from app.database.schema_versions import schema_version, CONDITION_COLUMNS, SCHEDULE_COLUMNS
+from app.models.variable_schedule import VariableShift, VARIABLE_SHIFT_FIELDS
 from app.models.employment_term import (
     EmploymentTerm, EmploymentTermPage, EmploymentTermConflict,
     EmploymentTermNotFound, EmploymentTermUnavailable,
 )
 
-_FIELDS = tuple(EmploymentTerm.__dataclass_fields__)
+_FIELDS = tuple(f for f in EmploymentTerm.__dataclass_fields__ if f != "variable_shifts")
 _INPUT_FIELDS = tuple(f for f in _FIELDS if f not in ("term_id", "employee_id", "created_at"))
 
 _SCOPE = " WHERE e.branch_id=?"
@@ -21,6 +22,7 @@ class EmploymentTermRepository:
     def __init__(self, conn):
         self.conn = conn
         version = schema_version(conn)
+        self._variable = version >= 7
         fields = tuple(f for f in _FIELDS
                        if (version >= 5 or f not in CONDITION_COLUMNS)
                        and (version >= 6 or f not in SCHEDULE_COLUMNS))
@@ -28,6 +30,8 @@ class EmploymentTermRepository:
         self._input_fields = tuple(f for f in _INPUT_FIELDS if f in fields)
 
     def _check_data_version(self, data):
+        if data.variable_shifts and not self._variable:
+            raise EmploymentTermUnavailable("날짜별 근무 일정 저장에는 v7 DB 마이그레이션이 필요합니다.")
         if "work_weekday_mask" not in self._input_fields and any(
             getattr(data, key) is not None for key in SCHEDULE_COLUMNS
         ):
@@ -37,9 +41,21 @@ class EmploymentTermRepository:
         ):
             raise EmploymentTermUnavailable("근무조건 저장에는 v5 DB 마이그레이션이 필요합니다.")
 
-    @staticmethod
-    def _record(row):
-        return None if row is None else EmploymentTerm(**dict(row))
+    def _record(self, row):
+        if row is None:
+            return None
+        shifts = ()
+        if self._variable:
+            shifts = tuple(VariableShift(*r) for r in self.conn.execute(
+                "SELECT " + ",".join(VARIABLE_SHIFT_FIELDS) + " FROM employment_variable_shifts WHERE term_id=? ORDER BY work_date",
+                (row["term_id"],)))
+        return EmploymentTerm(**dict(row), variable_shifts=shifts)
+
+    def _insert_shifts(self, term_id, shifts):
+        if self._variable and shifts:
+            self.conn.executemany("INSERT INTO employment_variable_shifts(term_id,"+
+                ",".join(VARIABLE_SHIFT_FIELDS)+") VALUES(?,?,?,?,?,?)",
+                ((term_id, *(getattr(s,k) for k in VARIABLE_SHIFT_FIELDS)) for s in shifts))
 
     def get(self, branch_id, term_id):
         return self._record(self.conn.execute(self._select + _SCOPE + " AND t.term_id=?",
@@ -100,6 +116,7 @@ class EmploymentTermRepository:
               (term_id, *(getattr(data, f) for f in self._input_fields), branch_id, employee_id))
         if cursor.rowcount != 1:
             raise EmploymentTermNotFound()
+        self._insert_shifts(term_id, data.variable_shifts)
         return self.get(branch_id, term_id)
 
     def update(self, branch_id, term_id, data, *, expected):
@@ -112,6 +129,13 @@ class EmploymentTermRepository:
             raise EmploymentTermNotFound()
         if before != expected:
             raise EmploymentTermConflict()
+        if not self.conn.execute("SELECT 1 FROM employees WHERE employee_id=? AND branch_id=? AND deleted_at IS NULL",
+                                 (before.employee_id,branch_id)).fetchone():
+            raise EmploymentTermNotFound()
+        if self._variable:
+            # Verified branch scope and immutable snapshot; delete child rows
+            # first to allow tightening parent date range/type, then reinsert.
+            self.conn.execute("DELETE FROM employment_variable_shifts WHERE term_id=?", (term_id,))
         cursor = self.conn.execute("UPDATE employment_terms SET "
               + ",".join(f + "=?" for f in self._input_fields)
               + """ WHERE term_id=? AND EXISTS(
@@ -120,4 +144,5 @@ class EmploymentTermRepository:
               (*(getattr(data, f) for f in self._input_fields), term_id, branch_id))
         if cursor.rowcount != 1:
             raise EmploymentTermNotFound()
+        self._insert_shifts(term_id, data.variable_shifts)
         return self.get(branch_id, term_id)

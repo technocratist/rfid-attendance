@@ -4,7 +4,7 @@ from dataclasses import replace
 import sqlite3
 from uuid import uuid4
 
-from app.database.schema_versions import schema_version, profile_schema_complete, conditions_schema_complete, CONDITION_COLUMNS, SCHEDULE_COLUMNS, schedule_schema_complete
+from app.database.schema_versions import schema_version, profile_schema_complete, conditions_schema_complete, CONDITION_COLUMNS, SCHEDULE_COLUMNS, schedule_schema_complete, variable_schema_complete
 from app.infrastructure.system_clock import today_kst
 from app.models.audit import AuditActor
 from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
@@ -37,16 +37,17 @@ class EmploymentTermService:
     @contextmanager
     def _scope(self, *, write=False):
         with self._access.authorized_connection(write=write) as (conn, session):
-            if (session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (4, 5, 6)
+            if (session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (4, 5, 6, 7)
                     or not profile_schema_complete(conn)
                     or (schema_version(conn) >= 5 and not conditions_schema_complete(conn))
-                    or (schema_version(conn) >= 6 and not schedule_schema_complete(conn))):
+                    or (schema_version(conn) >= 6 and not schedule_schema_complete(conn))
+                    or (schema_version(conn) >= 7 and not variable_schema_complete(conn))):
                 raise EmploymentTermUnavailable("근로계약 관리에는 v4 이상 DB가 필요합니다.")
             try:
                 columns = {r[1] for r in conn.execute("PRAGMA table_info(employment_terms)")}
                 guards = {r[0] for r in conn.execute(
                     "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='employment_terms'")}
-                if not (set(EmploymentTerm.__dataclass_fields__) - (CONDITION_COLUMNS if schema_version(conn) == 4 else set()) - (SCHEDULE_COLUMNS if schema_version(conn) < 6 else set())) <= columns or not {
+                if not (set(EmploymentTerm.__dataclass_fields__) - {"variable_shifts"} - (CONDITION_COLUMNS if schema_version(conn) == 4 else set()) - (SCHEDULE_COLUMNS if schema_version(conn) < 6 else set())) <= columns or not {
                     "employment_terms_overlap_insert", "employment_terms_overlap_update",
                 } <= guards:
                     raise EmploymentTermUnavailable("근로계약 DB 구조가 올바르지 않습니다.")
@@ -138,8 +139,8 @@ class EmploymentTermService:
             try:
                 current = self._applicable(repo, branch, employee, day)
             except EmploymentTermUnavailable:
-                return EmploymentTermOverview(employee, day, history, None, True, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6)
-            return EmploymentTermOverview(employee, day, history, current, False, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6)
+                return EmploymentTermOverview(employee, day, history, None, True, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6, schema_version(repo.conn) >= 7)
+            return EmploymentTermOverview(employee, day, history, current, False, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6, schema_version(repo.conn) >= 7)
 
     def current(self, employee_id):
         """KST calendar date; independent of the host's local timezone."""
@@ -215,7 +216,9 @@ class EmploymentTermService:
             self._no_overlap(repo, branch, employee.employee_id, data, exclude=before.term_id)
             windows = [(data.effective_from, data.effective_to)]
             # The old term may also lose coverage beyond the new term's end.
-            shortened = replace(before.as_input(), effective_to=data.effective_from) if close else None
+            shortened = replace(before.as_input(), effective_to=data.effective_from,
+                                variable_shifts=tuple(s for s in before.variable_shifts
+                                                      if s.work_date < data.effective_from)) if close else None
             if shortened is not None:
                 windows.extend(affected_windows(before, shortened))
             self._no_final_payroll(repo, branch, employee.employee_id, windows)

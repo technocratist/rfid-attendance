@@ -1,0 +1,180 @@
+STEP 19.14.2.7 — regression report
+3.12.16 (main, Dec  8 2026, 22:30:23) [Clang 23.1.3 ]
+SQLite 3.55.0
+Desktop display unavailable; Tk window tests skipped. No Windows, physical RFID, or live DB tests performed.
+Dedicated variable schedule: 12 checks, 11 passed, 1 skipped.
+Fixed schedule: 15 checks, 14 passed, 1 skipped.
+Employment regression: 69 checks, 63 passed, 6 skipped.
+Full unittest discovery: 1168 checks, 1044 passed, 122 skipped, 1 failure, 1 error.
+Both full-run failures reproduced independently on unchanged STEP 19.14.2.1–6 baseline; Rich missing in this environment.
+
+test_draft_persists_across_months_and_revisions (test_admin_variable_schedule.CalendarPolicyTests.test_draft_persists_across_months_and_revisions) ... ok
+test_month_cells_and_leap_year (test_admin_variable_schedule.CalendarPolicyTests.test_month_cells_and_leap_year) ... ok
+test_per_day_totals_and_overnight (test_admin_variable_schedule.CalendarPolicyTests.test_per_day_totals_and_overnight) ... ok
+test_prepare_variable_data (test_admin_variable_schedule.CalendarPolicyTests.test_prepare_variable_data) ... ok
+test_validation (test_admin_variable_schedule.CalendarPolicyTests.test_validation) ... ok
+test_failed_ddl_rolls_back (test_admin_variable_schedule.MigrationTests.test_failed_ddl_rolls_back) ... ok
+test_migration_preserves_rows_and_backup (test_admin_variable_schedule.MigrationTests.test_migration_preserves_rows_and_backup) ... ok
+test_calendar_switch_month_and_save (test_admin_variable_schedule.RealGuiTests.test_calendar_switch_month_and_save) ... skipped 'No graphical display'
+test_final_payroll_blocks_date_only_change (test_admin_variable_schedule.V7Tests.test_final_payroll_blocks_date_only_change) ... ok
+test_invalid_direct_sql_and_cross_contract_overlap (test_admin_variable_schedule.V7Tests.test_invalid_direct_sql_and_cross_contract_overlap) ... ok
+test_register_correct_change_and_audit (test_admin_variable_schedule.V7Tests.test_register_correct_change_and_audit) ... ok
+test_rfid_backup_and_schema (test_admin_variable_schedule.V7Tests.test_rfid_backup_and_schema) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 2.694s
+
+OK (skipped=1)
+test_boundary_and_invalid_inputs (test_admin_contract_schedule.ClockPolicyTests.test_boundary_and_invalid_inputs) ... ok
+test_daytime_calculation_and_comparator_separation (test_admin_contract_schedule.ClockPolicyTests.test_daytime_calculation_and_comparator_separation) ... ok
+test_direct_service_dto_requires_matching_aggregates (test_admin_contract_schedule.ClockPolicyTests.test_direct_service_dto_requires_matching_aggregates) ... ok
+test_legacy_and_variable_are_not_assigned_guessed_times (test_admin_contract_schedule.ClockPolicyTests.test_legacy_and_variable_are_not_assigned_guessed_times) ... ok
+test_overnight_break_and_no_break (test_admin_contract_schedule.ClockPolicyTests.test_overnight_break_and_no_break) ... ok
+test_ddl_error_rolls_back_and_keeps_independent_backup (test_admin_contract_schedule.MigrationTests.test_ddl_error_rolls_back_and_keeps_independent_backup) ... ok
+test_partial_schema_and_failed_backup (test_admin_contract_schedule.MigrationTests.test_partial_schema_and_failed_backup) ... ok
+test_preserve_old_data_backup_and_v5_api_then_v6 (test_admin_contract_schedule.MigrationTests.test_preserve_old_data_backup_and_v5_api_then_v6) ... ok
+test_fixed_gui_save_reopen_and_change (test_admin_contract_schedule.RealGuiTests.test_fixed_gui_save_reopen_and_change) ... skipped 'No graphical display'
+test_legacy_form_preserves_unknown_clock_values (test_admin_contract_schedule.TclFormTests.test_legacy_form_preserves_unknown_clock_values) ... ok
+test_live_derived_values_mode_switch_and_invalid_input (test_admin_contract_schedule.TclFormTests.test_live_derived_values_mode_switch_and_invalid_input) ... ok
+test_employee_rfid_and_backup_compatibility (test_admin_contract_schedule.V6IntegrationTests.test_employee_rfid_and_backup_compatibility) ... ok
+test_final_payroll_blocks_clock_only_change (test_admin_contract_schedule.V6IntegrationTests.test_final_payroll_blocks_clock_only_change) ... ok
+test_new_change_renew_keep_old_weekdays_and_audit (test_admin_contract_schedule.V6IntegrationTests.test_new_change_renew_keep_old_weekdays_and_audit) ... ok
+test_sql_guards_and_malformed_schema (test_admin_contract_schedule.V6IntegrationTests.test_sql_guards_and_malformed_schema) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 2.818s
+
+OK (skipped=1)
+test_invalid_uniform_direct_fixed_and_duration (test_admin_employment_conditions.ConditionPolicyTests.test_invalid_uniform_direct_fixed_and_duration) ... ok
+test_uniform_daily_break_and_weekly_calculation (test_admin_employment_conditions.ConditionPolicyTests.test_uniform_daily_break_and_weekly_calculation) ... ok
+test_variable_unknown_and_unequal_daily (test_admin_employment_conditions.ConditionPolicyTests.test_variable_unknown_and_unequal_daily) ... ok
+test_change_and_renew_preserve_versions (test_admin_employment_conditions.ConditionsServiceTests.test_change_and_renew_preserve_versions) ... ok
+test_db_guards_and_audit_view_redaction_permission (test_admin_employment_conditions.ConditionsServiceTests.test_db_guards_and_audit_view_redaction_permission) ... ok
+test_final_payroll_blocks_conditions_change (test_admin_employment_conditions.ConditionsServiceTests.test_final_payroll_blocks_conditions_change) ... ok
+test_renew_overlap_closes_previous_and_failed_audit_rolls_back (test_admin_employment_conditions.ConditionsServiceTests.test_renew_overlap_closes_previous_and_failed_audit_rolls_back) ... ok
+test_v5_backup_and_rfid_attendance (test_admin_employment_conditions.ConditionsServiceTests.test_v5_backup_and_rfid_attendance) ... ok
+test_backup_failure_no_schema_change (test_admin_employment_conditions.MigrationTests.test_backup_failure_no_schema_change) ... ok
+test_migrate_existing_data_backup_idempotency_and_old_api (test_admin_employment_conditions.MigrationTests.test_migrate_existing_data_backup_idempotency_and_old_api) ... ok
+test_partial_migration_refused (test_admin_employment_conditions.MigrationTests.test_partial_migration_refused) ... ok
+test_real_window_conditions_change_renew_and_audit (test_admin_employment_conditions.RealConditionsGuiTests.test_real_window_conditions_change_renew_and_audit) ... skipped 'No graphical display'
+test_distinct_date_defaults_for_change_and_renew (test_admin_employment_revision_gui.PeriodDraftTests.test_distinct_date_defaults_for_change_and_renew) ... ok
+test_indefinite_and_invalid_mode (test_admin_employment_revision_gui.PeriodDraftTests.test_indefinite_and_invalid_mode) ... ok
+test_single_button_and_same_form_with_mode_switch (test_admin_employment_revision_gui.RealRevisionGuiTests.test_single_button_and_same_form_with_mode_switch) ... skipped 'No graphical display'
+test_correction_and_legacy_v4_cannot_change_operation (test_admin_employment_revision_gui.RevisionFormTests.test_correction_and_legacy_v4_cannot_change_operation) ... ok
+test_guard_invalid_choice_and_choice_during_save (test_admin_employment_revision_gui.RevisionFormTests.test_guard_invalid_choice_and_choice_during_save) ... ok
+test_indefinite_isolation_and_fixed_end (test_admin_employment_revision_gui.RevisionFormTests.test_indefinite_isolation_and_fixed_end) ... ok
+test_no_selected_mode_without_contract (test_admin_employment_revision_gui.RevisionFormTests.test_no_selected_mode_without_contract) ... ok
+test_open_ended_change_locks_end_and_renew_can_be_finite (test_admin_employment_revision_gui.RevisionFormTests.test_open_ended_change_locks_end_and_renew_can_be_finite) ... ok
+test_switch_preserves_shared_fields_and_independent_dates (test_admin_employment_revision_gui.RevisionFormTests.test_switch_preserves_shared_fields_and_independent_dates) ... ok
+test_selected_operation_dispatch_and_historical_audit (test_admin_employment_revision_gui.RevisionSaveIntegrationTests.test_selected_operation_dispatch_and_historical_audit) ... ok
+test_validation_and_expiry_prevent_writes (test_admin_employment_revision_gui.RevisionSaveIntegrationTests.test_validation_and_expiry_prevent_writes) ... ok
+test_calendar_period_status (test_admin_employment_term_gui.FormPolicyTests.test_calendar_period_status) ... ok
+test_correction_copies_existing_conditions (test_admin_employment_term_gui.FormPolicyTests.test_correction_copies_existing_conditions) ... ok
+test_inclusive_end_roundtrip_leap_and_single_day (test_admin_employment_term_gui.FormPolicyTests.test_inclusive_end_roundtrip_leap_and_single_day) ... ok
+test_indefinite_requires_explicit_switch_and_provisional_fields (test_admin_employment_term_gui.FormPolicyTests.test_indefinite_requires_explicit_switch_and_provisional_fields) ... ok
+test_invalid_dates_and_wages (test_admin_employment_term_gui.FormPolicyTests.test_invalid_dates_and_wages) ... ok
+test_wage_change_keeps_end_and_all_work_conditions (test_admin_employment_term_gui.FormPolicyTests.test_wage_change_keeps_end_and_all_work_conditions) ... ok
+test_changed_hire_date_requires_review_instead_of_guessing_wage (test_admin_employment_term_gui.OverviewTests.test_changed_hire_date_requires_review_instead_of_guessing_wage) ... ok
+test_overview_ambiguous_contract_shows_review_and_retains_history (test_admin_employment_term_gui.OverviewTests.test_overview_ambiguous_contract_shows_review_and_retains_history) ... ok
+test_overview_current_independent_of_history_page (test_admin_employment_term_gui.OverviewTests.test_overview_current_independent_of_history_page) ... ok
+test_overview_no_contract_or_outside_employment (test_admin_employment_term_gui.OverviewTests.test_overview_no_contract_or_outside_employment) ... ok
+test_overview_scoped_and_revoked (test_admin_employment_term_gui.OverviewTests.test_overview_scoped_and_revoked) ... ok
+test_auth_recheck_before_write (test_admin_employment_term_gui.PanelCallbackTests.test_auth_recheck_before_write) ... ok
+test_change_update_route_preserves_expected_and_handles_conflict (test_admin_employment_term_gui.PanelCallbackTests.test_change_update_route_preserves_expected_and_handles_conflict) ... ok
+test_confirmation_required_and_single_submit (test_admin_employment_term_gui.PanelCallbackTests.test_confirmation_required_and_single_submit) ... ok
+test_invalid_input_no_confirmation (test_admin_employment_term_gui.PanelCallbackTests.test_invalid_input_no_confirmation) ... ok
+test_navigation_during_confirmation_no_write (test_admin_employment_term_gui.PanelCallbackTests.test_navigation_during_confirmation_no_write) ... ok
+test_cancel_overlap_and_conflict (test_admin_employment_term_gui.RealContractGuiTests.test_cancel_overlap_and_conflict) ... skipped 'No graphical display'
+test_future_calendar_indefinite_toggle_and_validation (test_admin_employment_term_gui.RealContractGuiTests.test_future_calendar_indefinite_toggle_and_validation) ... skipped 'No graphical display'
+test_navigation_and_expiry_close_calendar_and_discard (test_admin_employment_term_gui.RealContractGuiTests.test_navigation_and_expiry_close_calendar_and_discard) ... skipped 'No graphical display'
+test_register_inclusive_dates_status_and_change (test_admin_employment_term_gui.RealContractGuiTests.test_register_inclusive_dates_status_and_change) ... skipped 'No graphical display'
+test_affected_periods (test_admin_employment_terms.PolicyTests.test_affected_periods) ... ok
+test_bad_values (test_admin_employment_terms.PolicyTests.test_bad_values) ... ok
+test_valid_fixed_and_variable (test_admin_employment_terms.PolicyTests.test_valid_fixed_and_variable) ... ok
+test_existing_db_triggers_block_overlap_even_without_service (test_admin_employment_terms.RepositoryTests.test_existing_db_triggers_block_overlap_even_without_service) ... ok
+test_reads_include_preserved_deleted_history_but_writes_do_not (test_admin_employment_terms.RepositoryTests.test_reads_include_preserved_deleted_history_but_writes_do_not) ... ok
+test_transaction_and_scoping (test_admin_employment_terms.RepositoryTests.test_transaction_and_scoping) ... ok
+test_migrated_v3_preserves_existing_contract (test_admin_employment_terms.SchemaGateTests.test_migrated_v3_preserves_existing_contract) ... ok
+test_old_schema_refused (test_admin_employment_terms.SchemaGateTests.test_old_schema_refused) ... ok
+test_bad_successors_do_not_mutate (test_admin_employment_terms.ServiceTests.test_bad_successors_do_not_mutate) ... ok
+test_boundaries_gap_current_and_pagination (test_admin_employment_terms.ServiceTests.test_boundaries_gap_current_and_pagination) ... ok
+test_boundary_or_note_correction_after_final (test_admin_employment_terms.ServiceTests.test_boundary_or_note_correction_after_final) ... ok
+test_concurrent_overlapping_registration (test_admin_employment_terms.ServiceTests.test_concurrent_overlapping_registration) ... ok
+test_condition_change_preserves_prior_period (test_admin_employment_terms.ServiceTests.test_condition_change_preserves_prior_period) ... ok
+test_correction_noop_stale_and_audit_note_redaction (test_admin_employment_terms.ServiceTests.test_correction_noop_stale_and_audit_note_redaction) ... ok
+test_deleted_employees_hidden_from_admin_but_terms_retained (test_admin_employment_terms.ServiceTests.test_deleted_employees_hidden_from_admin_but_terms_retained) ... ok
+test_employment_period_and_resigned_history (test_admin_employment_terms.ServiceTests.test_employment_period_and_resigned_history) ... ok
+test_existing_indefinite_term_after_resignation_not_effective (test_admin_employment_terms.ServiceTests.test_existing_indefinite_term_after_resignation_not_effective) ... ok
+test_final_payroll_protection_and_future_split (test_admin_employment_terms.ServiceTests.test_final_payroll_protection_and_future_split) ... ok
+test_final_payroll_rejects_new_contract_over_final_period (test_admin_employment_terms.ServiceTests.test_final_payroll_rejects_new_contract_over_final_period) ... ok
+test_general_admin_and_other_branch_isolation (test_admin_employment_terms.ServiceTests.test_general_admin_and_other_branch_isolation) ... ok
+test_legacy_overlap_is_not_silently_resolved (test_admin_employment_terms.ServiceTests.test_legacy_overlap_is_not_silently_resolved) ... ok
+test_logout_and_mid_write_expiry (test_admin_employment_terms.ServiceTests.test_logout_and_mid_write_expiry) ... ok
+test_overlap_and_exact_adjacency (test_admin_employment_terms.ServiceTests.test_overlap_and_exact_adjacency) ... ok
+test_registration_read_history_and_no_schema_change (test_admin_employment_terms.ServiceTests.test_registration_read_history_and_no_schema_change) ... ok
+test_renew_indefinite_and_then_gap (test_admin_employment_terms.ServiceTests.test_renew_indefinite_and_then_gap) ... ok
+test_second_audit_failure_rolls_back_entire_renewal (test_admin_employment_terms.ServiceTests.test_second_audit_failure_rolls_back_entire_renewal) ... ok
+
+----------------------------------------------------------------------
+Ran 69 tests in 18.614s
+
+OK (skipped=6)
+
+FULL SUITE SUMMARY AND FAILURES
+ERROR: test_rich_cli_output (unittest.loader._FailedTest.test_rich_cli_output)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_rich_cli_output
+Traceback (most recent call last):
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/unittest/loader.py", line 396, in _find_test_path
+    module = self._get_module_from_name(name)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/unittest/loader.py", line 339, in _get_module_from_name
+    __import__(name)
+  File "/workspace/scratch/37d7f6b3e617/step19_14_2_7_work/tests/test_rich_cli_output.py", line 13, in <module>
+    from rich.console import Console
+ModuleNotFoundError: No module named 'rich'
+
+
+======================================================================
+FAIL: test_self_test_works_without_config_or_external_db (test_packaged_cli.DeploymentTests.test_self_test_works_without_config_or_external_db)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/scratch/37d7f6b3e617/step19_14_2_7_work/tests/test_packaged_cli.py", line 113, in test_self_test_works_without_config_or_external_db
+    self.assertEqual(entry.main(["--config",str(self.root/"missing.json"),"--self-test"]),0)
+AssertionError: 11 != 0
+
+----------------------------------------------------------------------
+Ran 1168 tests in 254.018s
+
+FAILED (failures=1, errors=1, skipped=122)
+
+BASELINE REPRODUCTION
+test_self_test_works_without_config_or_external_db (test_packaged_cli.DeploymentTests.test_self_test_works_without_config_or_external_db) ... CLI_CONFIG_ERROR (ModuleNotFoundError): check configuration and database
+FAIL
+test_rich_cli_output (unittest.loader._FailedTest.test_rich_cli_output) ... ERROR
+
+======================================================================
+ERROR: test_rich_cli_output (unittest.loader._FailedTest.test_rich_cli_output)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_rich_cli_output
+Traceback (most recent call last):
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/unittest/loader.py", line 137, in loadTestsFromName
+    module = __import__(module_name)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/scratch/37d7f6b3e617/step19_14_2_work/tests/test_rich_cli_output.py", line 13, in <module>
+    from rich.console import Console
+ModuleNotFoundError: No module named 'rich'
+
+
+======================================================================
+FAIL: test_self_test_works_without_config_or_external_db (test_packaged_cli.DeploymentTests.test_self_test_works_without_config_or_external_db)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/scratch/37d7f6b3e617/step19_14_2_work/tests/test_packaged_cli.py", line 113, in test_self_test_works_without_config_or_external_db
+    self.assertEqual(entry.main(["--config",str(self.root/"missing.json"),"--self-test"]),0)
+AssertionError: 11 != 0
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.010s
+
+FAILED (failures=1, errors=1)

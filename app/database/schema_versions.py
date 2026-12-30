@@ -2,9 +2,9 @@
 from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 LEGACY_SCHEMA_VERSION = 1
 ADMIN_ROLE_SCHEMA_VERSION = 2
-CURRENT_SCHEMA_VERSION = 6
-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4, 5, 6})
-ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4, 5, 6})
+CURRENT_SCHEMA_VERSION = 7
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4, 5, 6, 7})
+ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4, 5, 6, 7})
 ADMIN_ROLE_COLUMNS = frozenset({"role", "deleted_at", "deleted_by"})
 ROLE_OBJECTS = frozenset({
     ("index", "ux_single_super_admin"),
@@ -60,7 +60,8 @@ def supports_attendance_schema(conn):
              and (version < 3 or employee_schema_complete(conn))
              and (version < 4 or profile_schema_complete(conn))
              and (version < 5 or conditions_schema_complete(conn))
-             and (version < 6 or schedule_schema_complete(conn))))
+             and (version < 6 or schedule_schema_complete(conn))
+             and (version < 7 or variable_schema_complete(conn))))
 
 
 CONDITION_COLUMNS = frozenset({"daily_scheduled_seconds", "daily_break_seconds", "conditions_confirmed"})
@@ -79,3 +80,13 @@ SCHEDULE_OBJECTS = frozenset({("trigger", "tr_contract_schedule_insert"),
 
 def schedule_schema_complete(conn):
     return _complete(conn, "employment_terms", SCHEDULE_COLUMNS, SCHEDULE_OBJECTS)
+
+
+VARIABLE_OBJECTS = frozenset({("table","employment_variable_shifts"),
+    ("trigger","tr_variable_shift_insert"),("trigger","tr_variable_shift_update"),
+    ("trigger","tr_variable_shift_term_update")})
+VARIABLE_COLUMNS = frozenset({"term_id","work_date","work_start_minute","work_end_minute","break_start_minute","break_end_minute"})
+
+
+def variable_schema_complete(conn):
+    return _complete(conn,"employment_variable_shifts",VARIABLE_COLUMNS,VARIABLE_OBJECTS)

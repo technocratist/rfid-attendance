@@ -121,7 +121,7 @@ STATUS_LABELS = {
 }
 
 
-def prepare_term(mode, *, original=None, wage, start, last_day, indefinite, conditions=None):
+def prepare_term(mode, *, original=None, wage, start, last_day, indefinite, conditions=None, variable_shifts=None):
     """Construct a domain DTO while preserving all existing work conditions."""
     if mode not in MODES or (mode == "new") != (original is None):
         raise EmploymentTermValidationError("term", "계약 편집 상태를 확인하세요.")
@@ -137,9 +137,15 @@ def prepare_term(mode, *, original=None, wage, start, last_day, indefinite, cond
                        effective_to=end, hourly_wage_krw=amount)
     if conditions is not None:
         data = replace(data, **parse_conditions(conditions))
+    if data.schedule_type == "FIXED":
+        data = replace(data, variable_shifts=())
+    elif variable_shifts is not None:
+        data = replace(data, variable_shifts=variable_shifts)
     data = normalize_term(data)
     if mode == "change":
-        if replace(data, effective_from=original.effective_from) == original.as_input():
+        comparable = replace(original.as_input(), variable_shifts=tuple(
+            s for s in original.variable_shifts if s.work_date >= start))
+        if replace(data, effective_from=original.effective_from) == comparable:
             raise EmploymentTermValidationError("hourly_wage_krw", "시급 또는 근무조건을 변경하세요.")
         if start <= original.effective_from or (end is not None and start >= end):
             raise EmploymentTermValidationError("effective_from", "조건 변경일은 기존 계약 시작일 이후이면서 계약 기간 내부여야 합니다.")
@@ -232,6 +238,8 @@ def weekly_label(term):
 def daily_label(term):
     if term.conditions_confirmed != 1:
         return "미확정"
+    if term.variable_shifts:
+        return f"일정 {len(term.variable_shifts)}일 등록"
     if term.daily_net_seconds is None:
         return "별도 일정"
     return f"{duration_label(term.daily_net_seconds)} (휴게 {duration_label(term.daily_break_seconds)})"

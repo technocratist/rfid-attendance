@@ -7,6 +7,7 @@ from app.models.employment_term import (
 )
 from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 from app.services.contract_schedule_policy import validate_schedule_details
+from app.services.variable_schedule_policy import normalize_shifts
 from app.models.employee import EmployeeValidationError
 from app.services.employee_policy import text, iso_date
 
@@ -74,6 +75,7 @@ def normalize_term(data):
         if days is None or seconds != (gross - breaks) * days:
             raise EmploymentTermValidationError("weekly_contract_seconds", "주 소정근로시간은 일별 순근무시간 × 주 소정근로일수와 일치해야 합니다.")
     validate_schedule_details(data)
+    shifts = normalize_shifts(data.variable_shifts, start=start, end=end, schedule_type=data.schedule_type, confirmed=confirmed)
     try:
         note = text(data.note, "note", 500, optional=True)
     except EmployeeValidationError:
@@ -82,7 +84,7 @@ def normalize_term(data):
                    weekly_contract_seconds=seconds, weekly_contract_days=days,
                    normal_worker_days_per_week=normal, week_start_weekday=first,
                    daily_scheduled_seconds=gross, daily_break_seconds=breaks, conditions_confirmed=confirmed,
-                   weekly_rest_weekday=rest, note=note)
+                   weekly_rest_weekday=rest, note=note, variable_shifts=shifts)
 
 
 def validate_employee_period(employee, data):
@@ -121,7 +123,11 @@ def affected_windows(before, after):
     if any(getattr(before, name) != getattr(after, name) for name in fields):
         return [(before.effective_from, before.effective_to),
                 (after.effective_from, after.effective_to)]
-    return (period_difference(before.effective_from, before.effective_to,
+    old = {s.work_date:s for s in before.variable_shifts}
+    new = {s.work_date:s for s in after.variable_shifts}
+    changed_days = [(d, (date.fromisoformat(d)+timedelta(days=1)).isoformat())
+                    for d in sorted(old.keys() | new.keys()) if old.get(d)!=new.get(d)]
+    return (changed_days + period_difference(before.effective_from, before.effective_to,
                               after.effective_from, after.effective_to)
             + period_difference(after.effective_from, after.effective_to,
                                 before.effective_from, before.effective_to))

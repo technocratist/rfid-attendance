@@ -49,6 +49,7 @@ def make_form(interp, employee, original, mode="change", *, supports_conditions=
     form.mode, form.original, form.employee = mode, original, employee
     form.supports_conditions = supports_conditions
     form.supports_schedule_details = False
+    form.supports_variable_schedule = False
     form._combined = supports_conditions and mode in REVISION_OPTIONS
     form.saving = False
     form._period_drafts = {}

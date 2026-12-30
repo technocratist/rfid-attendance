@@ -67,6 +67,7 @@ TERM_REASONS = {s: s for s in (
     "근로계약 조건 변경 (이전 계약 종료)", "근로계약 갱신", "근로계약 갱신 (이전 계약 종료)",
 )}
 TERM_FIELD_LABELS = {
+    "variable_shifts": "날짜별 예정 근무",
     "effective_from": "적용 시작일", "effective_to": "적용 종료일 (미포함)",
     "hourly_wage_krw": "계약 시급", "schedule_type": "근무 유형",
     "weekly_contract_seconds": "주 순근로시간", "weekly_contract_days": "주 소정근로일수",
@@ -186,8 +187,8 @@ def _identity(admin_id, accounts):
     return f"{_text(name)} ({_text(username)})" + (" [삭제됨]" if deleted_at is not None else "")
 
 
-def _object(raw):
-    if not isinstance(raw, str) or len(raw) > 100_000:
+def _object(raw, *, max_chars=100_000):
+    if not isinstance(raw, str) or len(raw) > max_chars:
         return {}
     try:
         obj = json.loads(raw)
@@ -257,7 +258,7 @@ def _employee_snapshot(raw):
 
 
 def _term_snapshot(raw):
-    obj = _object(raw)
+    obj = _object(raw,max_chars=1_000_000)
     fields = []
     for key in ("effective_from", "effective_to"):
         value = obj.get(key)
@@ -301,6 +302,24 @@ def _term_snapshot(raw):
     for key in ("work_start_minute","work_end_minute","break_start_minute","break_end_minute"):
         if key in obj:
             fields.append(TERM_FIELD_LABELS[key] + ": " + (clock_label(obj[key]) or "미지정"))
+    shifts = obj.get("variable_shifts")
+    if isinstance(shifts,list):
+        fields.append(f"날짜별 예정 근무: {len(shifts)}일")
+        for row in shifts[:100]:
+            if not isinstance(row,dict):
+                continue
+            try:
+                day = date.fromisoformat(row.get("work_date"))
+                if day.isoformat()!=row["work_date"]:
+                    continue
+            except (TypeError,ValueError):
+                continue
+            a,b = clock_label(row.get("work_start_minute")),clock_label(row.get("work_end_minute"))
+            c,d = clock_label(row.get("break_start_minute")),clock_label(row.get("break_end_minute"))
+            if a and b:
+                fields.append(f"{day.isoformat()} {a}~{b}" + (f" (휴게 {c}~{d})" if c and d else ""))
+        if len(shifts)>100:
+            fields.append("이하 생략 (전체 변경 내역은 DB 감사 로그에 보존)")
     employee_id = _id(obj.get("employee_id"))
     if employee_id != "—":
         fields.append("직원 ID: " + employee_id)
