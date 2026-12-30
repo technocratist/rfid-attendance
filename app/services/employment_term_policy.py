@@ -59,6 +59,18 @@ def normalize_term(data):
             raise EmploymentTermValidationError("weekly_contract_seconds", "고정근무의 주 소정근로시간을 입력하세요.")
         if days is None:
             raise EmploymentTermValidationError("weekly_contract_days", "고정근무의 주 소정근로일수를 입력하세요.")
+    confirmed = _integer(data.conditions_confirmed, "conditions_confirmed", 0, 1)
+    gross = _integer(data.daily_scheduled_seconds, "daily_scheduled_seconds", 1, 86400, optional=True)
+    breaks = _integer(data.daily_break_seconds, "daily_break_seconds", 0, 86399, optional=True)
+    if confirmed and ((seconds is None) != (days is None) or (seconds is not None and seconds <= 0)):
+        raise EmploymentTermValidationError("weekly_contract_seconds", "주 소정근로시간과 일수를 함께 입력하고 시간은 0보다 커야 합니다.")
+    if (gross is None) != (breaks is None):
+        raise EmploymentTermValidationError("daily_break_seconds", "일별 근무시간과 휴게시간을 함께 입력하세요.")
+    if gross is not None:
+        if not confirmed or breaks >= gross:
+            raise EmploymentTermValidationError("daily_break_seconds", "휴게시간은 일별 근무시간보다 짧아야 합니다.")
+        if days is None or seconds != (gross - breaks) * days:
+            raise EmploymentTermValidationError("weekly_contract_seconds", "주 소정근로시간은 일별 순근무시간 × 주 소정근로일수와 일치해야 합니다.")
     try:
         note = text(data.note, "note", 500, optional=True)
     except EmployeeValidationError:
@@ -66,6 +78,7 @@ def normalize_term(data):
     return replace(data, effective_from=start, effective_to=end, hourly_wage_krw=wage,
                    weekly_contract_seconds=seconds, weekly_contract_days=days,
                    normal_worker_days_per_week=normal, week_start_weekday=first,
+                   daily_scheduled_seconds=gross, daily_break_seconds=breaks, conditions_confirmed=confirmed,
                    weekly_rest_weekday=rest, note=note)
 
 
@@ -100,7 +113,8 @@ def affected_windows(before, after):
     """
     fields = ("hourly_wage_krw", "schedule_type", "weekly_contract_seconds",
               "weekly_contract_days", "normal_worker_days_per_week",
-              "week_start_weekday", "weekly_rest_weekday")
+              "week_start_weekday", "weekly_rest_weekday", "daily_scheduled_seconds",
+              "daily_break_seconds", "conditions_confirmed")
     if any(getattr(before, name) != getattr(after, name) for name in fields):
         return [(before.effective_from, before.effective_to),
                 (after.effective_from, after.effective_to)]

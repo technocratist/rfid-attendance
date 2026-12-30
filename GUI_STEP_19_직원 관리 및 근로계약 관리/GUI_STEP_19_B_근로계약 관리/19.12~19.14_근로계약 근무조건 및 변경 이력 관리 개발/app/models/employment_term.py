@@ -1,0 +1,113 @@
+"""Employment term inputs and immutable read snapshots (no GUI dependencies)."""
+from dataclasses import dataclass
+
+from app.models.employee import Employee
+
+SCHEDULE_TYPES = frozenset({"FIXED", "VARIABLE"})
+
+
+@dataclass(frozen=True)
+class EmploymentTermInput:
+    """Dates are ISO date strings; effective_to is EXCLUSIVE, None is open-ended."""
+    effective_from: str
+    effective_to: str | None
+    hourly_wage_krw: int
+    schedule_type: str
+    weekly_contract_seconds: int | None = None
+    weekly_contract_days: int | None = None
+    normal_worker_days_per_week: int | None = None
+    week_start_weekday: int = 0
+    weekly_rest_weekday: int | None = None
+    note: str | None = None
+    daily_scheduled_seconds: int | None = None
+    daily_break_seconds: int | None = None
+    conditions_confirmed: int = 0
+
+
+@dataclass(frozen=True)
+class EmploymentTerm:
+    term_id: str
+    employee_id: str
+    effective_from: str
+    effective_to: str | None
+    hourly_wage_krw: int
+    schedule_type: str
+    weekly_contract_seconds: int | None
+    weekly_contract_days: int | None
+    normal_worker_days_per_week: int | None
+    week_start_weekday: int
+    weekly_rest_weekday: int | None
+    note: str | None
+    created_at: int
+    daily_scheduled_seconds: int | None = None
+    daily_break_seconds: int | None = None
+    conditions_confirmed: int = 0
+
+    @property
+    def daily_net_seconds(self):
+        return (self.daily_scheduled_seconds - self.daily_break_seconds
+                if self.daily_scheduled_seconds is not None and self.daily_break_seconds is not None else None)
+
+    @property
+    def recurring_pattern_enabled(self):
+        return self.conditions_confirmed == 1 and self.schedule_type == "FIXED"
+
+    @property
+    def weekly_conditions_ready(self):
+        return self.conditions_confirmed == 1 and self.weekly_contract_seconds is not None and self.weekly_contract_days is not None
+
+    def as_input(self):
+        return EmploymentTermInput(**{name: getattr(self, name)
+                                     for name in EmploymentTermInput.__dataclass_fields__})
+
+
+@dataclass(frozen=True)
+class EmploymentTermPage:
+    items: tuple[EmploymentTerm, ...]
+    total: int
+    limit: int
+    offset: int
+
+
+@dataclass(frozen=True)
+class EmploymentTermOverview:
+    """One consistent authenticated read for the employee's contract screen."""
+    employee: Employee
+    as_of: str
+    history: EmploymentTermPage
+    current: EmploymentTerm | None
+    current_review_required: bool = False
+    supports_conditions: bool = False
+
+
+class EmploymentTermError(Exception):
+    """Safe domain errors, no raw SQL or submitted personal data."""
+
+
+class EmploymentTermValidationError(EmploymentTermError):
+    def __init__(self, field, message):
+        self.field = field
+        super().__init__(message)
+
+
+class EmploymentTermNotFound(EmploymentTermError):
+    def __init__(self):
+        super().__init__("근로계약 또는 직원을 찾을 수 없습니다.")
+
+
+class EmploymentTermOverlap(EmploymentTermError):
+    def __init__(self):
+        super().__init__("기존 근로계약과 적용 기간이 겹칩니다.")
+
+
+class EmploymentTermConflict(EmploymentTermError):
+    def __init__(self):
+        super().__init__("근로계약이 변경되었습니다. 다시 조회한 후 처리하세요.")
+
+
+class EmploymentTermStateError(EmploymentTermError):
+    pass
+
+
+class EmploymentTermUnavailable(EmploymentTermError):
+    pass

@@ -1,9 +1,10 @@
 """Branch-scoped employment_terms persistence. No commits or auth bypasses.
 
-The repository expects a v4 connection. The caller owns authentication and
+The repository accepts v4/v5 connections. The caller owns authentication and
 the transaction. Reads include deleted employees' terms for historical
 consumers; writes always require a visible employee.
 """
+from app.database.schema_versions import schema_version, CONDITION_COLUMNS
 from app.models.employment_term import (
     EmploymentTerm, EmploymentTermPage, EmploymentTermConflict,
     EmploymentTermNotFound, EmploymentTermUnavailable,
@@ -11,8 +12,7 @@ from app.models.employment_term import (
 
 _FIELDS = tuple(EmploymentTerm.__dataclass_fields__)
 _INPUT_FIELDS = tuple(f for f in _FIELDS if f not in ("term_id", "employee_id", "created_at"))
-_SELECT = ("SELECT " + ",".join("t." + f for f in _FIELDS)
-           + " FROM employment_terms t JOIN employees e ON e.employee_id=t.employee_id")
+
 _SCOPE = " WHERE e.branch_id=?"
 _VISIBLE = " AND e.deleted_at IS NULL"
 
@@ -20,13 +20,22 @@ _VISIBLE = " AND e.deleted_at IS NULL"
 class EmploymentTermRepository:
     def __init__(self, conn):
         self.conn = conn
+        fields = tuple(f for f in _FIELDS if schema_version(conn) >= 5 or f not in CONDITION_COLUMNS)
+        self._select = "SELECT " + ",".join("t." + f for f in fields) + " FROM employment_terms t JOIN employees e ON e.employee_id=t.employee_id"
+        self._input_fields = tuple(f for f in _INPUT_FIELDS if f in fields)
+
+    def _check_data_version(self, data):
+        if "conditions_confirmed" not in self._input_fields and (
+            data.conditions_confirmed or data.daily_scheduled_seconds is not None or data.daily_break_seconds is not None
+        ):
+            raise EmploymentTermUnavailable("근무조건 저장에는 v5 DB 마이그레이션이 필요합니다.")
 
     @staticmethod
     def _record(row):
         return None if row is None else EmploymentTerm(**dict(row))
 
     def get(self, branch_id, term_id):
-        return self._record(self.conn.execute(_SELECT + _SCOPE + " AND t.term_id=?",
+        return self._record(self.conn.execute(self._select + _SCOPE + " AND t.term_id=?",
                                               (branch_id, term_id)).fetchone())
 
     def history(self, branch_id, employee_id, *, limit=100, offset=0):
@@ -36,14 +45,14 @@ class EmploymentTermRepository:
         params = (branch_id, employee_id)
         total = self.conn.execute("SELECT count(*) FROM employment_terms t JOIN employees e "
                                   "ON e.employee_id=t.employee_id" + where, params).fetchone()[0]
-        rows = self.conn.execute(_SELECT + where + " ORDER BY t.effective_from DESC,t.term_id LIMIT ? OFFSET ?",
+        rows = self.conn.execute(self._select + where + " ORDER BY t.effective_from DESC,t.term_id LIMIT ? OFFSET ?",
                                  (*params, limit, offset))
         return EmploymentTermPage(tuple(self._record(r) for r in rows), total, limit, offset)
 
     def applicable(self, branch_id, employee_id, on_date):
         # No ordering-based fallback: if corrupt legacy data match twice,
         # do not silently choose a contract for downstream payroll.
-        rows = self.conn.execute(_SELECT + _SCOPE + """ AND t.employee_id=?
+        rows = self.conn.execute(self._select + _SCOPE + """ AND t.employee_id=?
               AND t.effective_from<=? AND (t.effective_to IS NULL OR ?<t.effective_to)
               LIMIT 2""", (branch_id, employee_id, on_date, on_date)).fetchall()
         if len(rows) > 1:
@@ -60,7 +69,7 @@ class EmploymentTermRepository:
               (branch_id, employee_id, end, end, start, exclude_term_id, exclude_term_id)).fetchone() is not None
 
     def latest(self, branch_id, employee_id):
-        return self._record(self.conn.execute(_SELECT + _SCOPE + " AND t.employee_id=?"
+        return self._record(self.conn.execute(self._select + _SCOPE + " AND t.employee_id=?"
                                               " ORDER BY t.effective_from DESC,t.term_id LIMIT 1",
                                               (branch_id, employee_id)).fetchone())
 
@@ -75,19 +84,21 @@ class EmploymentTermRepository:
 
     def insert(self, branch_id, employee_id, term_id, data):
         self._require_write()
+        self._check_data_version(data)
         # Scope is enforced in the INSERT itself, not only in the service.
         cursor = self.conn.execute("INSERT INTO employment_terms(term_id,employee_id,"
-              + ",".join(_INPUT_FIELDS) + ") SELECT ?,e.employee_id,"
-              + ",".join("?" for _ in _INPUT_FIELDS)
+              + ",".join(self._input_fields) + ") SELECT ?,e.employee_id,"
+              + ",".join("?" for _ in self._input_fields)
               + " FROM employees e WHERE e.branch_id=? AND e.employee_id=?" + _VISIBLE,
-              (term_id, *(getattr(data, f) for f in _INPUT_FIELDS), branch_id, employee_id))
+              (term_id, *(getattr(data, f) for f in self._input_fields), branch_id, employee_id))
         if cursor.rowcount != 1:
             raise EmploymentTermNotFound()
         return self.get(branch_id, term_id)
 
     def update(self, branch_id, term_id, data, *, expected):
         self._require_write()
-        # No revision column in v4: compare the complete immutable snapshot
+        self._check_data_version(data)
+        # No revision column: compare the complete immutable snapshot
         # under the same write transaction before applying an update.
         before = self.get(branch_id, term_id)
         if before is None:
@@ -95,11 +106,11 @@ class EmploymentTermRepository:
         if before != expected:
             raise EmploymentTermConflict()
         cursor = self.conn.execute("UPDATE employment_terms SET "
-              + ",".join(f + "=?" for f in _INPUT_FIELDS)
+              + ",".join(f + "=?" for f in self._input_fields)
               + """ WHERE term_id=? AND EXISTS(
                   SELECT 1 FROM employees e WHERE e.employee_id=employment_terms.employee_id
                     AND e.branch_id=? AND e.deleted_at IS NULL)""",
-              (*(getattr(data, f) for f in _INPUT_FIELDS), term_id, branch_id))
+              (*(getattr(data, f) for f in self._input_fields), term_id, branch_id))
         if cursor.rowcount != 1:
             raise EmploymentTermNotFound()
         return self.get(branch_id, term_id)

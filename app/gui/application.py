@@ -282,10 +282,10 @@ class AdminApplication(tk.Frame):
         """Session-bound contract operations for STEP 19.10/11."""
         self._require_access()
         if self._employment_term_service is None or method not in (
-                "overview", "register", "update", "change"):
+                "overview", "register", "update", "change", "renew"):
             raise SessionRequired("근로계약 관리 기능에 접근할 수 없습니다.")
         call = lambda: getattr(self._employment_term_service, method)(*args, **kwargs)
-        if method in ("register", "update", "change"):
+        if method in ("register", "update", "change", "renew"):
             try:
                 # Do not re-read session state after a committed mutation and
                 # mistakenly report it as failed. The service validates at commit.

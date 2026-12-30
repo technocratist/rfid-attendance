@@ -19,6 +19,9 @@ class EmploymentTermInput:
     week_start_weekday: int = 0
     weekly_rest_weekday: int | None = None
     note: str | None = None
+    daily_scheduled_seconds: int | None = None
+    daily_break_seconds: int | None = None
+    conditions_confirmed: int = 0
 
 
 @dataclass(frozen=True)
@@ -36,6 +39,22 @@ class EmploymentTerm:
     weekly_rest_weekday: int | None
     note: str | None
     created_at: int
+    daily_scheduled_seconds: int | None = None
+    daily_break_seconds: int | None = None
+    conditions_confirmed: int = 0
+
+    @property
+    def daily_net_seconds(self):
+        return (self.daily_scheduled_seconds - self.daily_break_seconds
+                if self.daily_scheduled_seconds is not None and self.daily_break_seconds is not None else None)
+
+    @property
+    def recurring_pattern_enabled(self):
+        return self.conditions_confirmed == 1 and self.schedule_type == "FIXED"
+
+    @property
+    def weekly_conditions_ready(self):
+        return self.conditions_confirmed == 1 and self.weekly_contract_seconds is not None and self.weekly_contract_days is not None
 
     def as_input(self):
         return EmploymentTermInput(**{name: getattr(self, name)
@@ -58,6 +77,7 @@ class EmploymentTermOverview:
     history: EmploymentTermPage
     current: EmploymentTerm | None
     current_review_required: bool = False
+    supports_conditions: bool = False
 
 
 class EmploymentTermError(Exception):

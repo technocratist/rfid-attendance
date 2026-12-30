@@ -1,0 +1,225 @@
+STEP 19.12 ~ 19.14. 근로계약 근무조건 및 변경 이력 관리 개발
+
+1. 주요 개발 내용
+STEP	개발 항목	구현 내용	상태
+19.12	고정근무·변동근무 유형 설정	근무 유형 선택 및 반복 근무 패턴 연동 기반 마련	완료
+19.13	소정근로시간 관리	일별·주별 근무시간, 예정 휴게시간 및 순근로시간 계산	완료
+19.13	소정근로일수 관리	주간 근무일수, 주 시작 요일 및 주휴일 설정	완료
+19.14	근로계약 갱신	계약 연장 및 후속 계약 등록	완료
+19.14	근로계약 조건 변경	적용일 기준 시급·근무조건 변경	완료
+19.14	변경 이력 관리	적용 기간별 이전 계약 데이터 보존	완료
+19.14	감사 로그 연동	계약 등록·정정·변경·갱신 이력 조회	완료
+공통	SQLite v5 마이그레이션	기존 데이터 보존, 백업 및 무결성 검사	완료
+
+2. 근로계약 관리 화면
+기존 [직원 관리] → 직원 선택 → [근로계약 관리] 화면에서 다음 항목을 관리할 수 있도록 확장했습니다.
+
+근로계약 등록 화면 구성
+신규 계약 입력 예시
+
+계약 시급		12,000원
+계약 시작일	2027-01-01 
+계약 마지막 날	2027-03-31 
+
+근무조건
+근무 유형		고정근무
+주 소정근로일수	3일
+매 근무일 동일 시간·휴게 적용
+일 근무시간	05:30
+일 휴게시간	00:30
+주 순근로시간	15시간 (자동 계산)
+주 시작 요일	월요일
+주휴일		일요일
+
+2.1. 근무 유형
+근무 유형	DB 저장값	적용 방식
+고정근무	FIXED	STEP 22 요일별 반복 근무 패턴 적용 대상
+변동근무	VARIABLE	STEP 22 날짜별 개별 근무 일정 관리 대상
+
+실제 월요일~일요일 체크박스 및 요일별 출퇴근 예정 시간 설정은 기존 로드맵대로 STEP 22에서 개발합니다.
+
+2.2. 소정근로시간 계산
+균등 근무시간을 적용하는 직원은 다음 방식으로 자동 계산합니다.
+소정근로시간 계산 예시
+일 근무시간 (HH:MM)	일 휴게시간 (HH:MM)
+05:30			00:30
+
+주 소정근로일수
+3일
+
+일 순근로시간		주 소정근로시간
+5시간 0분			15시간 0분
+
+요일마다 근무시간이 다른 직원은 균등 근무 체크를 해제하고 주간 소정근로시간을 직접 등록할 수 있습니다.
+
+등록한 소정근로조건은 향후 STEP 24의 주휴수당 및 개근 인센티브 계산에 활용됩니다.
+
+3. 근로계약 갱신 및 변경 이력 보존
+기존 계약 정보를 무조건 덮어쓰지 않고 변경 적용일에 따라 계약을 분리하여 저장합니다.
+
+예를 들어 2027년 2월 1일부터 시급을 12,000원에서 13,000원으로 변경한다면 다음과 같이 관리합니다.
+
+변경 전
+시급 12,000원	2027-01-01 ~ 2027-03-31
+변경 후
+12,000원		01-01 ~ 01-31
+13,000원		02-01 ~ 03-31
+
+이전 계약 보존 · 변경 적용일부터 새로운 계약 적용
+
+기능	처리 방식
+신규 계약	새로운 근로계약 생성
+정보 정정	기존에 잘못 입력한 계약 정보 정정
+조건 변경	적용일부터 새로운 계약 생성, 이전 조건 보존
+계약 갱신	새로운 계약 기간 및 조건 등록
+계약 기간 중복	저장 차단
+확정 급여에 영향을 주는 계약 수정	저장 차단
+
+이 구조를 통해 향후 월별 급여 정산 시 해당 근무일에 실제 적용되었던 계약 시급과 근무조건을 조회할 수 있습니다.
+
+4. SQLite DB 변경 사항
+스키마 버전을 v4에서 v5로 확장했습니다.
+
+employment_terms 테이블에 다음 컬럼을 추가했습니다.
+
+컬럼	자료형	설명
+daily_scheduled_seconds	INTEGER	일별 예정 근무시간(휴게 포함)
+daily_break_seconds	INTEGER	일별 예정 휴게시간
+conditions_confirmed	INTEGER	근무조건 명시 입력 여부
+
+- 기존 직원 정보 보존
+- 기존 근로계약 및 계약 시급 보존
+- 기존 RFID 출퇴근 기록 보존
+- 기존 관리자 계정 및 감사 로그 보존
+- 마이그레이션 이전 DB 자동 백업
+- 마이그레이션 실패 시 트랜잭션 롤백
+- SQLite 무결성 및 외래키 검사
+
+기존 계약의 근무조건은 임의로 확정하지 않고 미확정 상태로 관리합니다. 신규 등록 또는 정보 정정을 통해 실제 조건을 설정할 수 있습니다.
+
+5. 감사 로그 GUI 연동
+기존 STEP 18.10.1에서 개발한 감사 로그 화면의 업무 유형에 근로계약 관리를 추가했습니다.
+
+업무 이벤트	기록 여부
+근로계약 신규 등록	O
+근로계약 정보 정정	O
+근로계약 시급·근무조건 변경	O
+근로계약 갱신	O
+변경에 따른 이전 계약 종료	O
+수정 전후 데이터	O
+처리 관리자 및 처리 시각	O
+변경 사유(작업 유형)	O
+
+감사 로그 조회는 기존 정책에 따라 최고 관리자(SUPER_ADMIN)만 가능합니다.
+
+6. 주요 프로젝트 변경 구조
+RFID_Attendance_Agent/
+├── app/
+│   ├── database/
+│   │   ├── schema_v5.sql                     # 신규
+│   │   ├── employment_conditions_schema.py   # 신규
+│   │   ├── employment_conditions_migration.py
+│   │   └── schema_versions.py               # 수정
+│   ├── models/
+│   │   └── employment_term.py
+│   ├── repositories/
+│   │   ├── employment_term_repository.py
+│   │   └── audit_repository.py
+│   ├── services/
+│   │   ├── employment_term_service.py
+│   │   ├── employment_term_policy.py
+│   │   └── admin_audit_query.py
+│   └── gui/
+│       ├── application.py
+│       ├── employment_term_policy.py
+│       └── pages/
+│           ├── employment_terms.py
+│           └── audit.py
+├── scripts/
+│   └── migrate_employment_conditions.py      # 신규
+├── tests/
+│   └── test_admin_employment_conditions.py   # 신규
+├── STEP19_12_14_README.md
+├── STEP19_12_14_TEST_RESULTS.txt
+└── STEP19_12_14_FROM_STEP19_10_11.patch
+
+// 테스트 DB 마이그레이션 사전 검사
+$testDb
+Test-Path -LiteralPath "$testDb" -PathType Leaf
+
+//
+python -m scripts.migrate_employment_conditions --db data/attendance_dev_test.db --check
+//
+python -m scripts.migrate_employment_conditions --db data/attendance_test_v4.db --check
+//
+python -m scripts.migrate_employment_conditions --db data/attendance.db --check
+
+// SQLite v5 마이그레이션
+python -m scripts.migrate_employment_conditions --db "$testDb" --apply
+//
+python -m scripts.migrate_employment_conditions --db data/attendance_dev_test.db --apply
+MIGRATION_OK schema=5 terms=N
+PRE_MIGRATION_BACKUP=...
+//
+python -m scripts.migrate_employment_conditions --db data/attendance_test_v4.db --apply
+MIGRATION_OK schema=5 terms=N
+PRE_MIGRATION_BACKUP=...
+
+// GUI 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+
+STEP 5. 수동 테스트
+번호	테스트 항목		기대 결과
+1	기존 직원 및 계약 조회	기존 데이터 보존
+2	고정근무 계약 등록		정상 저장
+3	변동근무 계약 등록		정상 저장
+4	일 근무시간 및 휴게시간 입력	주 소정근로시간 자동 계산
+5	잘못된 휴게시간 입력		저장 차단
+6	잘못된 소정근로일수 입력	저장 차단
+7	시급 변경	변경 적용일 	기준 계약 분리
+8	근무 유형 변경		이전 근무조건 보존
+9	계약 갱신			신규 계약 생성
+10	과거 계약 조회		기존 계약 이력 정상 표시
+11	중복 계약 기간 등록		저장 차단
+12	감사 로그 조회		근로계약 변경 전후 정보 표시
+13	일반 관리자 감사 로그 접근	접근 차단
+14	프로그램 재실행		저장된 근로계약 정보 유지
+
+// 19,12~19.14 전용 테스트
+python -m unittest discover -s tests -p "test_admin_employment_conditions.py" -v
+// 근로계약 관련 통합 테스트
+python -m unittest discover -s tests -p "test_admin_employment*.py" -v
+// 관리자 GUI 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+// 전체 테스트
+python -m unittest discover -s tests -v
+
+git commit -m "feat(employment): manage work conditions and version contract renewals"
+
+
+
+
+// 운영 DB도 v5로 업데이트
+python -m scripts.migrate_employment_conditions --db data/attendance.db --apply
+
+
+// DB 스키마 및 무결성 통합 검사
+$dbFiles = @(
+    "data/attendance_dev_test.db",
+    "data/attendance_test_v4.db",
+    "data/attendance.db"
+)
+
+foreach ($db in $dbFiles) {
+    Write-Host "`n===== $db =====" -ForegroundColor Cyan
+
+    python -c "import sqlite3,sys; from pathlib import Path; c=sqlite3.connect(Path(sys.argv[1]).resolve().as_uri()+'?mode=ro',uri=True); print('Schema:',c.execute('PRAGMA user_version').fetchone()[0]); print('Integrity:',c.execute('PRAGMA integrity_check').fetchone()[0]); print('Foreign Keys:',c.execute('PRAGMA foreign_key_check').fetchall()); c.close()" "$db"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "DB check failed: $db"
+    }
+}
+
+Schema: 5
+Integrity: ok
+Foreign Keys: []

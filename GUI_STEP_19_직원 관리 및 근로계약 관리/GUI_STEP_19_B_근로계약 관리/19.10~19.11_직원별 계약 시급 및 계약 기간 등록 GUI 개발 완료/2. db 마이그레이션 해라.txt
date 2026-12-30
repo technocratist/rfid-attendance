@@ -1,0 +1,321 @@
+3. 기존 DB 마이그레이션
+만약 현재 최신 스키마가 v4이고 테스트 DB가 v1이라면 다음과 같이 업데이트하는 것이 맞습니다.
+SQLite Schema v1
+↓ Migration v1 → v2
+SQLite Schema v2
+↓ Migration v2 → v3
+SQLite Schema v3
+↓ Migration v3 → v4
+SQLite Schema v4
+기존 데이터 보존 및 신규 스키마 적용
+
+- 기존 DB 백업
+- 현재 스키마 버전 확인
+- 마이그레이션 순차 실행
+- 외래키 및 DB 무결성 검증
+- 기존 데이터 보존 확인
+- GUI 실행 및 검증
+단순히 PRAGMA user_version = 4로 변경하면 안 됩니다. 실제 테이블 구조도 함께 마이그레이션해야 합니다.
+
+현재 프로젝트에 구현된 정확한 마이그레이션 스크립트명과 최신 스키마 버전은 확인하지 않았으므로, 기존 마이그레이션 기능을 확인한 뒤 수행해야 합니다.
+
+
+5. 권장 관리 정책
+- 자동화 테스트 DB: 테스트마다 생성 및 폐기
+- 수동 테스트 DB: 영구 보존 및 마이그레이션
+- 하드웨어 테스트 DB: 영구 보존 및 마이그레이션
+- 운영 DB: 백업 후 검증된 마이그레이션만 적용
+- Git 저장소: 스키마 SQL, 마이그레이션 코드, 테스트 Seed SQL만 관리하고 DB 파일은 제외
+
+
+
+이제 기존 DB 3개 마이그레이션 시작하자. v1에서 v2, v3, v4로 하는 과정!
+
+좋습니다. 기존 DB 3개를 v1 → v2 → v3 → v4 순서로 마이그레이션하겠습니다.
+
+이미 v4까지 적용한 attendance_dev_test.db는 이번 작업 대상에서 제외합니다.
+
+1. 마이그레이션 대상
+DB 파일	현재 버전 (추정)	목표 버전
+data/attendance.db	v1	v4
+data/attendance_test.db	v1	v4
+data/attendance_hardware_test.db	v1	v4
+data/attendance_dev_test.db	v4	변경 없음
+먼저 직원용 CLI, 직원 GUI, 관리자 GUI 등 DB에 접근하는 모든 프로그램을 종료합니다. 자동 실행 기능을 설정해 놓았다면 작업 중 재실행되지 않도록 비활성화하세요.
+
+2. 현재 DB 스키마 버전 확인
+python -c "import sqlite3; from pathlib import Path; print([(p.name, sqlite3.connect(p.resolve().as_uri() + '?mode=ro', uri=True).execute('PRAGMA user_version').fetchone()[0]) for p in Path('data').glob('*.db')])"
+
+attendance.db                 1
+attendance_test.db            1
+attendance_hardware_test.db   1
+attendance_dev_test.db        4
+
+
+// SQLite Backup API로 기존 DB 3개 백업
+// 경로 지정
+$backupDir = "backups\pre_v4_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
+New-Item -ItemType Directory -Path $backupDir -ErrorAction Stop
+
+// 백업
+$dbFiles = @(
+    "attendance.db",
+    "attendance_test.db",
+    "attendance_hardware_test.db"
+)
+
+foreach ($db in $dbFiles) {
+    python -c "import sqlite3,sys; from pathlib import Path; src=sqlite3.connect(Path(sys.argv[1]).resolve().as_uri()+'?mode=ro',uri=True); dst=sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()" "data/$db" "$backupDir/$db"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Backup failed: $db"
+    }
+}
+
+// 조회
+Get-ChildItem $backupDir
+
+// 기존 마이그레이션 스크립트 확인
+Get-ChildItem .\scripts\ -Filter "*migrate*.py" |
+    Select-Object Name
+
+Name                        
+----                        
+migrate_admin_roles.py      
+migrate_employees.py        
+migrate_employee_profiles.py
+
+// 스크립트 버전 관련 정의 확인
+Select-String -Path .\scripts\*migrate*.py -Pattern "version"
+
+scripts\migrate_admin_roles.py:22:            version, count = check_migration(args.db, super_admin=args.super_admin, branch_code=args.branch_code)
+scripts\migrate_admin_roles.py:23:            print(f"MIGRATION_CHECK_OK schema={version} administrators={count} (no migration)")
+scripts\migrate_employees.py:23:            version, count = check_migration(args.db)
+scripts\migrate_employees.py:24:            print(f"MIGRATION_CHECK_OK schema={version} employees={count} (no migration)")
+scripts\migrate_employee_profiles.py:23:            version, count = check_migration(args.db)
+scripts\migrate_employee_profiles.py:24:            print(f"MIGRATION_CHECK_OK schema={version} employees={count} (no migration)")
+
+순서	스키마 변경	마이그레이션 스크립트
+1	v1 → v2	migrate_admin_roles.py
+2	v2 → v3	migrate_employees.py
+3	v3 → v4	migrate_employee_profiles.py
+
+STEP 2. 기존 DB 정보 확인
+세 DB의 스키마 버전, 지점 코드, 관리자 계정 상태를 확인합니다.
+$dbFiles = @(
+    "data/attendance_test.db",
+    "data/attendance_hardware_test.db",
+    "data/attendance.db"
+)
+
+foreach ($db in $dbFiles) {
+    Write-Host "`n===== $db =====" -ForegroundColor Cyan
+
+    python -c "import sqlite3,sys; from pathlib import Path; c=sqlite3.connect(Path(sys.argv[1]).resolve().as_uri()+'?mode=ro',uri=True); print('Schema:',c.execute('PRAGMA user_version').fetchone()[0]); print('Branches:',c.execute('SELECT branch_code,name FROM branches').fetchall()); print('Admins:',c.execute('SELECT username,is_active FROM admin_users').fetchall()); print('Integrity:',c.execute('PRAGMA integrity_check').fetchone()[0]); c.close()" "$db"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "DB check failed: $db"
+    }
+}
+
+===== data/attendance_test.db =====
+Schema: 1
+Branches: [('TEST-BR-001', '테스트 지점')]
+Admins: [('test_admin', 0)]
+Integrity: ok
+
+===== data/attendance_hardware_test.db =====
+Schema: 1
+Branches: [('TEST-BR-001', 'Hardware test')]
+Admins: [('hardware_test', 0)]
+Integrity: ok
+
+===== data/attendance.db =====
+Schema: 1
+Branches: []
+Admins: []
+Integrity: ok
+
+// 마이그레이션 스크립트 인수 확인
+python -m scripts.migrate_admin_roles --help
+
+STEP 18.8.1: explicitly migrate an existing offline v1 DB to v2.
+
+options:
+  -h, --help            show this help message and exit
+  --db DB
+  --super-admin SUPER_ADMIN
+                        Existing active username; omit only for an empty admin table
+  --branch-code BRANCH_CODE
+                        Audit branch; required if multiple branches
+  --backup BACKUP       New, non-existing backup .db path (default: beside source)
+  --check               Read-only migration preflight
+  --apply               Confirm all attendance/admin processes are stopped; perform migration
+
+// 마이그레이션 스크립트 인수 확인
+python -m scripts.migrate_employees --help
+
+STEP 19.1: migrate an existing offline v2 SQLite database to v3.
+
+options:
+  -h, --help       show this help message and exit
+  --db DB          Existing database file
+  --backup BACKUP  New, non-existing .db backup path
+  --check          Read-only preflight
+  --apply          Confirm CLI, employee GUI and admin GUI are stopped
+
+
+// 마이그레이션 스크립트 인수 확인
+python -m scripts.migrate_employee_profiles --help
+STEP 19.7.1: migrate an existing offline v3 SQLite database to v4.
+
+options:
+  -h, --help       show this help message and exit
+  --db DB          Existing database file
+  --backup BACKUP  New, non-existing .db backup path
+  --check          Read-only preflight
+  --apply          Confirm CLI, employee GUI and admin GUI are stopped
+
+
+// 마이그레이션 전 전체 백업
+$backupDir = "backups\pre_v4_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
+
+New-Item -ItemType Directory -Path $backupDir -ErrorAction Stop
+
+foreach ($db in $dbFiles) {
+    $destination = Join-Path $backupDir (Split-Path $db -Leaf)
+
+    python -c "import sqlite3,sys; from pathlib import Path; src=sqlite3.connect(Path(sys.argv[1]).resolve().as_uri()+'?mode=ro',uri=True); dst=sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()" "$db" "$destination"
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Backup failed: $db"
+    }
+}
+
+Get-ChildItem $backupDir
+
+
+확인했습니다. 세 DB 모두 스키마 v1이며 무결성 검사도 정상입니다.
+다만 v2 마이그레이션 전에 해결해야 할 사항이 하나 발견되었습니다.
+
+1. 현재 DB 상태
+DB	스키마	지점 코드	관리자	상태
+attendance_test.db	v1	TEST-BR-001	test_admin	비활성
+attendance_hardware_test.db	v1	TEST-BR-001	hardware_test	비활성
+attendance.db	v1	없음	없음	미등록
+세 DB 모두 Integrity: ok입니다.
+
+2. 주의사항 — v2 관리자 권한 마이그레이션
+migrate_admin_roles.py의 인수 설명을 보면 다음 조건이 있습니다.
+
+--super-admin SUPER_ADMIN
+Existing active username; omit only for an empty admin table
+
+즉, 관리자 테이블에 계정이 존재한다면 활성 관리자 중 한 명을 지정해야 합니다.
+
+그런데 기존 테스트 DB 두 개에는 비활성 관리자만 존재합니다.
+
+초기 Seed SQL을 작성할 때 실제 로그인이 불가능한 테스트 관리자 계정을 등록했기 때문입니다.
+
+따라서 현재 상태에서는 다음과 같이 판단됩니다.
+
+DB	v1 → v2 마이그레이션 가능 여부
+attendance_test.db	관리자 조건 확인 필요
+attendance_hardware_test.db	관리자 조건 확인 필요
+attendance.db	관리자 미등록 조건 충족
+
+운영 DB는 관리자 테이블이 비어 있으므로 --super-admin 생략 조건에 해당합니다. 다만 다른 사전 검증 조건도 통과해야 합니다.
+
+AppData에 짱박혀있는 testDB 가져와서 프로젝트 디렉터리에 저장해놨고,
+나머지 db들도 전부 v4 스키마로 업데이트 했다.
+
+
+3. v1 → v2 마이그레이션 사전 검증
+먼저 실제 변경 없이 --check만 실행합니다.
+
+// 일반 테스트 DB
+python -m scripts.migrate_admin_roles --db data/attendance_test.db --branch-code TEST-BR-001 --check
+
+// 하드웨어 테스트 DB
+python -m scripts.migrate_admin_roles --db data/attendance_hardware_test.db --branch-code TEST-BR-001 --check
+
+// 운영 DB
+python -m scripts.migrate_admin_roles --db data/attendance.db --check
+
+4. 테스트 관리자 비활성화 문제
+테스트 DB에 대해 사전 검증이 실패하더라도 다음과 같이 무작정 활성화하지는 마세요.
+
+UPDATE admin_users SET is_active = 1;
+
+기존 테스트 관리자에는 정상적인 로그인용 비밀번호 해시가 없을 수 있기 때문입니다.
+
+또한 해당 관리자 계정은 RFID 카드 지급 이력 등 다른 테이블에서 외래키로 참조하고 있을 수 있으므로 삭제하는 것도 피해야 합니다.
+
+기존 데이터를 보존하면서 정상적인 관리자 등록 또는 초기화 절차를 사용할 수 있는지 확인하는 것이 좋겠습니다.
+
+5. 이후 마이그레이션 명령 v2 → v3
+python -m scripts.migrate_employees --db data/attendance_test.db --check
+python -m scripts.migrate_employees --db data/attendance_test.db --apply
+
+
+
+그냥 운영 db만 v4로 업데이트하고 운영 db 하나 테스트용으로 복제하는게 나을거같은데? 운영 db는 깡통이라 v4 스키마로 업데이트하는데 큰 문제없잖아?
+
+네. 현재 상황에서는 그 방식이 훨씬 깔끔합니다.
+
+운영 DB인 attendance.db는 지점과 관리자도 등록되지 않은 초기 상태이므로, 기존 테스트 관리자에 대한 권한 마이그레이션 문제를 피할 수 있습니다.
+
+굳이 오래된 테스트 데이터를 유지하면서 비활성 관리자 계정 문제까지 해결할 필요는 없어 보입니다. 이미 attendance_dev_test.db에 수동 테스트용 데이터도 있으니까요.
+
+1. DB 관리 구조 재정비
+DB 파일	처리 방안
+attendance.db	v1 → v4 마이그레이션
+attendance_test.db	기존 DB 백업 후 최신 운영 DB로 교체
+attendance_hardware_test.db	기존 DB 백업 후 필요에 따라 재구성
+attendance_dev_test.db	현재 v4 상태 그대로 유지
+
+2. 운영 DB v1 → v2
+모든 DB 관련 프로그램을 종료하고 실행합니다.
+
+사전 검증:
+python -m scripts.migrate_admin_roles --db data/attendance.db --check
+MIGRATION_CHECK_OK schema=1 administrators=0 (no migration)
+통과하면 적용:
+python -m scripts.migrate_admin_roles --db data/attendance.db --apply
+
+3. 운영 DB v2 → v3
+python -m scripts.migrate_employees --db data/attendance.db --check
+MIGRATION_CHECK_OK schema=2 employees=0 (no migration)
+통과하면:
+python -m scripts.migrate_employees --db data/attendance.db --apply
+
+4. 운영 DB v3 → v4
+python -m scripts.migrate_employee_profiles --db data/attendance.db --check
+통과하면:
+python -m scripts.migrate_employee_profiles --db data/attendance.db --apply
+
+// 최종 스키마 검증
+python -c "import sqlite3; c=sqlite3.connect('file:data/attendance.db?mode=ro',uri=True); print('Schema:',c.execute('PRAGMA user_version').fetchone()[0]); print('Integrity:',c.execute('PRAGMA integrity_check').fetchone()[0]); print('FK:',c.execute('PRAGMA foreign_key_check').fetchall()); c.close()"
+
+Schema: 4
+Integrity: ok
+FK: []
+
+6. 최신 DB를 테스트용으로 복제
+// 기존 attendance_test.db는 별도로 백업하고, 우선 새로운 이름으로 복제하겠습니다.
+python -c "import sqlite3; src=sqlite3.connect('file:data/attendance.db?mode=ro',uri=True); dst=sqlite3.connect('data/attendance_test_v4.db'); src.backup(dst); dst.close(); src.close()"
+
+실행 전 attendance_test_v4.db가 존재하지 않는지 확인하세요.
+
+이후 필요한 지점, 단말기, 관리자, 직원 및 RFID 카드를 새로 등록하면 됩니다.
+
+7. 향후 권장 구조
+data/
+├── attendance.db                # 운영 DB
+├── attendance_test_v4.db        # 신규 데이터 등록 테스트
+├── attendance_dev_test.db       # 누적 개발 및 GUI 테스트
+└── attendance_hardware_test.db # RFID 장비 테스트
+
+단, 운영 DB에 지점이나 관리자가 없다는 사실만으로 모든 마이그레이션이 성공한다고 보장할 수는 없으므로 사전 검증은 반드시 수행해야 합니다.
+
+지금은 기존 테스트 DB의 데이터를 억지로 마이그레이션하기보다 최신 스키마를 기준으로 테스트 환경을 재구성하는 편이 효율적입니다.

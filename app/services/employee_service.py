@@ -32,9 +32,9 @@ class EmployeeService:
     @contextmanager
     def _scope(self, *, write=False):
         with self._access.authorized_connection(write=write) as (conn, session):
-            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (3, 4) or not employee_schema_complete(conn):
+            if session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (3, 4, 5) or not employee_schema_complete(conn):
                 raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v3)이 필요합니다.")
-            if (self._require_profile or schema_version(conn) == 4) and (schema_version(conn) != 4 or not profile_schema_complete(conn)):
+            if (self._require_profile or schema_version(conn) in (4, 5)) and (schema_version(conn) not in (4, 5) or not profile_schema_complete(conn)):
                 raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
             try:
                 yield EmployeeRepository(conn), session

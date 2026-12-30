@@ -20,7 +20,7 @@ from app.services.admin_session_access import AdminSessionAccess
 from app.services.audit_service import AuditService
 
 CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관리자 계정",
-              "employees": "직원 관리"}
+              "employees": "직원 관리", "employment_terms": "근로계약 관리"}
 EVENTS = {
     "LOGIN_SUCCESS": ("로그인 성공", "success"),
     "LOGIN_FAILED": ("로그인 실패", "failure"),
@@ -61,6 +61,19 @@ EMPLOYEE_FIELD_LABELS = {
     "deleted_at": "삭제 시각", "deleted_by": "삭제 관리자",
 }
 EMPLOYEE_STATUS_LABELS = {"ACTIVE": "재직", "INACTIVE": "휴직 / 비활성", "RESIGNED": "퇴직"}
+TERM_REASONS = {s: s for s in (
+    "근로계약 신규 등록", "근로계약 정보 정정", "근로계약 조건 변경",
+    "근로계약 조건 변경 (이전 계약 종료)", "근로계약 갱신", "근로계약 갱신 (이전 계약 종료)",
+)}
+TERM_FIELD_LABELS = {
+    "effective_from": "적용 시작일", "effective_to": "적용 종료일 (미포함)",
+    "hourly_wage_krw": "계약 시급", "schedule_type": "근무 유형",
+    "weekly_contract_seconds": "주 순근로시간", "weekly_contract_days": "주 소정근로일수",
+    "normal_worker_days_per_week": "통상근로자 주 근무일수",
+    "week_start_weekday": "주 시작 요일", "weekly_rest_weekday": "주휴일",
+    "daily_scheduled_seconds": "일 근무시간 (휴게 포함)", "daily_break_seconds": "일 휴게시간",
+    "conditions_confirmed": "근무조건 확인", "note": "메모 (값 비공개)",
+}
 PAGE_SIZE = 100
 
 
@@ -240,6 +253,57 @@ def _employee_snapshot(raw):
     return " / ".join(fields) or "—"
 
 
+def _term_snapshot(raw):
+    obj = _object(raw)
+    fields = []
+    for key in ("effective_from", "effective_to"):
+        value = obj.get(key)
+        if key == "effective_to" and key in obj and value is None:
+            fields.append(TERM_FIELD_LABELS[key] + ": 종료일 없음")
+        elif isinstance(value, str):
+            try:
+                if date.fromisoformat(value).isoformat() == value:
+                    fields.append(TERM_FIELD_LABELS[key] + ": " + value)
+            except ValueError:
+                pass
+    schedule = obj.get("schedule_type")
+    if isinstance(schedule, str) and schedule in ("FIXED", "VARIABLE"):
+        fields.append("근무 유형: " + ("고정근무" if schedule == "FIXED" else "변동근무"))
+    if type(obj.get("conditions_confirmed")) is int and obj["conditions_confirmed"] in (0, 1):
+        fields.append("근무조건: " + ("확인" if obj["conditions_confirmed"] else "미확정"))
+    if type(obj.get("hourly_wage_krw")) is int and 0 < obj["hourly_wage_krw"] < 2**63:
+        fields.append(f"계약 시급: {obj['hourly_wage_krw']:,}원")
+    for key, maximum in (("weekly_contract_seconds",144000), ("daily_scheduled_seconds",86400), ("daily_break_seconds",86399)):
+        value = obj.get(key)
+        if type(value) is int and 0 <= value <= maximum:
+            h, r = divmod(value,3600)
+            m, sec = divmod(r,60)
+            fields.append(f"{TERM_FIELD_LABELS[key]}: {h:02d}:{m:02d}" + (f":{sec:02d}" if sec else ""))
+        elif key in obj and value is None:
+            fields.append(TERM_FIELD_LABELS[key] + ": 미지정")
+    for key in ("weekly_contract_days", "normal_worker_days_per_week"):
+        value = obj.get(key)
+        if type(value) is int and 1 <= value <= 7:
+            fields.append(f"{TERM_FIELD_LABELS[key]}: {value}일")
+        elif key in obj and value is None:
+            fields.append(TERM_FIELD_LABELS[key] + ": 미지정")
+    for key in ("week_start_weekday","weekly_rest_weekday"):
+        value = obj.get(key)
+        if type(value) is int and 0 <= value <= 6:
+            fields.append(TERM_FIELD_LABELS[key] + ": " + ("월","화","수","목","금","토","일")[value])
+        elif key in obj and value is None:
+            fields.append(TERM_FIELD_LABELS[key] + ": 미지정")
+    employee_id = _id(obj.get("employee_id"))
+    if employee_id != "—":
+        fields.append("직원 ID: " + employee_id)
+    changed = obj.get("_changed_fields")
+    if isinstance(changed, list):
+        labels = [label for key,label in TERM_FIELD_LABELS.items() if key in changed]
+        if labels:
+            fields.append("변경 항목: " + ", ".join(labels))
+    return " / ".join(fields) or "—"
+
+
 def _project(log, accounts):
     actor = "SYSTEM (시스템)" if log.actor_type == "SYSTEM" else _identity(log.admin_id, accounts)
     event, status = EVENTS.get(log.action, ("기타 이벤트", "warning"))
@@ -252,6 +316,14 @@ def _project(log, accounts):
         reason = EMPLOYEE_REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
         if reason == "직원 논리적 삭제":
             event, status = "직원 삭제", "warning"
+    elif log.target_table == "employment_terms":
+        target_id = _id(log.target_id)
+        target = "계약 " + target_id[:8] + "…" if target_id != "—" else "근로계약"
+        event, status = {"CREATE": ("계약 등록", "success"), "UPDATE": ("계약 변경", "warning")}.get(
+            log.action, ("기타 이벤트", "warning"))
+        reason = TERM_REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
+        if reason in ("근로계약 갱신", "근로계약 조건 변경"):
+            event = reason
     else:
         target = _identity(log.target_id, accounts)
         reason = REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
@@ -277,6 +349,9 @@ def _project(log, accounts):
     elif log.target_table == "employees":
         detail.extend(("변경 전: " + _employee_snapshot(log.before_json),
                        "변경 후: " + _employee_snapshot(log.after_json)))
+    elif log.target_table == "employment_terms":
+        detail.extend(("변경 전: " + _term_snapshot(log.before_json),
+                       "변경 후: " + _term_snapshot(log.after_json)))
     else:
         detail.extend(("변경 전: " + _account_snapshot(log.before_json),
                        "변경 후: " + _account_snapshot(log.after_json)))

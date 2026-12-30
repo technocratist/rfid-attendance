@@ -1,0 +1,702 @@
+--- a/app/gui/employment_term_policy.py
++++ b/app/gui/employment_term_policy.py
+@@ -3,7 +3,7 @@
+ The domain Service still validates all business conditions independently.
+ Dates in forms are inclusive; storage uses the existing exclusive end.
+ """
+-from dataclasses import replace
++from dataclasses import dataclass, replace
+ from datetime import date, timedelta
+ import re
+ 
+@@ -49,6 +49,38 @@
+         return inclusive_end(exclusive)
+     except (EmploymentTermValidationError, ValueError, OverflowError):
+         return "확인 필요"
++
++
++# Shared input form, but the operation remains explicit: never infer a
++# correction/change/renewal from the entered dates or wages.
++REVISION_OPTIONS = {
++    "change": "기존 계약 기간 내 조건 변경",
++    "renew": "새 계약 기간으로 갱신",
++}
++
++
++@dataclass(frozen=True)
++class PeriodDraft:
++    start: str
++    last_day: str
++    indefinite: bool
++
++
++def initial_period_draft(mode, *, original=None, default_start=""):
++    if mode not in MODES or (mode == "new") != (original is None):
++        raise EmploymentTermValidationError("term", "계약 편집 상태를 확인하세요.")
++    if mode == "new":
++        return PeriodDraft(default_start, "", False)
++    if mode == "renew":
++        # Exclusive old end is the first day after its last inclusive day.
++        # Open-ended contracts require an explicit new start.
++        return PeriodDraft(original.effective_to or "", "", original.effective_to is None)
++    try:
++        last_day = inclusive_end(original.effective_to)
++    except (EmploymentTermValidationError, ValueError, OverflowError):
++        last_day = ""
++    return PeriodDraft("" if mode == "change" else original.effective_from,
++                       last_day, original.effective_to is None)
+ 
+ 
+ def start_label(start):
+--- a/app/gui/pages/employment_terms.py
++++ b/app/gui/pages/employment_terms.py
+@@ -1,5 +1,4 @@
+-"""STEP 19.10/11: employee contract wage and inclusive-period editor."""
+-from datetime import date
++"""Employee contract editor with a shared change/renewal form (STEP 19.14.1)."""
+ import tkinter as tk
+ from tkinter import ttk
+ 
+@@ -8,7 +7,8 @@
+ from app.gui.components.dialogs import confirm_save
+ from app.gui.components.table import DataTable, TableColumn
+ from app.gui.employment_term_policy import (
+-    LAST_FINITE_DAY, STATUS_LABELS, end_label, inclusive_end, period_status,
++    LAST_FINITE_DAY, STATUS_LABELS, end_label, period_status,
++    REVISION_OPTIONS, PeriodDraft, initial_period_draft,
+     prepare_term, start_label, wage_label, SCHEDULE_LABELS, WEEKDAYS,
+     duration_label, condition_label, weekly_label, daily_label, parse_days, parse_duration,
+ )
+@@ -52,15 +52,31 @@
+         self.mode, self.original, self.employee = mode, original, employee
+         self.saving = False
+         self.supports_conditions = supports_conditions
++        self._combined = supports_conditions and mode in REVISION_OPTIONS
++        self._period_drafts = {}
++        self.revision_choice = self.revision_box = None
+         self.condition_values = {}
+         self.pickers = []
+         self.fields = {}
+         self.columnconfigure(0, weight=1)
+ 
+-        label(self, theme, MODE_LABELS[mode], font="section", bg=WHITE).grid(
++        title = "계약 변경·갱신" if self._combined else MODE_LABELS[mode]
++        label(self, theme, title, font="section", bg=WHITE).grid(
+             row=0, column=0, sticky="w", padx=14, pady=(14,5))
+-        label(self, theme, f"{employee.name} · {employee.employee_code}", bg=WHITE, fg=MUTED).grid(
+-            row=1, column=0, sticky="w", padx=14, pady=(0,8))
++        meta = tk.Frame(self, bg=WHITE)
++        meta.grid(row=1, column=0, sticky="ew", padx=14, pady=(0,8))
++        meta.columnconfigure(1, weight=1)
++        label(meta, theme, f"{employee.name} · {employee.employee_code}", bg=WHITE, fg=MUTED).grid(
++            row=0, column=0, columnspan=2, sticky="w")
++        if self._combined:
++            label(meta, theme, f"기존 계약: {start_label(original.effective_from)} ~ {end_label(original.effective_to)}",
++                  bg=WHITE, fg=MUTED, font="small").grid(row=1, column=0, columnspan=2, sticky="w", pady=(2,4))
++            label(meta, theme, "변경 유형", bg=WHITE).grid(row=2, column=0, sticky="w", padx=(0,12))
++            self.revision_choice = tk.StringVar(self, value=REVISION_OPTIONS[mode])
++            self.revision_box = combobox(meta, theme, values=tuple(REVISION_OPTIONS.values()),
++                                         textvariable=self.revision_choice, width=25)
++            self.revision_box.grid(row=2, column=1, sticky="ew")
++            self.revision_box.bind("<<ComboboxSelected>>", self._on_revision_selected)
+         if supports_conditions:
+             self.rowconfigure(2, weight=1)
+             scroll = tk.Frame(self, bg=WHITE)
+@@ -84,18 +100,13 @@
+         today = today_kst().isoformat()
+         if employee.resigned_on is not None and today > employee.resigned_on:
+             today = employee.hired_on
+-        start = (original.effective_to or "" if mode == "renew" else "" if mode == "change" else original.effective_from if original
+-                 else max(today, employee.hired_on))
+-        try:
+-            last = inclusive_end(original.effective_to) if original and mode != "renew" else ""
+-        except (EmploymentTermValidationError, ValueError, OverflowError):
+-            last = ""
++        draft = initial_period_draft(mode, original=original, default_start=max(today, employee.hired_on))
+         self.values = {
+             "hourly_wage_krw": tk.StringVar(self, value=str(original.hourly_wage_krw) if original else ""),
+-            "effective_from": tk.StringVar(self, value=start),
+-            "effective_to": tk.StringVar(self, value=last),
++            "effective_from": tk.StringVar(self, value=draft.start),
++            "effective_to": tk.StringVar(self, value=draft.last_day),
+         }
+-        self.indefinite = tk.BooleanVar(self, value=bool(original and original.effective_to is None))
++        self.indefinite = tk.BooleanVar(self, value=draft.indefinite)
+ 
+         label(body, theme, "계약 시급 (원) *", bg=WHITE).grid(row=0, column=0, sticky="w", padx=(0,12), pady=5)
+         wage = entry(body, theme, textvariable=self.values["hourly_wage_krw"], width=18)
+@@ -103,10 +114,10 @@
+         self.fields["hourly_wage_krw"] = wage
+         label(body, theme, "숫자만 입력 · 최저시급 비교는 후속 개발", font="small", fg=MUTED, bg=WHITE).grid(
+             row=1, column=1, sticky="w")
+-        label(body, theme, "조건 적용일 *" if mode=="change" else "계약 시작일 *", bg=WHITE).grid(
+-            row=2, column=0, sticky="w", padx=(0,12), pady=5)
++        self.start_label = label(body, theme, self._start_caption(), bg=WHITE)
++        self.start_label.grid(row=2, column=0, sticky="w", padx=(0,12), pady=5)
+         self.start_picker = DatePicker(body, theme, self.values["effective_from"],
+-                                      title="조건 적용일 선택" if mode=="change" else "계약 시작일 선택",
++                                      title=self._start_caption().removesuffix(" *") + " 선택",
+                                       before_open=before_calendar, max_date=lambda:MAX_DATE)
+         self.start_picker.grid(row=2,column=1,sticky="ew",pady=5)
+         self.pickers.append(self.start_picker)
+@@ -120,26 +131,13 @@
+         self.indefinite_box = checkbutton(body, "기간의 정함 없음", variable=self.indefinite,
+                                          command=self.sync_end_state)
+         self.indefinite_box.grid(row=4,column=1,sticky="w",pady=(0,4))
+-        if mode == "change":
+-            self.indefinite_box.state(["disabled"])
+         self.sync_end_state()
+         if supports_conditions:
+             self._build_conditions(body, theme, original)
+             self._bind_scroll(body)
+-        if supports_conditions:
+-            hint = {"new": "실제 계약상 근무조건을 등록하세요.",
+-                    "correct": "오입력 정정 전용입니다. 실제 변경은 조건 변경 또는 갱신을 사용하세요.",
+-                    "change": "이전 조건을 보존하고 적용일부터 새로운 계약을 생성합니다.",
+-                    "renew": "가장 최근 계약의 후속 계약을 생성합니다. 이전 기간은 보존됩니다."}[mode]
+-        elif mode == "new":
+-            hint = "근무 유형은 임시 변동근무로 저장합니다. 실제 근무 유형·소정근로시간은 후속 설정에서 확정해야 합니다."
+-        elif mode == "correct":
+-            hint = "오입력 정정 전용입니다. 실제 시급이 변경되는 경우에는 시급 변경 기능을 사용하세요."
+-        else:
+-            hint = f"기존 시급: {wage_label(original.hourly_wage_krw)}. 기존 계약의 마지막 날과 근무 조건은 유지됩니다."
+-        note = label(self, theme, hint, font="small", fg=NOTE_INK, bg=WHITE, wraplength=460)
+-        note.grid(row=3,column=0,sticky="ew",padx=14,pady=(8,2))
+-        note.bind("<Configure>",lambda e:note.configure(wraplength=max(100,e.width-2)))
++        self.note = label(self, theme, self._hint(), font="small", fg=NOTE_INK, bg=WHITE, wraplength=460)
++        self.note.grid(row=3,column=0,sticky="ew",padx=14,pady=(8,2))
++        self.note.bind("<Configure>",lambda e:self.note.configure(wraplength=max(100,e.width-2)))
+         self.error = label(self, theme, "", font="small", fg=DANGER, bg=WHITE, wraplength=460)
+         self.error.grid(row=4,column=0,sticky="ew",padx=14,pady=(0,4))
+         self.error.bind("<Configure>",lambda e:self.error.configure(wraplength=max(100,e.width-2)))
+@@ -149,6 +147,65 @@
+         self.save_button.pack(side="right")
+         self.cancel_button = button(actions,"취소",cancel,variant="secondary")
+         self.cancel_button.pack(side="right",padx=(0,8))
++
++    def _start_caption(self):
++        return "조건 적용일 *" if self.mode == "change" else "계약 시작일 *"
++
++    def _hint(self):
++        mode = self.mode
++        if self.supports_conditions:
++            return {
++                "new": "실제 계약상 근무조건을 등록하세요.",
++                "correct": "오입력 정정 전용입니다. 실제 변경은 [계약 변경·갱신]을 사용하세요.",
++                "change": "기존 계약의 마지막 날을 유지하고 적용일부터 새 조건을 등록합니다.",
++                "renew": "가장 최근 계약을 기준으로 새 계약 기간을 등록합니다. 기존 계약 이력은 보존됩니다.",
++            }[mode]
++        if mode == "new":
++            return "근무 유형은 임시 변동근무로 저장합니다. 실제 근무 유형·소정근로시간은 후속 설정에서 확정해야 합니다."
++        if mode == "correct":
++            return "오입력 정정 전용입니다. 실제 시급이 변경되는 경우에는 시급 변경 기능을 사용하세요."
++        return f"기존 시급: {wage_label(self.original.hourly_wage_krw)}. 기존 계약의 마지막 날과 근무 조건은 유지됩니다."
++
++    def _on_revision_selected(self, _event=None):
++        choice = self.revision_choice.get()
++        mode = next((key for key, value in REVISION_OPTIONS.items() if value == choice), None)
++        return self.select_revision_mode(mode)
++
++    def select_revision_mode(self, mode):
++        """Change operation within the *same* form, with independent date drafts.
++
++        Shared wage/condition widgets are not recreated or reset. No DB write
++        occurs here; the chosen operation is dispatched only after confirmation.
++        """
++        if not self._combined:
++            return False
++        if self.saving or mode not in REVISION_OPTIONS:
++            self.revision_choice.set(REVISION_OPTIONS[self.mode])
++            return False
++        self.revision_choice.set(REVISION_OPTIONS[mode])
++        if mode == self.mode:
++            return True
++        self.close_calendars()
++        self._period_drafts[self.mode] = PeriodDraft(
++            self.values["effective_from"].get(), self.values["effective_to"].get(), self.indefinite.get())
++        draft = self._period_drafts.get(mode) or initial_period_draft(mode, original=self.original)
++        self.mode = mode
++        self.values["effective_from"].set(draft.start)
++        self.values["effective_to"].set(draft.last_day)
++        self.indefinite.set(draft.indefinite)
++        self.start_label.configure(text=self._start_caption())
++        self.start_picker.title_text = self._start_caption().removesuffix(" *") + " 선택"
++        self.sync_end_state()
++        self.note.configure(text=self._hint())
++        self.set_error()
++        return True
++
++    def set_saving(self, saving):
++        self.saving = saving
++        state = ["disabled"] if saving else ["!disabled"]
++        self.save_button.state(state)
++        if self.revision_box is not None:
++            self.revision_box.state(state)
+ 
+     def _bind_scroll(self, body):
+         canvas = self._scroll_canvas
+@@ -250,6 +307,11 @@
+ 
+     def sync_end_state(self):
+         fixed = self.mode == "change"
++        if fixed:
++            original_period = initial_period_draft("change", original=self.original)
++            self.values["effective_to"].set(original_period.last_day)
++            self.indefinite.set(original_period.indefinite)
++        self.indefinite_box.state(["disabled"] if fixed else ["!disabled"])
+         disabled = fixed or self.indefinite.get()
+         if disabled:
+             self.end_picker.close()
+@@ -264,6 +326,8 @@
+             picker is self.end_picker and (self.mode == "change" or self.indefinite.get()))
+ 
+     def data(self):
++        if self._combined and self.revision_choice.get() != REVISION_OPTIONS[self.mode]:
++            raise EmploymentTermValidationError("term", "변경 유형을 다시 선택하세요.")
+         return prepare_term(self.mode, original=self.original,
+                             wage=self.values["hourly_wage_krw"].get(),
+                             start=self.values["effective_from"].get(),
+@@ -286,6 +350,9 @@
+     def destroy(self):
+         self.close_calendars()
+         self.original = self.employee = None
++        self._period_drafts.clear()
++        if self.revision_choice is not None:
++            self.revision_choice.set("")
+         for var in self.values.values():
+             var.set("")
+         # Condition traces refer to live widgets; destroying them releases form state.
+@@ -339,14 +406,11 @@
+         self.new_button.grid(row=0,column=0,sticky="w")
+         self.correct_button=button(actions,"정보 정정",self.open_correct,variant="secondary")
+         self.correct_button.grid(row=0,column=1,padx=5)
+-        self.change_button=button(actions,"시급 변경",self.open_change,variant="secondary")
++        self.change_button=button(actions,"시급 변경",self.open_change_or_renew,variant="secondary")
+         self.change_button.grid(row=0,column=2)
+-        self.renew_button=button(actions,"계약 갱신",self.open_renew,variant="secondary")
+-        self.renew_button.grid(row=0,column=3,padx=5)
+-        self.renew_button.grid_remove()
+-        actions.columnconfigure(4,weight=1)
++        actions.columnconfigure(3,weight=1)
+         self.refresh_button=button(actions,"새로고침",self.refresh,variant="secondary")
+-        self.refresh_button.grid(row=0,column=5,sticky="e")
++        self.refresh_button.grid(row=0,column=4,sticky="e")
+ 
+         self.table=DataTable(self.list_panel,CONDITIONS_COLUMNS,height=5)
+         self.table.tree.configure(displaycolumns=tuple(c.key for c in COLUMNS))
+@@ -373,14 +437,9 @@
+         ready=self._overview is not None and self.form is None
+         selected=bool(ready and self._selected())
+         extended=bool(ready and self._overview.supports_conditions)
+-        if extended:
+-            self.renew_button.grid()
+-            self.change_button.configure(text="조건 변경")
+-        else:
+-            self.renew_button.grid_remove()
+-            self.change_button.configure(text="시급 변경")
++        self.change_button.configure(text="계약 변경·갱신" if extended else "시급 변경")
+         for widget,enabled in ((self.new_button,ready),(self.correct_button,selected),
+-                (self.change_button,selected),(self.renew_button,selected and extended),(self.refresh_button,self.form is None),
++                (self.change_button,selected),(self.refresh_button,self.form is None),
+                 (self.prev_button,ready and self._offset>0),
+                 (self.next_button,ready and self._offset+PAGE_LIMIT<self._total)):
+             widget.state(["!disabled" if enabled else "disabled"])
+@@ -501,10 +560,15 @@
+     def open_correct(self):
+         return self._open_form("correct",self._selected())
+ 
++    def open_change_or_renew(self):
++        return self._open_form("change", self._selected())
++
+     def open_change(self):
+-        return self._open_form("change",self._selected())
++        # Retained as a compatibility entry point for v4 and existing callers.
++        return self.open_change_or_renew()
+ 
+     def open_renew(self):
++        # Retained for existing callers; v5 uses the same form with renewal selected.
+         if self._overview is None or not self._overview.supports_conditions:
+             return False
+         return self._open_form("renew", self._selected())
+@@ -548,8 +612,7 @@
+         form=self.form
+         if self._closed or form is None or form.saving:
+             return False
+-        form.saving=True
+-        form.save_button.state(["disabled"])
++        form.set_saving(True)
+         form.close_calendars()
+         try:
+             self.authorize()
+@@ -561,7 +624,8 @@
+             if mode=="new":
+                 prompt="신규 근로계약을 등록하시겠습니까?" + ("" if form.supports_conditions else "\n근무 유형은 후속 설정 전까지 임시 변동근무로 저장됩니다.")
+             elif mode=="correct":
+-                prompt="기존 계약의 오입력 정보를 정정하시겠습니까?\n실제 변경은 조건 변경 또는 갱신 기능을 사용하세요."
++                prompt="기존 계약의 오입력 정보를 정정하시겠습니까?\n실제 변경은 " + (
++                    "계약 변경·갱신" if form.supports_conditions else "시급 변경") + " 기능을 사용하세요."
+             elif mode=="renew":
+                 prompt="근로계약을 갱신하시겠습니까?\n기존 계약을 보존하고 새 적용 계약을 등록합니다."
+             else:
+@@ -602,8 +666,7 @@
+             return False
+         finally:
+             if self.form is form:
+-                form.saving=False
+-                form.save_button.state(["!disabled"])
++                form.set_saving(False)
+         if not self._closed and self.form is form:
+             self._close_form()
+             loaded=self.refresh(selected=result.term_id)
+--- /dev/null
++++ b/tests/test_admin_employment_revision_gui.py
+@@ -0,0 +1,349 @@
++"""STEP 19.14.1: one change/renewal editor, separate correction and history.
++
++Headless tests exercise the actual form and save callbacks with Tcl variables
++and widget doubles; a real Tk screen acceptance test is also included.
++"""
++from dataclasses import replace
++import unittest
++from unittest.mock import Mock, patch
++
++from app.gui.employment_term_policy import (
++    REVISION_OPTIONS, PeriodDraft, initial_period_draft,
++)
++from app.models.employment_term import EmploymentTermValidationError
++from app.services.admin_audit_query import AdminAuditQueryService, AuditQuery
++from app.services.employee_service import EmployeeService
++from app.services.employment_term_service import EmploymentTermService
++from test_admin_employee_management import Fixture
++from test_admin_employment_conditions import FIXED, VALUES
++from test_admin_employment_term_gui import term_snapshot
++from test_admin_employment_terms import PROFILE
++from test_admin_login import PASSWORD, tk
++
++
++class PeriodDraftTests(unittest.TestCase):
++    def test_distinct_date_defaults_for_change_and_renew(self):
++        term = term_snapshot(FIXED)
++        self.assertEqual(initial_period_draft("change", original=term),
++                         PeriodDraft("", "2027-03-31", False))
++        self.assertEqual(initial_period_draft("renew", original=term),
++                         PeriodDraft("2027-04-01", "", False))
++        self.assertEqual(initial_period_draft("correct", original=term),
++                         PeriodDraft("2027-01-01", "2027-03-31", False))
++        self.assertEqual(initial_period_draft("new", default_start="2027-08-01"),
++                         PeriodDraft("2027-08-01", "", False))
++
++    def test_indefinite_and_invalid_mode(self):
++        term = term_snapshot(replace(FIXED, effective_to=None))
++        self.assertEqual(initial_period_draft("change", original=term), PeriodDraft("", "", True))
++        self.assertEqual(initial_period_draft("renew", original=term), PeriodDraft("", "", True))
++        for mode, original in (("wrong", term), ("renew", None), ("new", term)):
++            with self.subTest(mode=mode), self.assertRaises(EmploymentTermValidationError):
++                initial_period_draft(mode, original=original)
++
++
++def make_form(interp, employee, original, mode="change", *, supports_conditions=True):
++    """Set up real form methods without constructing Tk widgets."""
++    from app.gui.pages.employment_terms import EmploymentTermForm
++    form = object.__new__(EmploymentTermForm)
++    form.mode, form.original, form.employee = mode, original, employee
++    form.supports_conditions = supports_conditions
++    form._combined = supports_conditions and mode in REVISION_OPTIONS
++    form.saving = False
++    form._period_drafts = {}
++    draft = initial_period_draft(mode, original=original)
++    form.values = {
++        "hourly_wage_krw": tk.StringVar(interp, value=str(original.hourly_wage_krw)),
++        "effective_from": tk.StringVar(interp, value=draft.start),
++        "effective_to": tk.StringVar(interp, value=draft.last_day),
++    }
++    form.indefinite = tk.BooleanVar(interp, value=draft.indefinite)
++    base = VALUES | {"weekly_contract_seconds": "15:00",
++                     "schedule_type": "고정근무" if original.schedule_type == "FIXED" else "변동근무"}
++    form.condition_values = {k:tk.StringVar(interp, value=v) for k,v in base.items() if k != "uniform"}
++    form.uniform = tk.BooleanVar(interp, value=base["uniform"])
++    form.revision_choice = (tk.StringVar(interp, value=REVISION_OPTIONS[mode])
++                            if form._combined else None)
++    form.revision_box = Mock() if form._combined else None
++    form.start_picker, form.end_picker = Mock(), Mock()
++    form.pickers = [form.start_picker, form.end_picker]
++    form.start_label, form.indefinite_box, form.note = Mock(), Mock(), Mock()
++    form.save_button, form.set_error = Mock(), Mock()
++    form.sync_end_state()
++    return form
++
++
++@unittest.skipIf(tk is None, "Tkinter unavailable")
++class RevisionFormTests(unittest.TestCase):
++    def setUp(self):
++        self.interp = tk.Tcl()
++        self.term = term_snapshot(FIXED)
++        self.form = make_form(self.interp, None, self.term)
++
++    def test_switch_preserves_shared_fields_and_independent_dates(self):
++        form = self.form
++        form.values["hourly_wage_krw"].set("13000")
++        form.condition_values["schedule_type"].set("변동근무")
++        form.values["effective_from"].set("2027-02-01")
++        self.assertTrue(form.select_revision_mode("renew"))
++        self.assertEqual(form.values["effective_from"].get(), "2027-04-01")
++        self.assertEqual(form.values["effective_to"].get(), "")
++        form.indefinite_box.state.assert_called_with(["!disabled"])
++        form.end_picker.field.state.assert_called_with(["!disabled"])
++        self.assertTrue(form.calendar_allowed(form.end_picker))
++        form.start_picker.close.assert_called()
++        form.end_picker.close.assert_called()
++        form.values["effective_from"].set("2027-05-01")
++        form.values["effective_to"].set("2027-07-31")
++        self.assertTrue(form.select_revision_mode("change"))
++        self.assertEqual(form.values["effective_from"].get(), "2027-02-01")
++        self.assertEqual(form.values["effective_to"].get(), "2027-03-31")
++        form.indefinite_box.state.assert_called_with(["disabled"])
++        self.assertFalse(form.calendar_allowed(form.end_picker))
++        self.assertEqual(form.data().effective_to, self.term.effective_to)
++        self.assertTrue(form.select_revision_mode("renew"))
++        self.assertEqual(form.values["effective_to"].get(), "2027-07-31")
++        self.assertEqual(form.values["effective_from"].get(), "2027-05-01")
++        result = form.data()
++        self.assertEqual((result.hourly_wage_krw, result.schedule_type, result.effective_to),
++                         (13000,"VARIABLE","2027-08-01"))
++
++    def test_indefinite_isolation_and_fixed_end(self):
++        form = self.form
++        form.select_revision_mode("renew")
++        form.indefinite.set(True)
++        form.sync_end_state()
++        self.assertFalse(form.calendar_allowed(form.end_picker))
++        form.select_revision_mode("change")
++        self.assertFalse(form.indefinite.get())
++        self.assertEqual(form.values["effective_to"].get(), "2027-03-31")
++        form.select_revision_mode("renew")
++        self.assertTrue(form.indefinite.get())
++        self.assertEqual(form.values["effective_to"].get(), "")
++        self.assertIsNone(form.data().effective_to)
++
++    def test_open_ended_change_locks_end_and_renew_can_be_finite(self):
++        form = make_form(self.interp, None, replace(self.term,effective_to=None))
++        form.values["effective_from"].set("2027-02-01")
++        form.values["hourly_wage_krw"].set("13500")
++        self.assertFalse(form.calendar_allowed(form.end_picker))
++        self.assertIsNone(form.data().effective_to)
++        form.select_revision_mode("renew")
++        self.assertEqual(form.values["effective_from"].get(), "")
++        form.indefinite.set(False)
++        form.sync_end_state()
++        form.values["effective_from"].set("2027-03-01")
++        form.values["effective_to"].set("2027-08-31")
++        self.assertEqual(form.data().effective_to, "2027-09-01")
++        form.select_revision_mode("change")
++        self.assertTrue(form.indefinite.get())
++        self.assertIsNone(form.data().effective_to)
++
++    def test_guard_invalid_choice_and_choice_during_save(self):
++        form = self.form
++        form.set_saving(True)
++        form.revision_box.state.assert_called_with(["disabled"])
++        form.revision_choice.set(REVISION_OPTIONS["renew"])
++        self.assertFalse(form._on_revision_selected())
++        self.assertEqual(form.mode,"change")
++        self.assertEqual(form.revision_choice.get(),REVISION_OPTIONS["change"])
++        form.set_saving(False)
++        form.revision_box.state.assert_called_with(["!disabled"])
++        form.revision_choice.set("unexpected")
++        self.assertFalse(form._on_revision_selected())
++        self.assertEqual(form.revision_choice.get(),REVISION_OPTIONS["change"])
++        form.revision_choice.set(REVISION_OPTIONS["renew"])
++        with self.assertRaises(EmploymentTermValidationError):
++            form.data()
++
++    def test_correction_and_legacy_v4_cannot_change_operation(self):
++        for mode,supports in (("correct",True),("change",False)):
++            with self.subTest(mode=mode,supports=supports):
++                form = make_form(self.interp,None,self.term,mode,supports_conditions=supports)
++                self.assertIsNone(form.revision_choice)
++                self.assertFalse(form.select_revision_mode("renew"))
++                self.assertEqual(form.mode,mode)
++
++    def test_no_selected_mode_without_contract(self):
++        from app.gui.pages.employment_terms import EmploymentTermsPanel
++        panel=object.__new__(EmploymentTermsPanel)
++        panel._selected=Mock(return_value=None)
++        panel._closed=False
++        panel._overview=Mock()
++        panel.form=None
++        panel.authorize=Mock()
++        self.assertFalse(panel.open_change_or_renew())
++        panel.authorize.assert_not_called()
++
++
++@unittest.skipIf(tk is None, "Tkinter unavailable")
++class RevisionSaveIntegrationTests(Fixture):
++    VERSION = 5
++
++    def setUp(self):
++        super().setUp()
++        self.interp=tk.Tcl()
++        _,self.access=self.setup_admin()
++        self.employee=EmployeeService(self.access).register(PROFILE)
++        self.service=EmploymentTermService(self.access)
++        self.original=self.service.register(self.employee.employee_id,FIXED)
++
++    def panel(self, original, mode="change"):
++        from app.gui.pages.employment_terms import EmploymentTermsPanel
++        panel=object.__new__(EmploymentTermsPanel)
++        panel._closed=False
++        panel.theme=Mock()
++        panel.employee_id=self.employee.employee_id
++        panel.form=make_form(self.interp,self.employee,original,mode)
++        panel.authorize=Mock(side_effect=self.access.require_session)
++        panel.operation=Mock(side_effect=lambda method,*args,**kw:getattr(self.service,method)(*args,**kw))
++        panel._close_form=Mock(side_effect=lambda:setattr(panel,"form",None))
++        panel.refresh=Mock(return_value=True)
++        panel._message=Mock()
++        panel._auth_failed=Mock()
++        return panel
++
++    def test_selected_operation_dispatch_and_historical_audit(self):
++        panel=self.panel(self.original)
++        form=panel.form
++        form.values["hourly_wage_krw"].set("13000")
++        form.values["effective_from"].set("2027-02-01")
++        # Switching and canceling confirmation must not modify the DB.
++        form.select_revision_mode("renew")
++        form.select_revision_mode("change")
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=False):
++            self.assertFalse(panel.save())
++        panel.operation.assert_not_called()
++        self.assertEqual(self.service.history(self.employee.employee_id).items,(self.original,))
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True) as confirm:
++            self.assertTrue(panel.save())
++            self.assertIn("조건 변경",confirm.call_args.args[2])
++        method, original_id, dto=panel.operation.call_args.args
++        self.assertEqual((method, original_id, dto.effective_from, dto.effective_to),
++                         ("change",self.original.term_id,"2027-02-01","2027-04-01"))
++        self.assertEqual(panel.operation.call_args.kwargs["expected"],self.original)
++        self.assertEqual(self.service.get(self.original.term_id).effective_to,"2027-02-01")
++        second=self.service.applicable(self.employee.employee_id,"2027-02-01")
++        self.assertEqual(second.hourly_wage_krw,13000)
++
++        panel=self.panel(second)
++        form=panel.form
++        form.revision_choice.set(REVISION_OPTIONS["renew"])
++        self.assertTrue(form._on_revision_selected())
++        form.values["effective_to"].set("2027-06-30")
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True) as confirm:
++            self.assertTrue(panel.save())
++            self.assertIn("갱신",confirm.call_args.args[2])
++        self.assertEqual(panel.operation.call_args.args[0],"renew")
++        third=self.service.applicable(self.employee.employee_id,"2027-04-01")
++        self.assertEqual((third.hourly_wage_krw,third.effective_to),(13000,"2027-07-01"))
++
++        panel=self.panel(third,"correct")
++        panel.form.values["hourly_wage_krw"].set("14000")
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(panel.save())
++        self.assertEqual(panel.operation.call_args.args[0],"update")
++        self.assertEqual(self.service.get(third.term_id).hourly_wage_krw,14000)
++        self.assertEqual(len(self.service.history(self.employee.employee_id).items),3)
++        self.assertEqual(self.query("PRAGMA user_version"),[(5,)])
++        audit=AdminAuditQueryService(self.access).load(AuditQuery(category="employment_terms"))
++        self.assertEqual(len(audit.rows),5)
++        self.assertTrue(any("근로계약 갱신" in row.detail for row in audit.rows))
++        self.assertTrue(any("근로계약 조건 변경" in row.detail for row in audit.rows))
++        self.integrity()
++
++    def test_validation_and_expiry_prevent_writes(self):
++        panel=self.panel(self.original)
++        form=panel.form
++        form.values["hourly_wage_krw"].set("13000")
++        form.values["effective_from"].set("2027-04-01")  # not inside original interval
++        with patch("app.gui.pages.employment_terms.confirm_save") as confirm:
++            self.assertFalse(panel.save())
++            confirm.assert_not_called()
++        panel.operation.assert_not_called()
++        form.select_revision_mode("renew")
++        form.values["effective_to"].set("2027-06-30")
++        def expire(*_):
++            self.access.auth.logout()
++            self.assertFalse(form.select_revision_mode("change"))
++            return True
++        with patch("app.gui.pages.employment_terms.confirm_save",side_effect=expire):
++            self.assertFalse(panel.save())
++        panel.operation.assert_not_called()
++        panel._auth_failed.assert_called_once()
++        self.assertEqual(self.query("SELECT count(*) FROM employment_terms"),[(1,)])
++
++
++@unittest.skipIf(tk is None, "Tkinter unavailable")
++class RealRevisionGuiTests(Fixture):
++    VERSION=5
++
++    def test_single_button_and_same_form_with_mode_switch(self):
++        try:
++            root=tk.Tk()
++        except tk.TclError:
++            self.skipTest("No graphical display")
++        errors=[]
++        root.report_callback_exception=lambda *args:errors.append(args)
++        self.addCleanup(lambda:self.assertFalse(errors))
++        _,access=self.setup_admin()
++        employee=EmployeeService(access).register(PROFILE)
++        service=EmploymentTermService(access)
++        original=service.register(employee.employee_id,FIXED)
++        auth=access.auth
++        auth.logout()
++        from app.gui.auth_controller import AuthController
++        from app.gui.context import AdminContext,AdminSettings
++        controller=AuthController(root,auth,initial="employees",
++                                  context=AdminContext(AdminSettings(self.db,"BR"),auth))
++        self.addCleanup(controller.close)
++        self.assertIsNone(controller.submit_login("owner",PASSWORD))
++        root.update()
++        page=controller.app.pages["employees"]
++        page.table.tree.selection_set(employee.employee_id)
++        root.update()
++        self.assertTrue(page.open_terms())
++        panel=page.terms_view
++        self.assertEqual(panel.change_button.cget("text"),"계약 변경·갱신")
++        self.assertFalse(hasattr(panel,"renew_button"))
++        panel.table.tree.selection_set(original.term_id)
++        root.update()
++        panel.change_button.invoke()
++        root.update()
++        form=panel.form
++        self.assertIsNotNone(form)
++        self.assertTrue(form.end_picker.field.instate(["disabled"]))
++        form.values["hourly_wage_krw"].set("13000")
++        form.values["effective_from"].set("2027-02-01")
++        form.revision_box.current(1)
++        form.revision_box.event_generate("<<ComboboxSelected>>")
++        root.update()
++        self.assertIs(panel.form,form)
++        self.assertFalse(form.end_picker.field.instate(["disabled"]))
++        self.assertEqual(form.values["effective_from"].get(),"2027-04-01")
++        self.assertEqual(form.values["hourly_wage_krw"].get(),"13000")
++        form.values["effective_to"].set("2027-06-30")
++        form.revision_box.current(0)
++        form.revision_box.event_generate("<<ComboboxSelected>>")
++        root.update()
++        self.assertTrue(form.end_picker.field.instate(["disabled"]))
++        self.assertEqual(form.values["effective_from"].get(),"2027-02-01")
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(panel.save())
++        root.update()
++        panel.change_button.invoke()
++        root.update()
++        form=panel.form
++        form.revision_box.current(1)
++        form.revision_box.event_generate("<<ComboboxSelected>>")
++        root.update()
++        form.values["effective_to"].set("2027-06-30")
++        with patch("app.gui.pages.employment_terms.confirm_save",return_value=True):
++            self.assertTrue(panel.save())
++        root.update()
++        self.assertEqual(self.query("SELECT count(*) FROM employment_terms"),[(3,)])
++        panel.correct_button.invoke()
++        root.update()
++        self.assertIsNone(panel.form.revision_box)
++        self.assertTrue(panel.cancel())
++        self.assertFalse(errors)

@@ -1,0 +1,26 @@
+M app/database/admin_roles_migration.py
+A app/database/employment_conditions_migration.py
+A app/database/employment_conditions_schema.py
+A app/database/schema_v5.sql
+M app/database/schema_versions.py
+M app/gui/application.py
+M app/gui/employment_term_policy.py
+M app/gui/pages/audit.py
+M app/gui/pages/employment_terms.py
+M app/models/employment_term.py
+M app/repositories/audit_repository.py
+M app/repositories/dashboard_repository.py
+M app/repositories/employee_repository.py
+M app/repositories/employment_term_repository.py
+M app/services/admin_audit_query.py
+M app/services/employee_service.py
+M app/services/employment_term_policy.py
+M app/services/employment_term_service.py
+A scripts/migrate_employment_conditions.py
+A tests/test_admin_employment_conditions.py
+M tests/test_admin_integration.py
+
+STEP19_12_14_README.md
+STEP19_12_14_TEST_RESULTS.txt
+STEP19_12_14_FILES.txt
+STEP19_12_14_FROM_STEP19_10_11.patch

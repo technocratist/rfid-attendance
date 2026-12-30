@@ -1,0 +1,144 @@
+STEP 19.14.1 verification (Linux/Python 3.12).
+Dedicated test: 11 total, 10 successful, 1 skipped.
+Non-duplicated targeted regression: 103 total, 92 successful, 11 skipped, zero errors/failures.
+Actual Tk window tests skipped: no graphical display.
+Full suite started but intentionally stopped before completion (completed result lines: 197). Full suite not certified.
+Patch git apply --check against exact STEP 19.12-19.14 baseline passed.
+No database/schema/Service changes; test fixtures only.
+
+STEP 19.14.1 dedicated (included in employment regression)
+test_distinct_date_defaults_for_change_and_renew (test_admin_employment_revision_gui.PeriodDraftTests.test_distinct_date_defaults_for_change_and_renew) ... ok
+test_indefinite_and_invalid_mode (test_admin_employment_revision_gui.PeriodDraftTests.test_indefinite_and_invalid_mode) ... ok
+test_single_button_and_same_form_with_mode_switch (test_admin_employment_revision_gui.RealRevisionGuiTests.test_single_button_and_same_form_with_mode_switch) ... skipped 'No graphical display'
+test_correction_and_legacy_v4_cannot_change_operation (test_admin_employment_revision_gui.RevisionFormTests.test_correction_and_legacy_v4_cannot_change_operation) ... ok
+test_guard_invalid_choice_and_choice_during_save (test_admin_employment_revision_gui.RevisionFormTests.test_guard_invalid_choice_and_choice_during_save) ... ok
+test_indefinite_isolation_and_fixed_end (test_admin_employment_revision_gui.RevisionFormTests.test_indefinite_isolation_and_fixed_end) ... ok
+test_no_selected_mode_without_contract (test_admin_employment_revision_gui.RevisionFormTests.test_no_selected_mode_without_contract) ... ok
+test_open_ended_change_locks_end_and_renew_can_be_finite (test_admin_employment_revision_gui.RevisionFormTests.test_open_ended_change_locks_end_and_renew_can_be_finite) ... ok
+test_switch_preserves_shared_fields_and_independent_dates (test_admin_employment_revision_gui.RevisionFormTests.test_switch_preserves_shared_fields_and_independent_dates) ... ok
+test_selected_operation_dispatch_and_historical_audit (test_admin_employment_revision_gui.RevisionSaveIntegrationTests.test_selected_operation_dispatch_and_historical_audit) ... ok
+test_validation_and_expiry_prevent_writes (test_admin_employment_revision_gui.RevisionSaveIntegrationTests.test_validation_and_expiry_prevent_writes) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 1.614s
+
+OK (skipped=1)
+
+
+Employment term regression
+test_invalid_uniform_direct_fixed_and_duration (test_admin_employment_conditions.ConditionPolicyTests.test_invalid_uniform_direct_fixed_and_duration) ... ok
+test_uniform_daily_break_and_weekly_calculation (test_admin_employment_conditions.ConditionPolicyTests.test_uniform_daily_break_and_weekly_calculation) ... ok
+test_variable_unknown_and_unequal_daily (test_admin_employment_conditions.ConditionPolicyTests.test_variable_unknown_and_unequal_daily) ... ok
+test_change_and_renew_preserve_versions (test_admin_employment_conditions.ConditionsServiceTests.test_change_and_renew_preserve_versions) ... ok
+test_db_guards_and_audit_view_redaction_permission (test_admin_employment_conditions.ConditionsServiceTests.test_db_guards_and_audit_view_redaction_permission) ... ok
+test_final_payroll_blocks_conditions_change (test_admin_employment_conditions.ConditionsServiceTests.test_final_payroll_blocks_conditions_change) ... ok
+test_renew_overlap_closes_previous_and_failed_audit_rolls_back (test_admin_employment_conditions.ConditionsServiceTests.test_renew_overlap_closes_previous_and_failed_audit_rolls_back) ... ok
+test_v5_backup_and_rfid_attendance (test_admin_employment_conditions.ConditionsServiceTests.test_v5_backup_and_rfid_attendance) ... ok
+test_backup_failure_no_schema_change (test_admin_employment_conditions.MigrationTests.test_backup_failure_no_schema_change) ... ok
+test_migrate_existing_data_backup_idempotency_and_old_api (test_admin_employment_conditions.MigrationTests.test_migrate_existing_data_backup_idempotency_and_old_api) ... ok
+test_partial_migration_refused (test_admin_employment_conditions.MigrationTests.test_partial_migration_refused) ... ok
+test_real_window_conditions_change_renew_and_audit (test_admin_employment_conditions.RealConditionsGuiTests.test_real_window_conditions_change_renew_and_audit) ... skipped 'No graphical display'
+test_distinct_date_defaults_for_change_and_renew (test_admin_employment_revision_gui.PeriodDraftTests.test_distinct_date_defaults_for_change_and_renew) ... ok
+test_indefinite_and_invalid_mode (test_admin_employment_revision_gui.PeriodDraftTests.test_indefinite_and_invalid_mode) ... ok
+test_single_button_and_same_form_with_mode_switch (test_admin_employment_revision_gui.RealRevisionGuiTests.test_single_button_and_same_form_with_mode_switch) ... skipped 'No graphical display'
+test_correction_and_legacy_v4_cannot_change_operation (test_admin_employment_revision_gui.RevisionFormTests.test_correction_and_legacy_v4_cannot_change_operation) ... ok
+test_guard_invalid_choice_and_choice_during_save (test_admin_employment_revision_gui.RevisionFormTests.test_guard_invalid_choice_and_choice_during_save) ... ok
+test_indefinite_isolation_and_fixed_end (test_admin_employment_revision_gui.RevisionFormTests.test_indefinite_isolation_and_fixed_end) ... ok
+test_no_selected_mode_without_contract (test_admin_employment_revision_gui.RevisionFormTests.test_no_selected_mode_without_contract) ... ok
+test_open_ended_change_locks_end_and_renew_can_be_finite (test_admin_employment_revision_gui.RevisionFormTests.test_open_ended_change_locks_end_and_renew_can_be_finite) ... ok
+test_switch_preserves_shared_fields_and_independent_dates (test_admin_employment_revision_gui.RevisionFormTests.test_switch_preserves_shared_fields_and_independent_dates) ... ok
+test_selected_operation_dispatch_and_historical_audit (test_admin_employment_revision_gui.RevisionSaveIntegrationTests.test_selected_operation_dispatch_and_historical_audit) ... ok
+test_validation_and_expiry_prevent_writes (test_admin_employment_revision_gui.RevisionSaveIntegrationTests.test_validation_and_expiry_prevent_writes) ... ok
+test_calendar_period_status (test_admin_employment_term_gui.FormPolicyTests.test_calendar_period_status) ... ok
+test_correction_copies_existing_conditions (test_admin_employment_term_gui.FormPolicyTests.test_correction_copies_existing_conditions) ... ok
+test_inclusive_end_roundtrip_leap_and_single_day (test_admin_employment_term_gui.FormPolicyTests.test_inclusive_end_roundtrip_leap_and_single_day) ... ok
+test_indefinite_requires_explicit_switch_and_provisional_fields (test_admin_employment_term_gui.FormPolicyTests.test_indefinite_requires_explicit_switch_and_provisional_fields) ... ok
+test_invalid_dates_and_wages (test_admin_employment_term_gui.FormPolicyTests.test_invalid_dates_and_wages) ... ok
+test_wage_change_keeps_end_and_all_work_conditions (test_admin_employment_term_gui.FormPolicyTests.test_wage_change_keeps_end_and_all_work_conditions) ... ok
+test_changed_hire_date_requires_review_instead_of_guessing_wage (test_admin_employment_term_gui.OverviewTests.test_changed_hire_date_requires_review_instead_of_guessing_wage) ... ok
+test_overview_ambiguous_contract_shows_review_and_retains_history (test_admin_employment_term_gui.OverviewTests.test_overview_ambiguous_contract_shows_review_and_retains_history) ... ok
+test_overview_current_independent_of_history_page (test_admin_employment_term_gui.OverviewTests.test_overview_current_independent_of_history_page) ... ok
+test_overview_no_contract_or_outside_employment (test_admin_employment_term_gui.OverviewTests.test_overview_no_contract_or_outside_employment) ... ok
+test_overview_scoped_and_revoked (test_admin_employment_term_gui.OverviewTests.test_overview_scoped_and_revoked) ... ok
+test_auth_recheck_before_write (test_admin_employment_term_gui.PanelCallbackTests.test_auth_recheck_before_write) ... ok
+test_change_update_route_preserves_expected_and_handles_conflict (test_admin_employment_term_gui.PanelCallbackTests.test_change_update_route_preserves_expected_and_handles_conflict) ... ok
+test_confirmation_required_and_single_submit (test_admin_employment_term_gui.PanelCallbackTests.test_confirmation_required_and_single_submit) ... ok
+test_invalid_input_no_confirmation (test_admin_employment_term_gui.PanelCallbackTests.test_invalid_input_no_confirmation) ... ok
+test_navigation_during_confirmation_no_write (test_admin_employment_term_gui.PanelCallbackTests.test_navigation_during_confirmation_no_write) ... ok
+test_cancel_overlap_and_conflict (test_admin_employment_term_gui.RealContractGuiTests.test_cancel_overlap_and_conflict) ... skipped 'No graphical display'
+test_future_calendar_indefinite_toggle_and_validation (test_admin_employment_term_gui.RealContractGuiTests.test_future_calendar_indefinite_toggle_and_validation) ... skipped 'No graphical display'
+test_navigation_and_expiry_close_calendar_and_discard (test_admin_employment_term_gui.RealContractGuiTests.test_navigation_and_expiry_close_calendar_and_discard) ... skipped 'No graphical display'
+test_register_inclusive_dates_status_and_change (test_admin_employment_term_gui.RealContractGuiTests.test_register_inclusive_dates_status_and_change) ... skipped 'No graphical display'
+test_affected_periods (test_admin_employment_terms.PolicyTests.test_affected_periods) ... ok
+test_bad_values (test_admin_employment_terms.PolicyTests.test_bad_values) ... ok
+test_valid_fixed_and_variable (test_admin_employment_terms.PolicyTests.test_valid_fixed_and_variable) ... ok
+test_existing_db_triggers_block_overlap_even_without_service (test_admin_employment_terms.RepositoryTests.test_existing_db_triggers_block_overlap_even_without_service) ... ok
+test_reads_include_preserved_deleted_history_but_writes_do_not (test_admin_employment_terms.RepositoryTests.test_reads_include_preserved_deleted_history_but_writes_do_not) ... ok
+test_transaction_and_scoping (test_admin_employment_terms.RepositoryTests.test_transaction_and_scoping) ... ok
+test_migrated_v3_preserves_existing_contract (test_admin_employment_terms.SchemaGateTests.test_migrated_v3_preserves_existing_contract) ... ok
+test_old_schema_refused (test_admin_employment_terms.SchemaGateTests.test_old_schema_refused) ... ok
+test_bad_successors_do_not_mutate (test_admin_employment_terms.ServiceTests.test_bad_successors_do_not_mutate) ... ok
+test_boundaries_gap_current_and_pagination (test_admin_employment_terms.ServiceTests.test_boundaries_gap_current_and_pagination) ... ok
+test_boundary_or_note_correction_after_final (test_admin_employment_terms.ServiceTests.test_boundary_or_note_correction_after_final) ... ok
+test_concurrent_overlapping_registration (test_admin_employment_terms.ServiceTests.test_concurrent_overlapping_registration) ... ok
+test_condition_change_preserves_prior_period (test_admin_employment_terms.ServiceTests.test_condition_change_preserves_prior_period) ... ok
+test_correction_noop_stale_and_audit_note_redaction (test_admin_employment_terms.ServiceTests.test_correction_noop_stale_and_audit_note_redaction) ... ok
+test_deleted_employees_hidden_from_admin_but_terms_retained (test_admin_employment_terms.ServiceTests.test_deleted_employees_hidden_from_admin_but_terms_retained) ... ok
+test_employment_period_and_resigned_history (test_admin_employment_terms.ServiceTests.test_employment_period_and_resigned_history) ... ok
+test_existing_indefinite_term_after_resignation_not_effective (test_admin_employment_terms.ServiceTests.test_existing_indefinite_term_after_resignation_not_effective) ... ok
+test_final_payroll_protection_and_future_split (test_admin_employment_terms.ServiceTests.test_final_payroll_protection_and_future_split) ... ok
+test_final_payroll_rejects_new_contract_over_final_period (test_admin_employment_terms.ServiceTests.test_final_payroll_rejects_new_contract_over_final_period) ... ok
+test_general_admin_and_other_branch_isolation (test_admin_employment_terms.ServiceTests.test_general_admin_and_other_branch_isolation) ... ok
+test_legacy_overlap_is_not_silently_resolved (test_admin_employment_terms.ServiceTests.test_legacy_overlap_is_not_silently_resolved) ... ok
+test_logout_and_mid_write_expiry (test_admin_employment_terms.ServiceTests.test_logout_and_mid_write_expiry) ... ok
+test_overlap_and_exact_adjacency (test_admin_employment_terms.ServiceTests.test_overlap_and_exact_adjacency) ... ok
+test_registration_read_history_and_no_schema_change (test_admin_employment_terms.ServiceTests.test_registration_read_history_and_no_schema_change) ... ok
+test_renew_indefinite_and_then_gap (test_admin_employment_terms.ServiceTests.test_renew_indefinite_and_then_gap) ... ok
+test_second_audit_failure_rolls_back_entire_renewal (test_admin_employment_terms.ServiceTests.test_second_audit_failure_rolls_back_entire_renewal) ... ok
+
+----------------------------------------------------------------------
+Ran 69 tests in 26.247s
+
+OK (skipped=6)
+
+
+Employee profile and audit regression
+test_confirm_and_cancel (test_admin_employee_profiles.DeleteCallbackTests.test_confirm_and_cancel) ... ok
+test_confirm_timeout_no_write (test_admin_employee_profiles.DeleteCallbackTests.test_confirm_timeout_no_write) ... ok
+test_migrate_backup_preserves_legacy_employee_and_branch (test_admin_employee_profiles.ProfileMigrationTests.test_migrate_backup_preserves_legacy_employee_and_branch) ... ok
+test_partial_and_rollback (test_admin_employee_profiles.ProfileMigrationTests.test_partial_and_rollback) ... ok
+test_v3_gui_gate (test_admin_employee_profiles.ProfileMigrationTests.test_v3_gui_gate) ... ok
+test_delete_audit_failure_rolls_back (test_admin_employee_profiles.ProfileServiceTests.test_delete_audit_failure_rolls_back) ... ok
+test_delete_guard_and_preserve_attendance (test_admin_employee_profiles.ProfileServiceTests.test_delete_guard_and_preserve_attendance) ... ok
+test_register_edit_workplace_keeps_rfid_branch_and_audit (test_admin_employee_profiles.ProfileServiceTests.test_register_edit_workplace_keeps_rfid_branch_and_audit) ... ok
+test_soft_delete_hides_protects_and_reserves_code (test_admin_employee_profiles.ProfileServiceTests.test_soft_delete_hides_protects_and_reserves_code) ... ok
+test_v4_backup (test_admin_employee_profiles.ProfileServiceTests.test_v4_backup) ... ok
+test_enumerated_position_and_workplace (test_admin_employee_profiles.ProfileValidationTests.test_enumerated_position_and_workplace) ... ok
+test_phone_policy (test_admin_employee_profiles.ProfileValidationTests.test_phone_policy) ... ok
+test_actual_auth_and_account_events_are_read_only (test_admin_audit_view.AuditQueryTests.test_actual_auth_and_account_events_are_read_only) ... ok
+test_branch_and_category_isolation (test_admin_audit_view.AuditQueryTests.test_branch_and_category_isolation) ... ok
+test_expiry_during_query_never_returns_rows (test_admin_audit_view.AuditQueryTests.test_expiry_during_query_never_returns_rows) ... ok
+test_future_date_blocked_before_audit_db_read (test_admin_audit_view.AuditQueryTests.test_future_date_blocked_before_audit_db_read) ... ok
+test_general_admin_denied_before_query_or_detail (test_admin_audit_view.AuditQueryTests.test_general_admin_denied_before_query_or_detail) ... ok
+test_invalid_filters (test_admin_audit_view.AuditQueryTests.test_invalid_filters) ... ok
+test_invalid_json_shape_and_out_of_range_time_safe (test_admin_audit_view.AuditQueryTests.test_invalid_json_shape_and_out_of_range_time_safe) ... ok
+test_korean_name_search (test_admin_audit_view.AuditQueryTests.test_korean_name_search) ... ok
+test_kst_inclusive_range_and_combined_filters (test_admin_audit_view.AuditQueryTests.test_kst_inclusive_range_and_combined_filters) ... ok
+test_lock_expiry_logout_colors_and_safe_details (test_admin_audit_view.AuditQueryTests.test_lock_expiry_logout_colors_and_safe_details) ... ok
+test_old_access_and_unauthenticated_rejected (test_admin_audit_view.AuditQueryTests.test_old_access_and_unauthenticated_rejected) ... ok
+test_pagination_total_order_for_equal_timestamps (test_admin_audit_view.AuditQueryTests.test_pagination_total_order_for_equal_timestamps) ... ok
+test_raw_secret_json_and_reason_never_returned (test_admin_audit_view.AuditQueryTests.test_raw_secret_json_and_reason_never_returned) ... ok
+test_read_failure_sanitized_and_connection_is_read_only (test_admin_audit_view.AuditQueryTests.test_read_failure_sanitized_and_connection_is_read_only) ... ok
+test_search_actor_or_target_and_deleted_identity (test_admin_audit_view.AuditQueryTests.test_search_actor_or_target_and_deleted_identity) ... ok
+test_unknown_target_not_imputed_to_actor (test_admin_audit_view.AuditQueryTests.test_unknown_target_not_imputed_to_actor) ... ok
+test_calendar_closes_on_expired_session (test_admin_audit_view.AuditRealGuiTests.test_calendar_closes_on_expired_session) ... skipped 'No graphical display'
+test_calendar_filters_range_and_page_hide_closes_popup (test_admin_audit_view.AuditRealGuiTests.test_calendar_filters_range_and_page_hide_closes_popup) ... skipped 'No graphical display'
+test_expiry_clears_display_and_old_callbacks (test_admin_audit_view.AuditRealGuiTests.test_expiry_clears_display_and_old_callbacks) ... skipped 'No graphical display'
+test_ordinary_route_hidden_direct_access_blocked_without_logout (test_admin_audit_view.AuditRealGuiTests.test_ordinary_route_hidden_direct_access_blocked_without_logout) ... skipped 'No graphical display'
+test_widget_filters_details_colors_and_hide_clears_data (test_admin_audit_view.AuditRealGuiTests.test_widget_filters_details_colors_and_hide_clears_data) ... skipped 'No graphical display'
+test_legacy_role_cannot_read_v2_audit_view (test_admin_audit_view.LegacyAuditPermissionTests.test_legacy_role_cannot_read_v2_audit_view) ... ok
+
+----------------------------------------------------------------------
+Ran 34 tests in 30.012s
+
+OK (skipped=5)

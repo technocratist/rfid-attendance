@@ -11,7 +11,7 @@ from app.models.employment_term import EmploymentTermInput, EmploymentTermValida
 from app.services.employment_term_policy import MAX_SQLITE_INT, normalize_term, term_date
 
 LAST_FINITE_DAY = date(9998, 12, 30)
-MODES = ("new", "correct", "change")
+MODES = ("new", "correct", "change", "renew")
 
 
 def parse_wage(value):
@@ -87,7 +87,7 @@ STATUS_LABELS = {
 }
 
 
-def prepare_term(mode, *, original=None, wage, start, last_day, indefinite):
+def prepare_term(mode, *, original=None, wage, start, last_day, indefinite, conditions=None):
     """Construct a domain DTO while preserving all existing work conditions."""
     if mode not in MODES or (mode == "new") != (original is None):
         raise EmploymentTermValidationError("term", "계약 편집 상태를 확인하세요.")
@@ -101,12 +101,88 @@ def prepare_term(mode, *, original=None, wage, start, last_day, indefinite):
     else:
         data = replace(original.as_input(), effective_from=start,
                        effective_to=end, hourly_wage_krw=amount)
+    if conditions is not None:
+        data = replace(data, **parse_conditions(conditions))
     data = normalize_term(data)
     if mode == "change":
-        if data.hourly_wage_krw == original.hourly_wage_krw:
-            raise EmploymentTermValidationError("hourly_wage_krw", "기존 시급과 다른 시급을 입력하세요.")
+        if replace(data, effective_from=original.effective_from) == original.as_input():
+            raise EmploymentTermValidationError("hourly_wage_krw", "시급 또는 근무조건을 변경하세요.")
         if start <= original.effective_from or (end is not None and start >= end):
-            raise EmploymentTermValidationError("effective_from", "시급 변경일은 기존 계약 시작일 이후이면서 계약 기간 내부여야 합니다.")
+            raise EmploymentTermValidationError("effective_from", "조건 변경일은 기존 계약 시작일 이후이면서 계약 기간 내부여야 합니다.")
     if mode == "correct" and data == original.as_input():
         raise EmploymentTermValidationError("term", "변경된 내용이 없습니다.")
     return data
+
+
+SCHEDULE_LABELS = {"FIXED": "고정근무", "VARIABLE": "변동근무"}
+WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
+
+
+def duration_label(seconds):
+    if type(seconds) is not int or seconds < 0:
+        return ""
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}" + (f":{secs:02d}" if secs else "")
+
+
+def parse_duration(value, field, *, optional=False):
+    value = value.strip()
+    if not value and optional:
+        return None
+    if not re.fullmatch(r"[0-9]{1,2}:[0-5][0-9](?::[0-5][0-9])?", value):
+        raise EmploymentTermValidationError(field, "시간을 HH:MM 형식으로 입력하세요. 예: 08:30")
+    parts = list(map(int, value.split(":")))
+    return parts[0] * 3600 + parts[1] * 60 + (parts[2] if len(parts) == 3 else 0)
+
+
+def parse_days(value, field):
+    if value == "":
+        return None
+    if value not in tuple(str(n) for n in range(1, 8)):
+        raise EmploymentTermValidationError(field, "1~7일 중 선택하세요.")
+    return int(value)
+
+
+def parse_conditions(values):
+    schedule = next((k for k, v in SCHEDULE_LABELS.items() if v == values["schedule_type"]), None)
+    if schedule is None:
+        raise EmploymentTermValidationError("schedule_type", "고정근무 또는 변동근무를 선택하세요.")
+    days = parse_days(values["weekly_contract_days"], "weekly_contract_days")
+    normal = parse_days(values["normal_worker_days_per_week"], "normal_worker_days_per_week")
+    gross = breaks = None
+    if values["uniform"]:
+        gross = parse_duration(values["daily_scheduled_seconds"], "daily_scheduled_seconds")
+        breaks = parse_duration(values["daily_break_seconds"], "daily_break_seconds")
+        if days is None:
+            raise EmploymentTermValidationError("weekly_contract_days", "주 소정근로일수를 선택하세요.")
+        seconds = (gross - breaks) * days
+    else:
+        seconds = parse_duration(values["weekly_contract_seconds"], "weekly_contract_seconds", optional=True)
+    if values["week_start_weekday"] not in WEEKDAYS or values["weekly_rest_weekday"] not in ("", *WEEKDAYS):
+        raise EmploymentTermValidationError("week_start_weekday", "기준 요일을 확인하세요.")
+    return dict(schedule_type=schedule, weekly_contract_days=days,
+                weekly_contract_seconds=seconds, normal_worker_days_per_week=normal,
+                week_start_weekday=WEEKDAYS.index(values["week_start_weekday"]),
+                weekly_rest_weekday=WEEKDAYS.index(values["weekly_rest_weekday"]) if values["weekly_rest_weekday"] else None,
+                daily_scheduled_seconds=gross, daily_break_seconds=breaks, conditions_confirmed=1)
+
+
+def condition_label(term):
+    if term.conditions_confirmed != 1:
+        return "미확정"
+    return SCHEDULE_LABELS.get(term.schedule_type, "검토 필요")
+
+
+def weekly_label(term):
+    if not term.weekly_conditions_ready:
+        return "미확정"
+    return f"{duration_label(term.weekly_contract_seconds)} / {term.weekly_contract_days}일"
+
+
+def daily_label(term):
+    if term.conditions_confirmed != 1:
+        return "미확정"
+    if term.daily_net_seconds is None:
+        return "별도 일정"
+    return f"{duration_label(term.daily_net_seconds)} (휴게 {duration_label(term.daily_break_seconds)})"

@@ -14,7 +14,7 @@ from app.services.admin_audit_query import (
     AuditQuery, AuditQueryError, AuditQueryUnavailable, CATEGORIES, EVENTS, PAGE_SIZE,
 )
 
-EVENT_OPTIONS = {"": "전체"} | {key: value[0] for key, value in EVENTS.items()}
+EVENT_OPTIONS = {"": "전체"} | {key: value[0] for key, value in EVENTS.items()} | {"CREATE": "등록 (공통)", "UPDATE": "변경 (공통)"}
 EVENT_OPTIONS.update(CREATE="등록 (계정·직원)", UPDATE="변경 (계정·직원)")
 COLORS = {
     "success": (SUCCESS, "#EDF9F1"),

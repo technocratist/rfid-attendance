@@ -14,7 +14,7 @@ class DashboardRepository:
         # Each subquery is correlated only to the authenticated branch.
         # DISTINCT is intentional: multiple shifts on the same civil day count
         # one employee, including checkouts from yesterday's overnight shift.
-        visible = " AND e.deleted_at IS NULL" if schema_version(self.conn) == 4 else ""
+        visible = " AND e.deleted_at IS NULL" if schema_version(self.conn) in (4, 5) else ""
         row = self.conn.execute(f"""
             SELECT b.branch_code, b.name,
               (SELECT count(*) FROM employees e

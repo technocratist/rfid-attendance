@@ -1,0 +1,623 @@
+"""STEP 19.10/11: employee contract wage and inclusive-period editor."""
+from datetime import date
+import tkinter as tk
+from tkinter import ttk
+
+from app.gui.components import button, checkbutton, combobox, entry, label, panel, set_invalid
+from app.gui.components.date_picker import DatePicker, MAX_DATE
+from app.gui.components.dialogs import confirm_save
+from app.gui.components.table import DataTable, TableColumn
+from app.gui.employment_term_policy import (
+    LAST_FINITE_DAY, STATUS_LABELS, end_label, inclusive_end, period_status,
+    prepare_term, start_label, wage_label, SCHEDULE_LABELS, WEEKDAYS,
+    duration_label, condition_label, weekly_label, daily_label, parse_days, parse_duration,
+)
+from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS, NOTE_INK, BLUE
+from app.infrastructure.system_clock import today_kst
+from app.models.auth import AuthError
+from app.models.employment_term import (
+    EmploymentTermError, EmploymentTermUnavailable, EmploymentTermConflict,
+    EmploymentTermValidationError,
+)
+from app.services.employment_term_policy import validate_employee_period
+
+PAGE_LIMIT = 50
+COLUMNS = (
+    TableColumn("start", "계약 시작일", 118, 98),
+    TableColumn("end", "계약 마지막 날", 130, 100),
+    TableColumn("kind", "계약 유형", 135, 90),
+    TableColumn("wage", "계약 시급", 125, 80, anchor="e"),
+    TableColumn("status", "적용 상태", 105, 80),
+)
+CONDITIONS_COLUMNS = (
+    *COLUMNS[:4],
+    TableColumn("schedule", "근무 유형", 100, 80),
+    TableColumn("weekly", "주 소정시간 / 일수", 145, 100),
+    TableColumn("daily", "일 순근무 / 휴게", 155, 100),
+    COLUMNS[-1],
+)
+MODE_LABELS = {
+    "new": "신규 근로계약",
+    "correct": "계약 정보 정정",
+    "change": "시급·근무조건 변경 (새 조건 등록)",
+    "renew": "근로계약 갱신",
+}
+
+
+class EmploymentTermForm(tk.Frame):
+    """Ephemeral fields, no DB/session ownership. The parent manages saves."""
+
+    def __init__(self, parent, theme, *, employee, mode, original, save, cancel, before_calendar, supports_conditions=False):
+        super().__init__(parent, bg=WHITE, highlightthickness=1, highlightbackground="#DCE3ED")
+        self.mode, self.original, self.employee = mode, original, employee
+        self.saving = False
+        self.supports_conditions = supports_conditions
+        self.condition_values = {}
+        self.pickers = []
+        self.fields = {}
+        self.columnconfigure(0, weight=1)
+
+        label(self, theme, MODE_LABELS[mode], font="section", bg=WHITE).grid(
+            row=0, column=0, sticky="w", padx=14, pady=(14,5))
+        label(self, theme, f"{employee.name} · {employee.employee_code}", bg=WHITE, fg=MUTED).grid(
+            row=1, column=0, sticky="w", padx=14, pady=(0,8))
+        if supports_conditions:
+            self.rowconfigure(2, weight=1)
+            scroll = tk.Frame(self, bg=WHITE)
+            scroll.grid(row=2, column=0, sticky="nsew", padx=14)
+            scroll.columnconfigure(0, weight=1)
+            scroll.rowconfigure(0, weight=1)
+            canvas = tk.Canvas(scroll, bg=WHITE, highlightthickness=0, height=300)
+            bar = ttk.Scrollbar(scroll, orient="vertical", command=canvas.yview)
+            canvas.configure(yscrollcommand=bar.set)
+            canvas.grid(row=0, column=0, sticky="nsew")
+            bar.grid(row=0, column=1, sticky="ns")
+            body = tk.Frame(canvas, bg=WHITE)
+            window = canvas.create_window(0, 0, window=body, anchor="nw")
+            body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
+            self._scroll_canvas = canvas
+        else:
+            body = tk.Frame(self, bg=WHITE)
+            body.grid(row=2, column=0, sticky="ew", padx=14)
+        body.columnconfigure(1, weight=1)
+        today = today_kst().isoformat()
+        if employee.resigned_on is not None and today > employee.resigned_on:
+            today = employee.hired_on
+        start = (original.effective_to or "" if mode == "renew" else "" if mode == "change" else original.effective_from if original
+                 else max(today, employee.hired_on))
+        try:
+            last = inclusive_end(original.effective_to) if original and mode != "renew" else ""
+        except (EmploymentTermValidationError, ValueError, OverflowError):
+            last = ""
+        self.values = {
+            "hourly_wage_krw": tk.StringVar(self, value=str(original.hourly_wage_krw) if original else ""),
+            "effective_from": tk.StringVar(self, value=start),
+            "effective_to": tk.StringVar(self, value=last),
+        }
+        self.indefinite = tk.BooleanVar(self, value=bool(original and original.effective_to is None))
+
+        label(body, theme, "계약 시급 (원) *", bg=WHITE).grid(row=0, column=0, sticky="w", padx=(0,12), pady=5)
+        wage = entry(body, theme, textvariable=self.values["hourly_wage_krw"], width=18)
+        wage.grid(row=0, column=1, sticky="ew", pady=5)
+        self.fields["hourly_wage_krw"] = wage
+        label(body, theme, "숫자만 입력 · 최저시급 비교는 후속 개발", font="small", fg=MUTED, bg=WHITE).grid(
+            row=1, column=1, sticky="w")
+        label(body, theme, "조건 적용일 *" if mode=="change" else "계약 시작일 *", bg=WHITE).grid(
+            row=2, column=0, sticky="w", padx=(0,12), pady=5)
+        self.start_picker = DatePicker(body, theme, self.values["effective_from"],
+                                      title="조건 적용일 선택" if mode=="change" else "계약 시작일 선택",
+                                      before_open=before_calendar, max_date=lambda:MAX_DATE)
+        self.start_picker.grid(row=2,column=1,sticky="ew",pady=5)
+        self.pickers.append(self.start_picker)
+        self.fields["effective_from"] = self.start_picker.field
+        label(body, theme, "계약 마지막 날", bg=WHITE).grid(row=3,column=0,sticky="w",padx=(0,12),pady=5)
+        self.end_picker = DatePicker(body, theme, self.values["effective_to"], title="계약 마지막 날 선택",
+                                    before_open=before_calendar, max_date=lambda:LAST_FINITE_DAY)
+        self.end_picker.grid(row=3,column=1,sticky="ew",pady=5)
+        self.pickers.append(self.end_picker)
+        self.fields["effective_to"] = self.end_picker.field
+        self.indefinite_box = checkbutton(body, "기간의 정함 없음", variable=self.indefinite,
+                                         command=self.sync_end_state)
+        self.indefinite_box.grid(row=4,column=1,sticky="w",pady=(0,4))
+        if mode == "change":
+            self.indefinite_box.state(["disabled"])
+        self.sync_end_state()
+        if supports_conditions:
+            self._build_conditions(body, theme, original)
+            self._bind_scroll(body)
+        if supports_conditions:
+            hint = {"new": "실제 계약상 근무조건을 등록하세요.",
+                    "correct": "오입력 정정 전용입니다. 실제 변경은 조건 변경 또는 갱신을 사용하세요.",
+                    "change": "이전 조건을 보존하고 적용일부터 새로운 계약을 생성합니다.",
+                    "renew": "가장 최근 계약의 후속 계약을 생성합니다. 이전 기간은 보존됩니다."}[mode]
+        elif mode == "new":
+            hint = "근무 유형은 임시 변동근무로 저장합니다. 실제 근무 유형·소정근로시간은 후속 설정에서 확정해야 합니다."
+        elif mode == "correct":
+            hint = "오입력 정정 전용입니다. 실제 시급이 변경되는 경우에는 시급 변경 기능을 사용하세요."
+        else:
+            hint = f"기존 시급: {wage_label(original.hourly_wage_krw)}. 기존 계약의 마지막 날과 근무 조건은 유지됩니다."
+        note = label(self, theme, hint, font="small", fg=NOTE_INK, bg=WHITE, wraplength=460)
+        note.grid(row=3,column=0,sticky="ew",padx=14,pady=(8,2))
+        note.bind("<Configure>",lambda e:note.configure(wraplength=max(100,e.width-2)))
+        self.error = label(self, theme, "", font="small", fg=DANGER, bg=WHITE, wraplength=460)
+        self.error.grid(row=4,column=0,sticky="ew",padx=14,pady=(0,4))
+        self.error.bind("<Configure>",lambda e:self.error.configure(wraplength=max(100,e.width-2)))
+        actions = tk.Frame(self,bg=WHITE)
+        actions.grid(row=5,column=0,sticky="ew",padx=14,pady=(4,12))
+        self.save_button = button(actions,"저장",save)
+        self.save_button.pack(side="right")
+        self.cancel_button = button(actions,"취소",cancel,variant="secondary")
+        self.cancel_button.pack(side="right",padx=(0,8))
+
+    def _bind_scroll(self, body):
+        canvas = self._scroll_canvas
+        def wheel(event):
+            delta = getattr(event, "delta", 0)
+            direction = -1 if delta > 0 or getattr(event, "num", None) == 4 else 1
+            canvas.yview_scroll(direction * max(1, abs(delta)//120), "units")
+            return "break"
+
+        def reveal(event):
+            canvas.update_idletasks()
+            region = canvas.bbox("all")
+            if not region or region[3] <= canvas.winfo_height():
+                return
+            widget = event.widget
+            y = widget.winfo_rooty() - body.winfo_rooty()
+            top = canvas.canvasy(0)
+            bottom = top + canvas.winfo_height()
+            if y < top:
+                canvas.yview_moveto(max(0, y - 8) / region[3])
+            elif y + widget.winfo_height() > bottom:
+                canvas.yview_moveto(max(0, y + widget.winfo_height() - canvas.winfo_height() + 8) / region[3])
+
+        def bind(widget):
+            # Don't steal combobox dropdown wheel events; scrolling over plain
+            # form surfaces and text entries remains local to this form.
+            if not isinstance(widget, ttk.Combobox):
+                for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                    widget.bind(event, wheel, add="+")
+            if isinstance(widget, (ttk.Entry, ttk.Button, ttk.Checkbutton, ttk.Combobox)):
+                widget.bind("<FocusIn>", reveal, add="+")
+            for child in widget.winfo_children():
+                bind(child)
+        bind(canvas)
+
+    def _build_conditions(self, body, theme, original):
+        def val(field, default=""):
+            value = getattr(original, field, None)
+            return default if value is None else str(value)
+
+        self.uniform = tk.BooleanVar(self, bool(original and original.daily_scheduled_seconds is not None))
+        confirmed = bool(original and original.conditions_confirmed)
+        values = {
+            "schedule_type": SCHEDULE_LABELS.get(original.schedule_type, "") if confirmed else "",
+            "weekly_contract_seconds": duration_label(original.weekly_contract_seconds) if original else "",
+            "weekly_contract_days": val("weekly_contract_days"),
+            "normal_worker_days_per_week": val("normal_worker_days_per_week"),
+            "week_start_weekday": WEEKDAYS[original.week_start_weekday] if original else WEEKDAYS[0],
+            "weekly_rest_weekday": WEEKDAYS[original.weekly_rest_weekday] if original and original.weekly_rest_weekday is not None else "",
+            "daily_scheduled_seconds": duration_label(original.daily_scheduled_seconds) if original else "",
+            "daily_break_seconds": duration_label(original.daily_break_seconds) if original else "00:00",
+        }
+        self.condition_values = {key: tk.StringVar(self, value=value) for key, value in values.items()}
+        items = (
+            ("schedule_type", "근무 유형 *", tuple(SCHEDULE_LABELS.values())),
+            ("weekly_contract_days", "주 소정근로일수", ("", "1","2","3","4","5","6","7")),
+            ("weekly_contract_seconds", "주 순근로시간 (HH:MM)", None),
+            ("daily_scheduled_seconds", "일 근무시간 (휴게 포함)", None),
+            ("daily_break_seconds", "일 휴게시간 (HH:MM)", None),
+            ("normal_worker_days_per_week", "통상근로자 주 근무일수", ("", "1","2","3","4","5","6","7")),
+            ("week_start_weekday", "주 시작 요일", WEEKDAYS),
+            ("weekly_rest_weekday", "주휴일 (미지정 가능)", ("", *WEEKDAYS)),
+        )
+        label(body, theme, "근로조건", font="section", bg=WHITE).grid(row=5, column=0, columnspan=2, sticky="w", pady=(10,3))
+        self.schedule_hint = label(body, theme, "", font="small", fg=MUTED, bg=WHITE, wraplength=405)
+        self.schedule_hint.grid(row=6, column=0, columnspan=2, sticky="ew")
+        for index, (key, title, options) in enumerate(items):
+            row = 7 + index + (1 if index >= 2 else 0)
+            label(body, theme, title, bg=WHITE).grid(row=row, column=0, sticky="w", pady=4, padx=(0,12))
+            widget = (entry(body, theme, textvariable=self.condition_values[key], width=15) if options is None
+                      else combobox(body, theme, values=options, textvariable=self.condition_values[key], width=15))
+            widget.grid(row=row, column=1, sticky="ew", pady=4)
+            self.fields[key] = widget
+        checkbutton(body, "매 근무일 동일 시간·휴게 적용 (주 순근로시간 자동 계산)",
+                    variable=self.uniform, command=self._sync_conditions).grid(row=9, column=0, columnspan=2, sticky="w")
+        for key in ("schedule_type", "weekly_contract_days", "daily_scheduled_seconds", "daily_break_seconds"):
+            self.condition_values[key].trace_add("write", self._sync_conditions)
+        self._sync_conditions()
+
+    def _sync_conditions(self, *_):
+        uniform = self.uniform.get()
+        for key in ("daily_scheduled_seconds", "daily_break_seconds"):
+            self.fields[key].state(["!disabled" if uniform else "disabled"])
+        self.fields["weekly_contract_seconds"].state(["disabled" if uniform else "!disabled"])
+        values = self.condition_values
+        self.schedule_hint.configure(text=(
+            "고정근무: STEP 22 반복 패턴 적용 대상" if values["schedule_type"].get() == "고정근무"
+            else "변동근무: 날짜별 일정 관리 · 주 시간/일수 미정 시 산정 보류" if values["schedule_type"].get() == "변동근무"
+            else "근무 유형을 선택하세요."))
+        if uniform:
+            try:
+                days = parse_days(values["weekly_contract_days"].get(), "weekly_contract_days")
+                gross = parse_duration(values["daily_scheduled_seconds"].get(), "daily_scheduled_seconds")
+                breaks = parse_duration(values["daily_break_seconds"].get(), "daily_break_seconds")
+                result = duration_label((gross-breaks)*days) if days is not None and gross > breaks else ""
+            except EmploymentTermValidationError:
+                result = ""
+            values["weekly_contract_seconds"].set(result)
+
+    def sync_end_state(self):
+        fixed = self.mode == "change"
+        disabled = fixed or self.indefinite.get()
+        if disabled:
+            self.end_picker.close()
+        if self.indefinite.get() and not fixed:
+            self.values["effective_to"].set("")
+        state = ["disabled"] if disabled else ["!disabled"]
+        self.end_picker.field.state(state)
+        self.end_picker.arrow.state(state)
+
+    def calendar_allowed(self, picker):
+        return picker in self.pickers and not (
+            picker is self.end_picker and (self.mode == "change" or self.indefinite.get()))
+
+    def data(self):
+        return prepare_term(self.mode, original=self.original,
+                            wage=self.values["hourly_wage_krw"].get(),
+                            start=self.values["effective_from"].get(),
+                            last_day=self.values["effective_to"].get(),
+                            indefinite=self.indefinite.get(),
+                            conditions=({**{k: v.get() for k,v in self.condition_values.items()},
+                                         "uniform": self.uniform.get()} if self.supports_conditions else None))
+
+    def set_error(self, message="", field=None):
+        self.error.configure(text=message)
+        for key, widget in self.fields.items():
+            set_invalid(widget, key == field)
+        if field in self.fields and not self.fields[field].instate(["disabled"]):
+            self.fields[field].focus_set()
+
+    def close_calendars(self):
+        for picker in self.pickers:
+            picker.close()
+
+    def destroy(self):
+        self.close_calendars()
+        self.original = self.employee = None
+        for var in self.values.values():
+            var.set("")
+        # Condition traces refer to live widgets; destroying them releases form state.
+        for var in self.condition_values.values():
+            for mode, name in var.trace_info():
+                var.trace_remove(mode, name)
+            var.set("")
+        self.condition_values.clear()
+        super().destroy()
+
+
+class EmploymentTermsPanel(tk.Frame):
+    """A disposable detail view inside Employee management, not a new route."""
+    def __init__(self, parent, theme, *, employee_id, operation, authorize, on_back, on_auth_failed):
+        super().__init__(parent,bg=BG)
+        self.theme, self.employee_id = theme, employee_id
+        self.operation, self.authorize = operation, authorize
+        self.on_back, self.on_auth_failed = on_back, on_auth_failed
+        self._closed = False
+        self._overview = None
+        self._rows = {}
+        self._offset = self._total = 0
+        self.form = None
+        self.columnconfigure(0,weight=1)
+        self.rowconfigure(0,weight=1)
+        self.list_panel = tk.Frame(self,bg=BG)
+        self.list_panel.grid(row=0,column=0,sticky="nsew")
+        self.list_panel.columnconfigure(0,weight=1)
+        self.list_panel.rowconfigure(3,weight=1)
+        heading=panel(self.list_panel)
+        heading.grid(row=0,column=0,sticky="ew")
+        heading.columnconfigure(0,weight=1)
+        self.title_label=label(heading,theme,"근로계약 관리",font="section",bg=WHITE)
+        self.title_label.grid(row=0,column=0,sticky="ew",padx=10,pady=8)
+        self.back_button=button(heading,"직원 목록",self.back,variant="secondary")
+        self.back_button.grid(row=0,column=1,sticky="e",padx=10,pady=8)
+
+        summary=panel(self.list_panel)
+        summary.grid(row=1,column=0,sticky="ew",pady=(8,5))
+        summary.columnconfigure(0,weight=1)
+        self.summary=label(summary,theme,"",font="section",bg=WHITE,wraplength=440)
+        self.summary.grid(row=0,column=0,sticky="ew",padx=10,pady=(8,3))
+        self.summary.bind("<Configure>",lambda e:self.summary.configure(wraplength=max(100,e.width-2)))
+        self.summary_detail=label(summary,theme,"",font="small",bg=WHITE,fg=MUTED,wraplength=440)
+        self.summary_detail.grid(row=1,column=0,sticky="ew",padx=10,pady=(0,8))
+        self.summary_detail.bind("<Configure>",lambda e:self.summary_detail.configure(wraplength=max(100,e.width-2)))
+
+        actions=tk.Frame(self.list_panel,bg=BG)
+        actions.grid(row=2,column=0,sticky="ew",pady=(3,6))
+        self.new_button=button(actions,"신규 계약",self.open_new)
+        self.new_button.grid(row=0,column=0,sticky="w")
+        self.correct_button=button(actions,"정보 정정",self.open_correct,variant="secondary")
+        self.correct_button.grid(row=0,column=1,padx=5)
+        self.change_button=button(actions,"시급 변경",self.open_change,variant="secondary")
+        self.change_button.grid(row=0,column=2)
+        self.renew_button=button(actions,"계약 갱신",self.open_renew,variant="secondary")
+        self.renew_button.grid(row=0,column=3,padx=5)
+        self.renew_button.grid_remove()
+        actions.columnconfigure(4,weight=1)
+        self.refresh_button=button(actions,"새로고침",self.refresh,variant="secondary")
+        self.refresh_button.grid(row=0,column=5,sticky="e")
+
+        self.table=DataTable(self.list_panel,CONDITIONS_COLUMNS,height=5)
+        self.table.tree.configure(displaycolumns=tuple(c.key for c in COLUMNS))
+        self.table.grid(row=3,column=0,sticky="nsew")
+        self.table.tree.bind("<<TreeviewSelect>>",lambda _e:self._buttons(),add="+")
+        for state,color in (("current",SUCCESS),("future",BLUE),("expired",MUTED),
+                            ("resigned",MUTED),("review",DANGER)):
+            self.table.tree.tag_configure(state,foreground=color)
+        footer=tk.Frame(self.list_panel,bg=BG)
+        footer.grid(row=4,column=0,sticky="ew",pady=(6,0))
+        footer.columnconfigure(0,weight=1)
+        self.message=label(footer,theme,"",font="small",fg=MUTED,wraplength=340)
+        self.message.grid(row=0,column=0,sticky="ew")
+        self.message.bind("<Configure>",lambda e:self.message.configure(wraplength=max(100,e.width-2)))
+        self.prev_button=button(footer,"이전",lambda:self.turn_page(-1),variant="secondary")
+        self.prev_button.grid(row=0,column=1,padx=4)
+        self.next_button=button(footer,"다음",lambda:self.turn_page(1),variant="secondary")
+        self.next_button.grid(row=0,column=2)
+        self._buttons()
+
+    def _buttons(self):
+        if self._closed:
+            return
+        ready=self._overview is not None and self.form is None
+        selected=bool(ready and self._selected())
+        extended=bool(ready and self._overview.supports_conditions)
+        if extended:
+            self.renew_button.grid()
+            self.change_button.configure(text="조건 변경")
+        else:
+            self.renew_button.grid_remove()
+            self.change_button.configure(text="시급 변경")
+        for widget,enabled in ((self.new_button,ready),(self.correct_button,selected),
+                (self.change_button,selected),(self.renew_button,selected and extended),(self.refresh_button,self.form is None),
+                (self.prev_button,ready and self._offset>0),
+                (self.next_button,ready and self._offset+PAGE_LIMIT<self._total)):
+            widget.state(["!disabled" if enabled else "disabled"])
+
+    def _selected(self):
+        ids=self.table.selected_ids()
+        return self._rows.get(ids[0]) if ids else None
+
+    def _message(self,text,color=MUTED):
+        if not self._closed:
+            self.message.configure(text=text,fg=color)
+
+    def _clear(self):
+        self._overview=None
+        self._rows.clear()
+        self._offset=self._total=0
+        self.title_label.configure(text="근로계약 관리")
+        self.summary.configure(text="",fg=MUTED)
+        self.summary_detail.configure(text="")
+        self.table.set_rows(())
+        self._buttons()
+
+    def _auth_failed(self):
+        if not self._closed:
+            self.on_auth_failed()
+
+    def refresh(self, *, selected=None):
+        return self._load(0,selected=selected)
+
+    def turn_page(self,direction):
+        if direction not in (-1,1):
+            return False
+        offset=self._offset+direction*PAGE_LIMIT
+        if not 0<=offset<self._total:
+            return False
+        return self._load(offset)
+
+    def _load(self,offset,*,selected=None):
+        if self._closed or self.form is not None:
+            return False
+        self._clear()
+        try:
+            self.authorize()
+            view=self.operation("overview",self.employee_id,limit=PAGE_LIMIT,offset=offset)
+            if offset and not view.history.items:
+                view=self.operation("overview",self.employee_id,limit=PAGE_LIMIT,offset=0)
+            if view.employee.employee_id!=self.employee_id:
+                raise EmploymentTermUnavailable("직원 계약 조회 결과를 확인할 수 없습니다.")
+        except AuthError:
+            self._auth_failed()
+            return False
+        except EmploymentTermError as exc:
+            self._message(str(exc),DANGER)
+            return False
+        except Exception:
+            self._message("근로계약을 조회할 수 없습니다. 다시 시도하세요.",DANGER)
+            return False
+        if self._closed:
+            return False
+        self._overview=view
+        self.table.tree.configure(displaycolumns=tuple(c.key for c in (
+            CONDITIONS_COLUMNS if view.supports_conditions else COLUMNS)))
+        self._offset,self._total=view.history.offset,view.history.total
+        self._rows={t.term_id:t for t in view.history.items}
+        self.title_label.configure(text=f"근로계약 관리 · {view.employee.name} ({view.employee.employee_code})")
+        if view.current_review_required:
+            self.summary.configure(text="현재 계약: 검토 필요",fg=DANGER)
+            detail="중복 또는 유효하지 않은 계약 데이터로 현재 시급을 확정할 수 없습니다."
+        elif view.current is None:
+            self.summary.configure(text="현재 유효한 계약 없음",fg=MUTED)
+            detail=f"기준일 {view.as_of} · 계약 시급 미적용"
+        else:
+            current=view.current
+            self.summary.configure(text=f"현재 계약 시급: {wage_label(current.hourly_wage_krw)}",fg=SUCCESS)
+            detail=f"{start_label(current.effective_from)} ~ {end_label(current.effective_to)} · 기준일 {view.as_of}"
+            if view.supports_conditions:
+                detail+=f"\n{condition_label(current)} · 주 {weekly_label(current)} · 일 {daily_label(current)}"
+        self.summary_detail.configure(text=detail)
+        rows=[]
+        tags={}
+        for t in view.history.items:
+            state=period_status(t,view.employee,view.as_of,review_required=view.current_review_required)
+            rows.append((t.term_id,(start_label(t.effective_from),end_label(t.effective_to),
+                                  "무기한" if t.effective_to is None else "기간제",
+                                  wage_label(t.hourly_wage_krw),condition_label(t),weekly_label(t),daily_label(t),STATUS_LABELS[state])))
+            tags[t.term_id]=state
+        self.table.set_rows(rows)
+        for term_id,state in tags.items():
+            self.table.tree.item(term_id,tags=(state,))
+        if selected in self._rows:
+            self.table.tree.selection_set(selected)
+            self.table.tree.see(selected)
+        self._message(f"총 {self._total}개 계약 · {self._offset//PAGE_LIMIT+1} 페이지")
+        self._buttons()
+        return True
+
+    def _open_form(self,mode,original=None):
+        if self._closed or self.form is not None or self._overview is None:
+            return False
+        if mode!="new" and original is None:
+            return False
+        try:
+            self.authorize()
+        except AuthError:
+            self._auth_failed()
+            return False
+        self.form=EmploymentTermForm(self,self.theme,employee=self._overview.employee,
+                                     mode=mode,original=original,save=self.save,cancel=self.cancel,
+                                     before_calendar=self._before_calendar, supports_conditions=self._overview.supports_conditions)
+        self.list_panel.grid_remove()
+        self.form.grid(row=0,column=0,sticky="nsew" if self._overview.supports_conditions else "new")
+        self.form.fields["hourly_wage_krw"].focus_set()
+        return True
+
+    def open_new(self):
+        return self._open_form("new")
+
+    def open_correct(self):
+        return self._open_form("correct",self._selected())
+
+    def open_change(self):
+        return self._open_form("change",self._selected())
+
+    def open_renew(self):
+        if self._overview is None or not self._overview.supports_conditions:
+            return False
+        return self._open_form("renew", self._selected())
+
+    def _before_calendar(self,picker):
+        form=self.form
+        if self._closed or form is None or form.saving or not form.calendar_allowed(picker):
+            return False
+        try:
+            self.authorize()
+        except AuthError:
+            self._auth_failed()
+            return False
+        for other in form.pickers:
+            if other is not picker:
+                other.close()
+        return True
+
+    def _close_form(self):
+        form,self.form=self.form,None
+        if form is not None:
+            form.destroy()
+        if not self._closed:
+            self.list_panel.grid()
+            self._buttons()
+
+    def cancel(self):
+        if self._closed or self.form is None or self.form.saving:
+            return False
+        selected=self.form.original.term_id if self.form.original else None
+        self._close_form()
+        return self.refresh(selected=selected)
+
+    def back(self):
+        if self._closed or (self.form is not None and self.form.saving):
+            return False
+        self.on_back()
+        return True
+
+    def save(self):
+        form=self.form
+        if self._closed or form is None or form.saving:
+            return False
+        form.saving=True
+        form.save_button.state(["disabled"])
+        form.close_calendars()
+        try:
+            self.authorize()
+            form.set_error()
+            data=form.data()
+            validate_employee_period(form.employee,data)
+            original=form.original
+            mode=form.mode
+            if mode=="new":
+                prompt="신규 근로계약을 등록하시겠습니까?" + ("" if form.supports_conditions else "\n근무 유형은 후속 설정 전까지 임시 변동근무로 저장됩니다.")
+            elif mode=="correct":
+                prompt="기존 계약의 오입력 정보를 정정하시겠습니까?\n실제 변경은 조건 변경 또는 갱신 기능을 사용하세요."
+            elif mode=="renew":
+                prompt="근로계약을 갱신하시겠습니까?\n기존 계약을 보존하고 새 적용 계약을 등록합니다."
+            else:
+                prompt="조건 변경을 저장하시겠습니까?\n변경일 이전의 계약은 보존하고 새 적용 계약을 생성합니다."
+            prompt+=f"\n{data.effective_from} ~ {end_label(data.effective_to)} / {wage_label(data.hourly_wage_krw)}"
+            if form.supports_conditions is True:
+                weekly=duration_label(data.weekly_contract_seconds) or "미지정"
+                prompt+=f"\n{SCHEDULE_LABELS[data.schedule_type]} · 주 {weekly} / {data.weekly_contract_days or '미지정'}일"
+            if not confirm_save(form,self.theme,prompt):
+                return False
+            # Modal confirmation may have processed a logout or navigation.
+            if self._closed or self.form is not form:
+                return False
+            self.authorize()
+            if mode=="new":
+                result=self.operation("register",self.employee_id,data)
+            else:
+                result=self.operation("update" if mode=="correct" else mode,
+                                      original.term_id,data,expected=original)
+        except AuthError:
+            self._auth_failed()
+            return False
+        except EmploymentTermValidationError as exc:
+            if self.form is form:
+                form.set_error(str(exc),exc.field)
+            return False
+        except EmploymentTermConflict as exc:
+            if self.form is form:
+                form.set_error(str(exc)+" 취소 후 다시 선택하세요.")
+            return False
+        except EmploymentTermError as exc:
+            if self.form is form:
+                form.set_error(str(exc))
+            return False
+        except Exception:
+            if self.form is form:
+                form.set_error("저장 여부를 확인할 수 없습니다. 계약 목록을 다시 조회하세요.")
+            return False
+        finally:
+            if self.form is form:
+                form.saving=False
+                form.save_button.state(["!disabled"])
+        if not self._closed and self.form is form:
+            self._close_form()
+            loaded=self.refresh(selected=result.term_id)
+            if not self._closed:
+                self._message("저장 완료" if loaded else "저장 완료 · 계약 목록을 다시 조회하세요.",
+                              SUCCESS if loaded else NOTE_INK)
+        return True
+
+    def destroy(self):
+        if self._closed:
+            return
+        self._closed=True
+        self._close_form()
+        self._rows.clear()
+        self._overview=None
+        self.employee_id=None
+        super().destroy()

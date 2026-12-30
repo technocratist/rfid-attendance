@@ -1,0 +1,66 @@
+기존 STEP 19.12~19.14에서 개발한 근로계약 관리 기능을 리팩터링했습니다. 중복되는 GUI를 통합하고 기존 근로계약 이력 관리 및 Service 로직은 유지했습니다.
+
+1. 주요 개발 내용
+STEP	세부 개발 항목	상태
+19.14.1.1	근로계약 관리 GUI 중복 기능 검토	완료
+19.14.1.2	조건 변경 및 계약 갱신 화면 통합	완료
+19.14.1.3	정보 정정 기능 분리 유지	완료
+19.14.1.4	공통 근로계약 입력 컴포넌트 재사용	완료
+19.14.1.5	기존 계약 이력 및 감사 로그 보존	완료
+19.14.1.6	근로계약 관리 회귀 테스트	완료
+
+2. GUI 변경 사항
+계약 변경·갱신 통합 화면
+선택한 계약의 기존 시급 및 근무조건을 불러오고, 상단의 변경 유형에 따라 날짜 입력 방식만 전환합니다.
+
+- 조건 변경 선택 시 기존 계약 종료일 수정 차단
+- 계약 갱신 선택 시 새로운 계약 기간 입력 활성화
+- 유형 전환 시 입력된 시급 및 근무조건 유지
+- 유형별 날짜 입력값 별도 유지
+- 저장 처리 중 유형 전환 방지
+- 정보 정정 기능 독립 유지
+- 고정근무·변동근무 구분 유지
+
+3. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   └── gui/
+│       ├── employment_term_policy.py     # 수정
+│       └── pages/
+│           └── employment_terms.py      # 수정
+├── tests/
+│   └── test_admin_employment_revision_gui.py
+├── STEP19_14_1_README.md
+├── STEP19_14_1_TEST_RESULTS.txt
+├── STEP19_14_1_FILES.txt
+└── STEP19_14_1_FROM_STEP19_12_14.patch
+
+DB 변경 사항없습니다. 기존 SQLite v5 스키마를 유지합니다.
+DB 파일	스키마	변경 사항
+attendance.db	v5	없음
+attendance_dev_test.db	v5	없음
+attendance_test_v4.db	v5	없음
+DB 마이그레이션 및 추가 패키지 설치는 필요하지 않습니다.
+
+// 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+번호	테스트 항목	기대 결과
+1	근로계약 관리 진입	계약 변경·갱신 버튼 통합 확인
+2	조건 변경 선택	기존 종료일 수정 차단
+3	계약 갱신 선택	새로운 시작일·종료일 입력 가능
+4	변경 유형 전환	시급 및 근무조건 유지
+5	조건 변경 저장	신규 적용 계약 생성 및 이전 이력 보존
+6	계약 갱신 저장	후속 계약 생성
+7	정보 정정	기존 계약 정정 기능 정상 동작
+8	감사 로그 조회	조건 변경·갱신·정정 구분 확인
+9	입력 후 취소	DB 변경 없음
+10	세션 만료	미저장 데이터 폐기 및 로그인 화면 복귀
+
+// 19.14.1
+python -m unittest discover -s tests -p "test_admin_employment_revision_gui.py" -v
+// 근로계약 관련 통합
+python -m unittest discover -s tests -p "test_admin_employment*.py" -v
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+
+git commit -m "refactor(gui): unify employment contract change and renewal"
