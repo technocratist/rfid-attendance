@@ -13,6 +13,8 @@ from app.gui.employment_term_policy import (
     REVISION_OPTIONS, PeriodDraft, initial_period_draft,
     prepare_term, start_label, wage_label, SCHEDULE_LABELS, WEEKDAYS,
     duration_label, condition_label, weekly_label, daily_label, parse_days, parse_duration,
+    PRESERVE_UNCONFIRMED, initial_condition_values, schedule_options, existing_weekly_summary,
+    unconfirmed_hint,
 )
 from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS, NOTE_INK, BLUE, INK
 from app.infrastructure.system_clock import today_kst
@@ -253,25 +255,11 @@ class EmploymentTermForm(tk.Frame):
         bind(canvas)
 
     def _build_conditions(self, body, theme, original):
-        def val(field, default=""):
-            value = getattr(original, field, None)
-            return default if value is None else str(value)
-
         self.uniform = tk.BooleanVar(self, bool(original and original.daily_scheduled_seconds is not None))
-        confirmed = bool(original and original.conditions_confirmed)
-        values = {
-            "schedule_type": SCHEDULE_LABELS.get(original.schedule_type, "") if confirmed else "",
-            "weekly_contract_seconds": duration_label(original.weekly_contract_seconds) if original else "",
-            "weekly_contract_days": val("weekly_contract_days"),
-            "normal_worker_days_per_week": val("normal_worker_days_per_week"),
-            "week_start_weekday": WEEKDAYS[original.week_start_weekday] if original else WEEKDAYS[0],
-            "weekly_rest_weekday": WEEKDAYS[original.weekly_rest_weekday] if original and original.weekly_rest_weekday is not None else "",
-            "daily_scheduled_seconds": duration_label(original.daily_scheduled_seconds) if original else "",
-            "daily_break_seconds": duration_label(original.daily_break_seconds) if original else "00:00",
-        }
+        values = initial_condition_values(original)
         self.condition_values = {key: tk.StringVar(self, value=value) for key, value in values.items()}
         items = (
-            ("schedule_type", "근무 유형 *", tuple(SCHEDULE_LABELS.values())),
+            ("schedule_type", "근무 유형 *", schedule_options(original)),
             ("weekly_contract_days", "주 소정근로일수", ("", "1","2","3","4","5","6","7")),
             ("weekly_contract_seconds", "주 순근로시간 (HH:MM)", None),
             ("daily_scheduled_seconds", "일 근무시간 (휴게 포함)", None),
@@ -290,13 +278,22 @@ class EmploymentTermForm(tk.Frame):
                       else combobox(body, theme, values=options, textvariable=self.condition_values[key], width=15))
             widget.grid(row=row, column=1, sticky="ew", pady=4)
             self.fields[key] = widget
-        checkbutton(body, "매 근무일 동일 시간·휴게 적용 (주 순근로시간 자동 계산)",
-                    variable=self.uniform, command=self._sync_conditions).grid(row=9, column=0, columnspan=2, sticky="w")
+        self.uniform_box = checkbutton(body, "매 근무일 동일 시간·휴게 적용 (주 순근로시간 자동 계산)",
+                                       variable=self.uniform, command=self._sync_conditions)
+        self.uniform_box.grid(row=9, column=0, columnspan=2, sticky="w")
         for key in ("schedule_type", "weekly_contract_days", "daily_scheduled_seconds", "daily_break_seconds"):
             self.condition_values[key].trace_add("write", self._sync_conditions)
         self._sync_conditions()
 
     def _sync_conditions(self, *_):
+        preserve = self.condition_values["schedule_type"].get() == PRESERVE_UNCONFIRMED
+        for key in self.condition_values:
+            if key != "schedule_type":
+                self.fields[key].state(["disabled" if preserve else "!disabled"])
+        self.uniform_box.state(["disabled" if preserve else "!disabled"])
+        if preserve:
+            self.schedule_hint.configure(text=unconfirmed_hint(self.original))
+            return
         uniform = self.uniform.get()
         for key in ("daily_scheduled_seconds", "daily_break_seconds"):
             self.fields[key].state(["!disabled" if uniform else "disabled"])
@@ -319,27 +316,11 @@ class EmploymentTermForm(tk.Frame):
 
     def _build_schedule_conditions(self, body, theme, original):
         """Detailed fixed pattern; variable and legacy contracts keep their own summary input."""
-        def old(key, default=""):
-            value = getattr(original, key, None)
-            return default if value is None else str(value)
-
-        confirmed = bool(original and original.conditions_confirmed)
         mask = getattr(original, "work_weekday_mask", None)
         self._legacy_fixed = bool(original and original.schedule_type == "FIXED" and mask is None)
         self._legacy_details = tk.BooleanVar(self, value=not self._legacy_fixed)
         self.uniform = tk.BooleanVar(self, bool(original and original.daily_scheduled_seconds is not None))
-        values = {
-            "schedule_type": SCHEDULE_LABELS.get(original.schedule_type, "") if confirmed else "",
-            "weekly_contract_seconds": duration_label(original.weekly_contract_seconds) if original else "",
-            "weekly_contract_days": old("weekly_contract_days"),
-            "normal_worker_days_per_week": old("normal_worker_days_per_week"),
-            "week_start_weekday": WEEKDAYS[original.week_start_weekday] if original else WEEKDAYS[0],
-            "weekly_rest_weekday": WEEKDAYS[original.weekly_rest_weekday] if original and original.weekly_rest_weekday is not None else "",
-            "daily_scheduled_seconds": duration_label(original.daily_scheduled_seconds) if original else "",
-            "daily_break_seconds": duration_label(original.daily_break_seconds) if original and original.daily_break_seconds is not None else "00:00",
-        }
-        for key in ("work_start_minute", "work_end_minute", "break_start_minute", "break_end_minute"):
-            values[key] = clock_label(getattr(original, key, None), annotate=False)
+        values = initial_condition_values(original, details=True)
         self.condition_values = {k: tk.StringVar(self, value=v) for k, v in values.items()}
         self.weekday_vars = [tk.BooleanVar(self, value=bool((mask or 0) & (1 << i))) for i in range(7)]
 
@@ -348,7 +329,7 @@ class EmploymentTermForm(tk.Frame):
         section.columnconfigure(1, weight=1)
         label(section, theme, "근로조건 설정", font="section", bg=WHITE).grid(row=0, column=0, columnspan=2, sticky="w")
         label(section, theme, "근무 유형 *", bg=WHITE).grid(row=1, column=0, sticky="w", padx=(0, 12), pady=5)
-        self.fields["schedule_type"] = combobox(section, theme, values=tuple(SCHEDULE_LABELS.values()),
+        self.fields["schedule_type"] = combobox(section, theme, values=schedule_options(original),
                                                 textvariable=self.condition_values["schedule_type"])
         self.fields["schedule_type"].grid(row=1, column=1, sticky="ew", pady=5)
         self.schedule_hint = label(section, theme, "", font="small", fg=MUTED, bg=WHITE, wraplength=425)
@@ -418,7 +399,7 @@ class EmploymentTermForm(tk.Frame):
                 period=self._variable_period,mode=lambda:self.mode)
             self.variable_calendar.grid(row=4,column=0,columnspan=2,sticky="ew",pady=4)
             self.variable_summary_enabled = tk.BooleanVar(self,
-                value=bool(original and original.schedule_type=="VARIABLE" and original.weekly_contract_seconds is not None))
+                value=existing_weekly_summary(original))
             self.variable_summary_box = checkbutton(section,"계약상 주 소정근로시간·일수 별도 입력 (선택)",
                                                     variable=self.variable_summary_enabled,command=self._sync_schedule_conditions)
             self.variable_summary_box.grid(row=5,column=0,columnspan=2,sticky="w",pady=2)
@@ -447,7 +428,7 @@ class EmploymentTermForm(tk.Frame):
             self.fields[key]=widget
             widget.grid(row=i,column=1,sticky="ew",padx=(0,10),pady=4)
 
-        reference = panel(section)
+        reference = self.reference_panel = panel(section)
         reference.grid(row=7,column=0,columnspan=2,sticky="ew",pady=(7,0))
         reference.columnconfigure(1,weight=1)
         label(reference,theme,"주간 산정 기준",font="section",bg=WHITE).grid(row=0,column=0,columnspan=2,sticky="w",padx=10,pady=(10,4))
@@ -495,6 +476,14 @@ class EmploymentTermForm(tk.Frame):
             else:
                 self.variable_calendar.grid_remove()
                 self.variable_summary_box.grid_remove()
+        if schedule == PRESERVE_UNCONFIRMED:
+            self.fixed_panel.grid_remove()
+            self.summary_panel.grid_remove()
+            self.legacy_box.grid_remove()
+            self.reference_panel.grid_remove()
+            self.schedule_hint.configure(text=unconfirmed_hint(self.original))
+            return
+        self.reference_panel.grid()
         for i,w in enumerate(self.weekday_boxes):
             chosen=self.weekday_vars[i].get()
             w.configure(text=WEEKDAYS[i]+("\n✓" if chosen else "\n□"),
@@ -911,8 +900,12 @@ class EmploymentTermsPanel(tk.Frame):
             if form.supports_conditions is True:
                 weekly=duration_label(data.weekly_contract_seconds) or "미지정"
                 prompt+=f"\n{SCHEDULE_LABELS[data.schedule_type]} · 주 {weekly} / {data.weekly_contract_days or '미지정'}일"
+                if data.conditions_confirmed == 0:
+                    prompt += "\n기존 미확정 근로조건을 그대로 유지합니다."
                 if data.schedule_type=="VARIABLE" and form.supports_variable_schedule:
                     prompt += f"\n날짜별 예정 근무: {len(data.variable_shifts)}일"
+                if (original and existing_weekly_summary(original) and not existing_weekly_summary(data)):
+                    prompt += "\n기존 주 소정근로시간·일수는 저장할 계약에서 미지정으로 변경됩니다."
                 if original and original.variable_shifts and data.schedule_type=="FIXED":
                     prompt += "\n고정근무 전환으로 새 적용 기간의 변동근무 지정은 이어지지 않습니다."
                 if data.work_weekday_mask is not None:

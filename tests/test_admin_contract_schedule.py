@@ -231,7 +231,7 @@ class TclFormTests(unittest.TestCase):
         form.weekday_boxes=[Mock() for _ in range(7)]
         form.calculated={k:Mock() for k in ("daily_scheduled_seconds","daily_break_seconds","daily_net_seconds","weekly_contract_seconds")}
         for key in ("schedule_hint","legacy_box","fixed_panel","summary_panel","day_summary",
-                    "clock_summary","schedule_error","summary_title","summary_hint"):
+                    "clock_summary","schedule_error","summary_title","summary_hint","reference_panel"):
             setattr(form,key,Mock())
         form.fields={k:Mock() for k in ("daily_scheduled_seconds","daily_break_seconds","weekly_contract_seconds")}
         form._sync_schedule_conditions()

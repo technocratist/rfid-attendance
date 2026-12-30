@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 import re
 
-from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
+from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS, clock_label
 from app.services.contract_schedule_policy import parse_fixed_schedule
 from app.models.employment_term import EmploymentTermInput, EmploymentTermValidationError
 from app.services.employment_term_policy import MAX_SQLITE_INT, normalize_term, term_date
@@ -136,7 +136,12 @@ def prepare_term(mode, *, original=None, wage, start, last_day, indefinite, cond
         data = replace(original.as_input(), effective_from=start,
                        effective_to=end, hourly_wage_krw=amount)
     if conditions is not None:
-        data = replace(data, **parse_conditions(conditions))
+        if conditions.get("schedule_type") == PRESERVE_UNCONFIRMED:
+            if original is None or original.conditions_confirmed != 0 or variable_shifts:
+                raise EmploymentTermValidationError("schedule_type", "미확정 상태 유지는 기존 미확정 계약에만 적용됩니다.")
+            # No re-parsing or upgrading unknown historical conditions.
+        else:
+            data = replace(data, **parse_conditions(conditions))
     if data.schedule_type == "FIXED":
         data = replace(data, variable_shifts=())
     elif variable_shifts is not None:
@@ -156,6 +161,52 @@ def prepare_term(mode, *, original=None, wage, start, last_day, indefinite, cond
 
 SCHEDULE_LABELS = {"FIXED": "고정근무", "VARIABLE": "변동근무"}
 WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
+
+PRESERVE_UNCONFIRMED = "기존 근로조건 유지 (미확정)"
+
+
+def schedule_options(original):
+    choices = tuple(SCHEDULE_LABELS.values())
+    return (*choices, PRESERVE_UNCONFIRMED) if original is not None and original.conditions_confirmed == 0 else choices
+
+
+def initial_condition_values(original, *, details=False):
+    """Load saved values exactly; do not manufacture legacy days or clock times."""
+    def old(key, default=""):
+        value = getattr(original, key, None)
+        return default if value is None else str(value)
+
+    schedule = "" if original is None else (SCHEDULE_LABELS[original.schedule_type]
+                  if original.conditions_confirmed else PRESERVE_UNCONFIRMED)
+    values = {
+        "schedule_type": schedule,
+        "weekly_contract_seconds": duration_label(original.weekly_contract_seconds) if original else "",
+        "weekly_contract_days": old("weekly_contract_days"),
+        "normal_worker_days_per_week": old("normal_worker_days_per_week"),
+        "week_start_weekday": WEEKDAYS[original.week_start_weekday] if original else WEEKDAYS[0],
+        "weekly_rest_weekday": WEEKDAYS[original.weekly_rest_weekday] if original and original.weekly_rest_weekday is not None else "",
+        "daily_scheduled_seconds": duration_label(original.daily_scheduled_seconds) if original else "",
+        "daily_break_seconds": duration_label(original.daily_break_seconds) if original else "00:00",
+    }
+    if details:
+        for key in SCHEDULE_DETAIL_FIELDS[1:]:
+            values[key] = clock_label(getattr(original, key, None), annotate=False)
+    return values
+
+
+def existing_weekly_summary(original):
+    return bool(original and (original.weekly_contract_seconds is not None
+                              or original.weekly_contract_days is not None))
+
+
+def unconfirmed_hint(original):
+    if original is None:
+        return "근무 유형을 선택하세요."
+    weekly = duration_label(original.weekly_contract_seconds) or "미지정"
+    days = f"{original.weekly_contract_days}일" if original.weekly_contract_days is not None else "미지정"
+    return (f"기존 미확정 근로조건 유지: {SCHEDULE_LABELS[original.schedule_type]} · "
+            f"주 {weekly} / {days}. 근로조건을 확정하려면 근무 유형을 직접 선택하세요.")
+
 
 
 def duration_label(seconds):
