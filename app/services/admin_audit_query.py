@@ -112,6 +112,7 @@ class AuditQuery:
     start: str = ""
     end: str = ""
     page: int = 0
+    employee_id: str | None = None
 
     def filters(self):
         if self.category not in CATEGORIES or (self.action and self.action not in EVENTS):
@@ -120,6 +121,10 @@ class AuditQuery:
             raise AuditQueryError("관리자 검색어는 100자 이내로 입력하세요.")
         if type(self.page) is not int or not 0 <= self.page <= 10_000_000:
             raise AuditQueryError("잘못된 조회 페이지입니다.")
+        if self.employee_id is not None and (
+                not isinstance(self.employee_id, str) or not 1 <= len(self.employee_id) <= 128
+                or any(not c.isprintable() for c in self.employee_id)):
+            raise AuditQueryError("직원 조회 범위를 확인하세요.")
         first, last = _date(self.start), _date(self.end)
         today = today_kst()
         if any(day is not None and day > today for day in (first, last)):
@@ -133,7 +138,8 @@ class AuditQuery:
                     admin_search=self.search.strip() or None,
                     start_at=midnight(first) if first else None,
                     end_at=midnight(last + timedelta(days=1)) if last else None,
-                    limit=PAGE_SIZE + 1, offset=self.page * PAGE_SIZE)
+                    limit=PAGE_SIZE + 1, offset=self.page * PAGE_SIZE,
+                    **({'employee_id': self.employee_id} if self.employee_id is not None else {}))
 
 
 @dataclass(frozen=True)
@@ -411,6 +417,12 @@ class AdminAuditQueryService:
                 try:
                     if schema_version(conn) not in ROLE_SCHEMA_VERSIONS:
                         raise RuntimeError("v2 required")
+                    if query.employee_id is not None:
+                        # Also permits audit of a soft-deleted employee via a
+                        # trusted caller, but never a different RFID DB branch.
+                        if conn.execute("SELECT 1 FROM employees WHERE branch_id=? AND employee_id=?",
+                                        (session.branch_id, query.employee_id)).fetchone() is None:
+                            raise ValueError("Unknown employee audit scope")
                     audit = AuditService(conn, session.branch_id, AuditActor.admin(session.admin_id))
                     logs = audit.list_logs(**filters)
                     ids = [row.admin_id for row in logs]

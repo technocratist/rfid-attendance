@@ -1,7 +1,7 @@
 """STEP 19.15: Excel-like employee roster columns and pure cell projection.
 
-No access, SQL, sorting or payroll logic here. Stable column keys are the
-future sorting/filtering contract, and wider fixed defaults make horizontal
+No access, SQL, sorting or payroll logic here. Stable column keys match the
+service sorting contract, and wider fixed defaults make horizontal
 scrolling available without squeezing all Korean labels into narrow cells.
 """
 from app.gui.components.table import TableColumn

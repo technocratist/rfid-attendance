@@ -77,7 +77,9 @@ class AdminApplication(tk.Frame):
             self._employment_term_service = EmploymentTermService(self.session_access)
             self._factories["employees"] = partial(
                 self._factories["employees"], operation=self.employee_operation,
-                authorize=self._require_access, term_operation=self.employment_term_operation)
+                authorize=self._require_access, term_operation=self.employment_term_operation,
+                audit_loader=self.refresh_audit if session.role == SUPER_ADMIN and "audit" not in overrides else None,
+                authorize_audit=self.authorize_audit_detail if session.role == SUPER_ADMIN and "audit" not in overrides else None)
         self._audit_service = None
         if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
             from app.services.admin_audit_query import AdminAuditQueryService

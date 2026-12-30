@@ -72,7 +72,8 @@ def normalize_employee(data, *, legacy_position=None):
     return EmployeeInput(code, name, hired, phone, position, status, resigned, workplace)
 
 
-def validate_search(keyword, status, limit, offset):
+def validate_search(keyword, status, limit, offset, *, search_target="all",
+                    workplace=None, position=None, sort_by=None, descending=False):
     keyword = text(keyword, "keyword", 100, optional=True) or ""
     if status is not None and (not isinstance(status, str) or status not in EMPLOYEE_STATUSES):
         raise EmployeeValidationError("status", "유효한 재직 상태를 선택하세요.")
@@ -80,4 +81,13 @@ def validate_search(keyword, status, limit, offset):
         raise EmployeeValidationError("limit", "조회 수는 1~500이어야 합니다.")
     if type(offset) is not int or not 0 <= offset <= 2**31-1:
         raise EmployeeValidationError("offset", "조회 시작 위치가 올바르지 않습니다.")
+    if search_target not in ("all", "name", "code", "phone"):
+        raise EmployeeValidationError("search_target", "검색 대상을 선택하세요.")
+    if workplace is not None and (not isinstance(workplace, str) or workplace not in ("", *WORKPLACES)):
+        raise EmployeeValidationError("workplace", "소속 지점을 선택하세요.")
+    if position is not None and (not isinstance(position, str) or position not in ("", "__other__", *EMPLOYEE_POSITIONS)):
+        raise EmployeeValidationError("position", "직책을 선택하세요.")
+    from app.services.employee_roster_order import SORT_COLUMNS
+    if (sort_by is not None and sort_by not in SORT_COLUMNS) or type(descending) is not bool:
+        raise EmployeeValidationError("sort_by", "정렬 기준을 확인하세요.")
     return keyword

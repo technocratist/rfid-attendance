@@ -73,23 +73,41 @@ class EmployeeRepository:
             self._admin_select() + " WHERE e.branch_id=? AND e.employee_code=? COLLATE NOCASE" + ("" if include_deleted else self._visible()),
             (branch_id, code)).fetchone())
 
-    def search(self, branch_id, *, keyword="", status=None, limit=100, offset=0):
-        from app.models.employee import EmployeePage
+    def search(self, branch_id, *, keyword="", status=None, limit=100, offset=0,
+               search_target="all", workplace=None, position=None):
+        from app.models.employee import EmployeePage, EMPLOYEE_POSITIONS
         if (type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int
                 or not 0 <= offset <= 2**31-1):
             raise ValueError("Invalid pagination")
-        # instr() performs literal matching rather than accepting LIKE wildcards.
         phone_keyword = (re.sub(r"[ ()-]", "", keyword)
                          if re.fullmatch(r"\+?[0-9 ()-]+", keyword) else keyword)
-        # Empty punctuation alone is not a phone search for every employee.
         phone_keyword = phone_keyword or keyword
-        where = """ WHERE e.branch_id=? AND (? IS NULL OR e.status=?)
-            AND (instr(lower(e.name),lower(?))>0
-              OR instr(lower(e.employee_code),lower(?))>0
-              OR instr(replace(replace(replace(replace(coalesce(e.phone,''),' ',''),'-',''),'(',''),')',''),?)>0
-              OR instr(lower(coalesce(e.position,'')),lower(?))>0)"""
-        where += self._visible()
-        params = (branch_id, status, status, keyword, keyword, phone_keyword, keyword)
+        matches = {
+            "name": ("instr(lower(e.name),lower(?))>0", keyword),
+            "code": ("instr(lower(e.employee_code),lower(?))>0", keyword),
+            "phone": ("instr(replace(replace(replace(replace(coalesce(e.phone,''),' ',''),'-',''),'(',''),')',''),?)>0", phone_keyword),
+            "position": ("instr(lower(coalesce(e.position,'')),lower(?))>0", keyword),
+        }
+        if search_target not in ("all", "name", "code", "phone"):
+            raise ValueError("Invalid search target")
+        selected = tuple(matches.values()) if search_target == "all" else (matches[search_target],)
+        where = " WHERE e.branch_id=? AND (? IS NULL OR e.status=?)" + self._visible()
+        params = [branch_id, status, status]
+        if keyword:
+            where += " AND (" + " OR ".join(sql for sql, _ in selected) + ")"
+            params.extend(value for _, value in selected)
+        if workplace is not None:
+            if self.profile:
+                where += " AND coalesce(e.workplace_code,'')=?"
+                params.append(workplace)
+            elif workplace != "":
+                where += " AND 0"
+        if position == "__other__":
+            where += " AND coalesce(e.position,'')<>'' AND e.position NOT IN (?,?,?)"
+            params.extend(EMPLOYEE_POSITIONS)
+        elif position is not None:
+            where += " AND coalesce(e.position,'')=?"
+            params.append(position)
         count = self.conn.execute("SELECT count(*) FROM employees e" + where, params).fetchone()[0]
         rows = self.conn.execute(self._admin_select() + where +
             " ORDER BY e.employee_code COLLATE NOCASE,e.employee_id LIMIT ? OFFSET ?",

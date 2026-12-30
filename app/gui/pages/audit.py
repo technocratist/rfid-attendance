@@ -33,12 +33,15 @@ COLUMNS = (
 
 
 class AuditPage(PlaceholderPage):
-    def __init__(self, parent, theme, spec, navigate, *, query_loader=None, authorize_detail=None):
+    def __init__(self, parent, theme, spec, navigate, *, query_loader=None, authorize_detail=None,
+                 employee_id=None, on_back=None):
         self.query_loader = query_loader
         self.authorize_detail = authorize_detail
+        self.employee_id = employee_id
+        self.on_back = on_back
         self._rows = {}
         self._visible = False
-        self._query = AuditQuery()
+        self._query = AuditQuery(employee_id=employee_id)
         self._has_next = False
         if query_loader is None:
             # Context-free and legacy-v1 structure tests: no DB access.
@@ -63,7 +66,9 @@ class AuditPage(PlaceholderPage):
                 row=row, column=col, sticky="w", padx=(8, 4), pady=4)
             widget.grid(row=row, column=col+1, sticky="ew", padx=(0, 8), pady=4)
 
-        self.category_box = combobox(filters, theme, values=CATEGORIES.values(),
+        categories = CATEGORIES if employee_id is None else {
+            key: CATEGORIES[key] for key in ("", "employees", "employment_terms")}
+        self.category_box = combobox(filters, theme, values=categories.values(),
                                      textvariable=self.category, width=11)
         self.action_box = combobox(filters, theme, values=EVENT_OPTIONS.values(),
                                    textvariable=self.action, width=16)
@@ -92,6 +97,13 @@ class AuditPage(PlaceholderPage):
         self.search_button = button(controls, "조회", self.refresh)
         self.search_button.pack(side="right")
 
+        if on_back is not None:
+            scope = tk.Frame(filters, bg=WHITE)
+            scope.grid(row=3, column=0, columnspan=4, sticky="ew", padx=8, pady=(0, 8))
+            label(scope, theme, "선택 직원의 정보·근로계약 변경 이력", bg=WHITE).pack(side="left")
+            self.back_button = button(scope, "직원 상세", on_back, variant="secondary")
+            self.back_button.pack(side="right")
+
         bar = tk.Frame(self, bg=BG)
         bar.grid(row=1, column=0, sticky="ew", pady=6)
         self.status_label = label(bar, theme, "", fg=MUTED, font="small")
@@ -102,6 +114,9 @@ class AuditPage(PlaceholderPage):
         self.prev_button.pack(side="right", padx=4)
 
         self.table = DataTable(self, COLUMNS, height=5)
+        if employee_id is not None:
+            self.table.configure(width=680,height=240)
+            self.table.grid_propagate(False)
         self.table.grid(row=2, column=0, sticky="nsew")
         for tag, (fg, bg) in COLORS.items():
             self.table.tree.tag_configure(tag, foreground=fg, background=bg)
@@ -160,6 +175,9 @@ class AuditPage(PlaceholderPage):
         if not self._visible or self.query_loader is None:
             return False
         self._clear()
+        # A scoped detail view cannot clear its employee ID via reset,
+        # pagination or an externally supplied query.
+        query = replace(query, employee_id=getattr(self, 'employee_id', None))
         try:
             result = self.query_loader(query)
         except (AuthError, AuditQueryError, AuditQueryUnavailable) as exc:
@@ -186,7 +204,7 @@ class AuditPage(PlaceholderPage):
         category = next((k for k, v in CATEGORIES.items() if v == self.category.get()), "")
         action = next((k for k, v in EVENT_OPTIONS.items() if v == self.action.get()), "")
         return self._load(AuditQuery(category, action, self.search.get(),
-                                     self.start.get(), self.end.get()))
+                                     self.start.get(), self.end.get(), employee_id=getattr(self, 'employee_id', None)))
 
     def turn_page(self, direction):
         if direction == 1 and self._has_next or direction == -1 and self._query.page > 0:

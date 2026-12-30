@@ -67,11 +67,25 @@ class EmployeeService:
                 raise EmployeeNotFound()
             return employee
 
-    def search(self, *, keyword="", status=None, limit=100, offset=0):
+    def search(self, *, keyword="", status=None, limit=100, offset=0,
+               search_target="all", workplace=None, position=None,
+               sort_by=None, descending=False):
+        from app.models.employee import EmployeePage
+        from app.models.employee_roster import EmployeeRosterItem
+        from app.services.employee_roster_order import employee_pages, order_items
         with self._scope() as (repo, session):
-            keyword = validate_search(keyword, status, limit, offset)
-            return repo.search(session.branch_id, keyword=keyword, status=status,
-                               limit=limit, offset=offset)
+            options = dict(search_target=search_target, workplace=workplace, position=position)
+            keyword = validate_search(keyword, status, limit, offset, **options,
+                                      sort_by=sort_by, descending=descending)
+            pages = employee_pages(repo, session.branch_id, dict(keyword=keyword, status=status, **options),
+                                   limit=limit, offset=offset, all_matches=sort_by is not None)
+            if sort_by is None:
+                return next(pages)
+            items = []
+            for page in pages:
+                items.extend(EmployeeRosterItem(e, None) for e in page.items)
+            ordered = order_items(items, sort_by, descending)[offset:offset + limit]
+            return EmployeePage(tuple(i.employee for i in ordered), page.total, limit, offset)
 
     def register(self, data):
         with self._scope(write=True) as (repo, session):

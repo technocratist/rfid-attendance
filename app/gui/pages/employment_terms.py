@@ -626,11 +626,14 @@ class EmploymentTermForm(tk.Frame):
 
 class EmploymentTermsPanel(tk.Frame):
     """A disposable detail view inside Employee management, not a new route."""
-    def __init__(self, parent, theme, *, employee_id, operation, authorize, on_back, on_auth_failed):
+    def __init__(self, parent, theme, *, employee_id, operation, authorize, on_back, on_auth_failed,
+                 detail=False, on_edit=None, on_audit=None):
         super().__init__(parent,bg=BG)
         self.theme, self.employee_id = theme, employee_id
         self.operation, self.authorize = operation, authorize
         self.on_back, self.on_auth_failed = on_back, on_auth_failed
+        self.detail_mode = detail
+        self.edit_employee_button = self.employee_audit_button = None
         self._closed = False
         self._overview = None
         self._rows = {}
@@ -649,6 +652,13 @@ class EmploymentTermsPanel(tk.Frame):
         self.title_label.grid(row=0,column=0,sticky="ew",padx=10,pady=8)
         self.back_button=button(heading,"직원 목록",self.back,variant="secondary")
         self.back_button.grid(row=0,column=1,sticky="e",padx=10,pady=8)
+        if detail:
+            if on_edit is not None:
+                self.edit_employee_button = button(heading, "기본 정보 수정", on_edit, variant="secondary")
+                self.edit_employee_button.grid(row=0,column=2,padx=(0,5),pady=8)
+            if on_audit is not None:
+                self.employee_audit_button = button(heading, "직원 감사 로그", on_audit, variant="secondary")
+                self.employee_audit_button.grid(row=0,column=3,padx=(0,10),pady=8)
 
         summary=panel(self.list_panel)
         summary.grid(row=1,column=0,sticky="ew",pady=(8,5))
@@ -659,6 +669,11 @@ class EmploymentTermsPanel(tk.Frame):
         self.summary_detail=label(summary,theme,"",font="small",bg=WHITE,fg=MUTED,wraplength=440)
         self.summary_detail.grid(row=1,column=0,sticky="ew",padx=10,pady=(0,8))
         self.summary_detail.bind("<Configure>",lambda e:self.summary_detail.configure(wraplength=max(100,e.width-2)))
+        if detail:
+            self.employee_info = label(summary,theme,"",font="body",bg=WHITE,wraplength=440)
+            self.employee_info.grid(row=2,column=0,sticky="ew",padx=10,pady=(0,8))
+            self.employee_info.bind("<Configure>",lambda e:self.employee_info.configure(wraplength=max(100,e.width-2)))
+
 
         actions=tk.Frame(self.list_panel,bg=BG)
         actions.grid(row=2,column=0,sticky="ew",pady=(3,6))
@@ -698,6 +713,9 @@ class EmploymentTermsPanel(tk.Frame):
         selected=bool(ready and self._selected())
         extended=bool(ready and self._overview.supports_conditions)
         self.change_button.configure(text="계약 변경·갱신" if extended else "시급 변경")
+        for widget in (getattr(self, "edit_employee_button", None), getattr(self, "employee_audit_button", None)):
+            if widget is not None:
+                widget.state(["!disabled" if ready else "disabled"])
         for widget,enabled in ((self.new_button,ready),(self.correct_button,selected),
                 (self.change_button,selected),(self.refresh_button,self.form is None),
                 (self.prev_button,ready and self._offset>0),
@@ -716,7 +734,9 @@ class EmploymentTermsPanel(tk.Frame):
         self._overview=None
         self._rows.clear()
         self._offset=self._total=0
-        self.title_label.configure(text="근로계약 관리")
+        self.title_label.configure(text="직원 상세" if getattr(self,"detail_mode",False) else "근로계약 관리")
+        if getattr(self,"detail_mode",False):
+            self.employee_info.configure(text="")
         self.summary.configure(text="",fg=MUTED)
         self.summary_detail.configure(text="")
         self.table.set_rows(())
@@ -764,7 +784,18 @@ class EmploymentTermsPanel(tk.Frame):
             CONDITIONS_COLUMNS if view.supports_conditions else COLUMNS)))
         self._offset,self._total=view.history.offset,view.history.total
         self._rows={t.term_id:t for t in view.history.items}
-        self.title_label.configure(text=f"근로계약 관리 · {view.employee.name} ({view.employee.employee_code})")
+        title = "직원 상세" if getattr(self,"detail_mode",False) else "근로계약 관리"
+        self.title_label.configure(text=f"{title} · {view.employee.name} ({view.employee.employee_code})")
+        if getattr(self,"detail_mode",False):
+            from app.models.employee import WORKPLACES
+            from app.gui.employee_roster import STATUSES
+            e = view.employee
+            self.employee_info.configure(text=(
+                f"전화번호: {e.phone or '미등록'}    직책: {e.position or '미등록'}    "
+                f"소속 지점: {WORKPLACES.get(e.workplace_code, '미지정')}\n"
+                f"재직 상태: {STATUSES.get(e.status, '확인 필요')}    입사일: {e.hired_on}    "
+                f"퇴직일: {e.resigned_on or '—'}"))
+
         if view.current_review_required:
             self.summary.configure(text="현재 계약: 검토 필요",fg=DANGER)
             detail="중복 또는 유효하지 않은 계약 데이터로 현재 시급을 확정할 수 없습니다."

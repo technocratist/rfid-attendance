@@ -24,6 +24,10 @@ STATUS_CODES = {label: code for code, label in STATUSES.items()}
 WORKPLACE_CODES = {label: code for code, label in WORKPLACES.items()}
 ALL_STATUS = "전체"
 PAGE_LIMIT = 50
+SEARCH_TARGETS = {"전체": "all", "이름": "name", "사번": "code", "전화번호": "phone"}
+WORKPLACE_FILTERS = {"전체": None, **WORKPLACE_CODES, "미지정": ""}
+POSITION_FILTERS = {"전체": None, **{p: p for p in EMPLOYEE_POSITIONS},
+                    "미지정": "", "기타 직책": "__other__"}
 
 
 class EmployeeForm(tk.Frame):
@@ -131,11 +135,16 @@ class EmployeeForm(tk.Frame):
 
 
 class EmployeesPage(PlaceholderPage):
-    def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None, term_operation=None):
+    def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None, term_operation=None,
+                 audit_loader=None, authorize_audit=None):
         self.operation = operation
         self.authorize = authorize
         self.term_operation = term_operation
         self.terms_view = None
+        self.audit_view = None
+        self.audit_loader = audit_loader
+        self.authorize_audit = authorize_audit
+        self._criteria = {}
         self._visible = False
         self._branch = None
         self._rows = {}
@@ -168,23 +177,48 @@ class EmployeesPage(PlaceholderPage):
             self.terms_button.grid(row=0, column=1, sticky="e", padx=(0, 2), pady=8)
         filters = tk.Frame(self.list_panel, bg=BG)
         filters.grid(row=1, column=0, sticky="ew", pady=8)
-        filters.columnconfigure(0, weight=1)
+        filters.columnconfigure(2, weight=1)
         self.keyword = tk.StringVar(self)
+        self.search_target = tk.StringVar(self, value="전체")
         self.status = tk.StringVar(self, value=ALL_STATUS)
+        self.workplace = tk.StringVar(self, value="전체")
+        self.position = tk.StringVar(self, value="전체")
+        label(filters, theme, "검색 대상", font="small").grid(row=0,column=0,sticky="w",padx=(0,4))
+        self.target_box = combobox(filters, theme, values=SEARCH_TARGETS,
+                                   textvariable=self.search_target, width=9)
+        self.target_box.grid(row=0,column=1,sticky="ew",padx=(0,5))
         self.search_entry = entry(filters, theme, textvariable=self.keyword, width=12)
-        self.search_entry.grid(row=0, column=0, sticky="ew")
+        self.search_entry.grid(row=0, column=2, columnspan=3, sticky="ew")
         self.search_entry.bind("<Return>", lambda _e: self.refresh())
-        self.status_box = combobox(filters, theme, values=(ALL_STATUS, *STATUSES.values()),
-                                   textvariable=self.status, width=12)
-        self.status_box.grid(row=0, column=1, padx=5, sticky="ew")
         self.search_button = button(filters, "조회", self.refresh)
-        self.search_button.grid(row=0, column=2)
-        self.edit_button = button(filters, "선택 직원 수정", self.open_selected, variant="secondary")
-        self.edit_button.grid(row=0, column=3, padx=(5,0))
-        self.delete_button = button(filters, "직원 삭제", self.delete_selected, variant="danger")
-        self.delete_button.grid(row=0, column=4, padx=(5,0))
-        label(filters, theme, "이름 · 사번 · 전화번호 · 직책 검색", font="small", fg=MUTED).grid(
-            row=1, column=0, columnspan=5, sticky="w", pady=(3,0))
+        self.search_button.grid(row=0, column=5,padx=(5,0))
+        self.reset_button = button(filters, "초기화", self.reset, variant="secondary")
+        self.reset_button.grid(row=0,column=6,padx=(5,0))
+
+        filter_row = tk.Frame(filters,bg=BG)
+        filter_row.grid(row=1,column=0,columnspan=7,sticky="ew",pady=(5,0))
+        filter_row.columnconfigure(1,weight=1)
+        filter_row.columnconfigure(3,weight=1)
+        filter_row.columnconfigure(5,weight=1)
+        def filter_box(col, caption, variable, values, width):
+            label(filter_row,theme,caption,font="small").grid(row=0,column=col,sticky="w",padx=(0,4))
+            box = combobox(filter_row,theme,values=values,textvariable=variable,width=width)
+            box.grid(row=0,column=col+1,sticky="ew",padx=(0,8 if col<4 else 0))
+            box.bind("<<ComboboxSelected>>",lambda _e:self.refresh())
+            return box
+        self.workplace_box = filter_box(0,"소속 지점",self.workplace,WORKPLACE_FILTERS,18)
+        self.position_box = filter_box(2,"직책",self.position,POSITION_FILTERS,10)
+        self.status_box = filter_box(4,"재직 상태",self.status,(ALL_STATUS,*STATUSES.values()),12)
+
+        actions = tk.Frame(filters,bg=BG)
+        actions.grid(row=2,column=0,columnspan=7,sticky="ew",pady=(5,0))
+        label(actions,theme,"열 제목: 정렬 · 더블클릭: 상세",font="small",fg=MUTED).pack(side="left")
+        self.delete_button = button(actions,"직원 삭제",self.delete_selected,variant="danger")
+        self.delete_button.pack(side="right")
+        self.edit_button = button(actions,"선택 직원 수정",self.open_selected,variant="secondary")
+        self.edit_button.pack(side="right",padx=5)
+        self.detail_button = button(actions,"직원 상세",self.open_detail,variant="secondary")
+        self.detail_button.pack(side="right")
         self.table = DataTable(self.list_panel, COLUMNS, height=10)
         # The natural Treeview width is the sum of all 17 columns. Do not
         # propagate that width into the root's screen-based minimum; the
@@ -194,6 +228,10 @@ class EmployeesPage(PlaceholderPage):
         self.table.grid(row=2, column=0, sticky="nsew")
         self.table.tree.bind("<<TreeviewSelect>>", self._selection_changed, add="+")
         self.table.tree.bind("<Double-1>", self._double_click, add="+")
+        self.table.tree.bind("<Return>", lambda _e: self.open_detail(), add="+")
+        for column in COLUMNS:
+            self.table.tree.heading(column.key, command=lambda key=column.key: self.sort_column(key))
+        self._update_headings()
         for code, color in (("ACTIVE", SUCCESS), ("INACTIVE", NOTE_INK), ("RESIGNED", MUTED)):
             self.table.tree.tag_configure(code, foreground=color)
 
@@ -228,15 +266,20 @@ class EmployeesPage(PlaceholderPage):
             enable(self.terms_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
         # Leave refresh enabled for a corrected/migrated DB, while visible.
         enable(self.search_button, self._list_live() and self.form is None)
+        if hasattr(self, "reset_button"):
+            enable(self.reset_button, self._list_live() and self.form is None)
+            enable(self.detail_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
 
     def _selection_changed(self, _event=None):
         self._buttons()
 
     def _double_click(self, event):
+        if self.table.tree.identify_region(event.x, event.y) != "cell":
+            return False
         row = self.table.tree.identify_row(event.y)
         if row in self._rows:
             self.table.tree.selection_set(row)
-            self.open_selected()
+            return self.open_detail()
 
     def _message(self, text, color=MUTED):
         self.message.configure(text=text, fg=color)
@@ -250,15 +293,14 @@ class EmployeesPage(PlaceholderPage):
     def _auth_failed(self):
         self._branch = None
         self.branch_label.configure(text="")
-        self.keyword.set("")
-        self.status.set(ALL_STATUS)
-        self._filters = ("", None)
+        self._reset_controls()
+        self._close_audit()
         self._close_terms()
         self._close_form()
         self._clear_list()
         self._message("관리자 세션을 확인할 수 없습니다.", DANGER)
 
-    def _load(self, keyword, status, offset):
+    def _load(self, keyword, status, offset, **criteria):
         if not self._list_live() or self.form is not None:
             return False
         self._branch = None
@@ -271,10 +313,10 @@ class EmployeesPage(PlaceholderPage):
             # Context-free legacy callers may not supply a contract operation.
             loader = self.term_operation or self.operation
             method = "roster" if self.term_operation is not None else "search"
-            result = loader(method, keyword=keyword, status=status, limit=PAGE_LIMIT, offset=offset)
+            result = loader(method, keyword=keyword, status=status, limit=PAGE_LIMIT, offset=offset, **criteria)
             # If a concurrent update shrank the last page, return to the first.
             if offset and not result.items:
-                result = loader(method, keyword=keyword, status=status, limit=PAGE_LIMIT, offset=0)
+                result = loader(method, keyword=keyword, status=status, limit=PAGE_LIMIT, offset=0, **criteria)
             if self.term_operation is not None:
                 items = result.items
                 self.branch_label.configure(text=f"출퇴근 DB 지점: {self._branch[0]} · 계약 기준일: {result.as_of} KST")
@@ -292,6 +334,7 @@ class EmployeesPage(PlaceholderPage):
             self._buttons()
             return False
         self._filters = (keyword, status)
+        self._criteria = dict(criteria)
         self._offset, self._total = result.offset, result.total
         self._rows = {item.employee.employee_id: item.employee for item in items}
         self.table.set_rows((item.employee.employee_id,
@@ -301,12 +344,50 @@ class EmployeesPage(PlaceholderPage):
             employee = item.employee
             self.table.tree.item(employee.employee_id,
                                  tags=("admin_odd" if index % 2 else "admin_even", employee.status))
-        self._message(f"총 {result.total}명 · {result.offset // PAGE_LIMIT + 1} 페이지")
+        self._message(f"검색 결과 {result.total}명 · "
+                      f"{result.offset // PAGE_LIMIT + 1} / {max(1,(result.total+PAGE_LIMIT-1)//PAGE_LIMIT)} 페이지")
+        self._update_headings()
         self._buttons()
         return True
 
+    def _update_headings(self):
+        criteria = getattr(self, "_criteria", {})
+        key = criteria.get("sort_by") or "code"
+        direction = " ▼" if criteria.get("descending") else " ▲"
+        for col in COLUMNS:
+            self.table.tree.heading(col.key, text=col.title + (direction if col.key == key else ""))
+
+    def _reset_controls(self):
+        self.keyword.set("")
+        self.status.set(ALL_STATUS)
+        for field in ("search_target", "workplace", "position"):
+            if hasattr(self, field):
+                getattr(self, field).set("전체")
+        self._filters = ("", None)
+        self._criteria = {}
+        self._update_headings()
+
+    def reset(self):
+        if not self._list_live() or self.form is not None:
+            return False
+        self._reset_controls()
+        return self.refresh()
+
     def refresh(self):
-        return self._load(self.keyword.get(), STATUS_CODES.get(self.status.get()), 0)
+        current = getattr(self, "_criteria", {})
+        criteria = dict(search_target=SEARCH_TARGETS[self.search_target.get()],
+                        workplace=WORKPLACE_FILTERS[self.workplace.get()],
+                        position=POSITION_FILTERS[self.position.get()],
+                        sort_by=current.get("sort_by"), descending=current.get("descending", False))
+        return self._load(self.keyword.get(), STATUS_CODES.get(self.status.get()), 0, **criteria)
+
+    def sort_column(self, key):
+        if not self._list_live() or self.form is not None or key not in {c.key for c in COLUMNS}:
+            return False
+        criteria = dict(self._criteria)
+        previous = criteria.get("sort_by") or "code"
+        criteria.update(sort_by=key, descending=not criteria.get("descending", False) if key == previous else False)
+        return self._load(*self._filters, 0, **criteria)
 
     def turn_page(self, direction):
         if direction not in (-1, 1):
@@ -314,10 +395,11 @@ class EmployeesPage(PlaceholderPage):
         offset = self._offset + direction * PAGE_LIMIT
         if not 0 <= offset < self._total:
             return False
-        return self._load(*self._filters, offset)
+        return self._load(*self._filters, offset, **getattr(self,"_criteria",{}))
 
-    def _open_form(self, employee):
-        if not self._list_live() or self.form is not None or self._branch is None:
+    def _open_form(self, employee, *, from_detail=False):
+        if (not self._live() or (not from_detail and not self._list_live())
+                or self.form is not None or self._branch is None):
             return False
         try:
             self.authorize()
@@ -328,6 +410,8 @@ class EmployeesPage(PlaceholderPage):
                                  employee=employee, save=self.save, cancel=self.cancel,
                                  before_calendar=self._before_calendar)
         self.list_panel.grid_remove()
+        if from_detail:
+            self.terms_view.grid_remove()
         self.form.grid(row=0, column=0, sticky="new")
         self.form.fields["employee_code"].focus_set()
         return True
@@ -354,7 +438,10 @@ class EmployeesPage(PlaceholderPage):
             return False
         return self._open_form(employee)
 
-    def open_terms(self):
+    def open_detail(self):
+        return self.open_terms(detail=True) if self.term_operation is not None else self.open_selected()
+
+    def open_terms(self, *, detail=False):
         if (not self._list_live() or self.form is not None or self._branch is None
                 or self._delete_pending is not None or self.term_operation is None):
             return False
@@ -370,12 +457,65 @@ class EmployeesPage(PlaceholderPage):
         view = EmploymentTermsPanel(self, self.theme, employee_id=ids[0],
                                     operation=self.term_operation, authorize=self.authorize,
                                     on_back=self._return_from_terms,
-                                    on_auth_failed=self._auth_failed)
+                                    on_auth_failed=self._auth_failed,
+                                    detail=detail, on_edit=self._edit_from_detail if detail else None,
+                                    on_audit=self._open_employee_audit if detail and self.audit_loader is not None else None)
         self.terms_view = view
         self.list_panel.grid_remove()
         view.grid(row=0,column=0,sticky="nsew")
         self._buttons()
         return view.refresh()
+
+    def _edit_from_detail(self):
+        view = self.terms_view
+        if not self._live() or view is None or self.audit_view is not None or self.form is not None or view.form is not None:
+            return False
+        try:
+            employee = self.operation("get", view.employee_id)
+        except AuthError:
+            self._auth_failed()
+            return False
+        except EmployeeError as exc:
+            view._message(str(exc), DANGER)
+            return False
+        except Exception:
+            view._message("직원 정보를 조회할 수 없습니다.", DANGER)
+            return False
+        return self._open_form(employee, from_detail=True)
+
+    def _open_employee_audit(self):
+        view = self.terms_view
+        if (not self._live() or view is None or view.form is not None or self.form is not None
+                or self.audit_view is not None or self.audit_loader is None or self.authorize_audit is None):
+            return False
+        try:
+            self.authorize_audit()
+        except AuthError:
+            self._auth_failed()
+            return False
+        from app.gui.pages.audit import AuditPage
+        audit = AuditPage(self, self.theme, self.spec, self.navigate,
+                          query_loader=self.audit_loader, authorize_detail=self.authorize_audit,
+                          employee_id=view.employee_id, on_back=self._return_from_audit)
+        self.audit_view = audit
+        view.grid_remove()
+        audit.grid(row=0,column=0,sticky="nsew")
+        audit.on_show()
+        return True
+
+    def _close_audit(self):
+        view = getattr(self, "audit_view", None)
+        if view is not None:
+            self.audit_view = None
+            view.on_close()
+            view.destroy()
+
+    def _return_from_audit(self):
+        if not self._live() or self.audit_view is None or self.terms_view is None:
+            return False
+        self._close_audit()
+        self.terms_view.grid()
+        return self.terms_view.refresh()
 
     def _close_terms(self):
         view = getattr(self, "terms_view", None)
@@ -386,11 +526,11 @@ class EmployeesPage(PlaceholderPage):
             self._buttons()
 
     def _return_from_terms(self):
-        if not self._live() or self.terms_view is None:
+        if not self._live() or self.terms_view is None or self.audit_view is not None or self.form is not None:
             return False
         employee_id = self.terms_view.employee_id
         self._close_terms()
-        loaded = self._load(*self._filters, self._offset)
+        loaded = self._load(*self._filters, self._offset, **getattr(self,"_criteria",{}))
         if loaded and employee_id in self._rows:
             self.table.tree.selection_set(employee_id)
             self.table.tree.see(employee_id)
@@ -455,14 +595,18 @@ class EmployeesPage(PlaceholderPage):
         form, self.form = self.form, None
         if form is not None:
             form.destroy()
-        self.list_panel.grid()
+        if getattr(self, "terms_view", None) is not None:
+            self.terms_view.grid()
+        else:
+            self.list_panel.grid()
         self._buttons()
 
     def cancel(self):
         if not self._live() or self.form is None or self.form.saving:
             return False
         self._close_form()
-        return self.refresh()
+        view = getattr(self, "terms_view", None)
+        return view.refresh() if view is not None else self.refresh()
 
     def save(self):
         form = self.form
@@ -526,6 +670,15 @@ class EmployeesPage(PlaceholderPage):
                 form.save_button.state(["!disabled"])
         if self._live() and self.form is form:
             self._close_form()
+            view = getattr(self, "terms_view", None)
+            if view is not None:
+                loaded = view.refresh()
+                if loaded:
+                    view._message("저장 완료", SUCCESS)
+                return True
+            if hasattr(self, "search_target"):
+                self._reset_controls()
+                self.search_target.set("사번")
             self.keyword.set(result.employee_code)
             self.status.set(ALL_STATUS)
             loaded = self.refresh()
@@ -546,13 +699,12 @@ class EmployeesPage(PlaceholderPage):
         self._visible = False
         self._delete_pending = None
         if self.operation is not None:
+            self._close_audit()
             self._close_terms()
             self._close_form()
             self._branch = None
             self.branch_label.configure(text="")
-            self.keyword.set("")
-            self.status.set(ALL_STATUS)
-            self._filters = ("", None)
+            self._reset_controls()
             self._clear_list()
             self._message("")
 

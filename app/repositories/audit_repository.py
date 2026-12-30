@@ -156,7 +156,7 @@ class AuditRepository:
 
     def list(self, branch_id, *, target_table=None, target_id=None, action=None,
              admin_id=None, actor_type=None, start_at=None, end_at=None, limit=100, offset=0,
-             target_tables=None, admin_search=None):
+             target_tables=None, admin_search=None, employee_id=None):
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("limit must be 1..500")
         if type(offset) is not int or offset < 0:
@@ -182,6 +182,18 @@ class AuditRepository:
                 raise ValueError("Invalid audit categories")
             clauses.append("target_table IN (" + ",".join("?" for _ in target_tables) + ")")
             params.extend(target_tables)
+        if employee_id is not None:
+            if not isinstance(employee_id, str) or not 1 <= len(employee_id) <= 128:
+                raise ValueError("Invalid employee audit scope")
+            # Match stable IDs, not names or arbitrary JSON. Contract events
+            # use term IDs, so include only this employee's terms in this branch.
+            clauses.append("""((target_table='employees' AND target_id=?) OR
+                (target_table='employment_terms' AND EXISTS (
+                    SELECT 1 FROM employment_terms t JOIN employees e
+                      ON e.employee_id=t.employee_id
+                    WHERE t.term_id=audit_logs.target_id AND e.employee_id=?
+                      AND e.branch_id=audit_logs.branch_id)))""")
+            params.extend((employee_id, employee_id))
         if admin_search is not None:
             if not isinstance(admin_search, str) or not 1 <= len(admin_search) <= 100:
                 raise ValueError("Invalid administrator search")

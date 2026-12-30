@@ -19,6 +19,7 @@ from app.repositories.employment_term_repository import EmploymentTermRepository
 from app.services.admin_session_access import AdminSessionAccess
 from app.services.audit_service import AuditService
 from app.services.employee_policy import validate_search
+from app.services.employee_roster_order import employee_pages, order_items
 from app.services.employment_term_policy import (
     affected_windows, identifier, normalize_term, term_date, validate_employee_period,
 )
@@ -125,32 +126,35 @@ class EmploymentTermService:
             return None
         return cls._validate_current(employee, repo.applicable(branch, employee.employee_id, day))
 
-    def roster(self, *, keyword="", status=None, limit=50, offset=0):
-        """Read one employee page plus today's current contracts atomically.
-
-        Preserve employee search/pagination and branch scope; no future or
-        expired term is substituted for a missing current contract.
-        """
+    def roster(self, *, keyword="", status=None, limit=50, offset=0,
+               search_target="all", workplace=None, position=None,
+               sort_by=None, descending=False):
+        """Filter, resolve current contracts, order all matches, then paginate."""
         with self._scope() as (repo, session):
-            keyword = validate_search(keyword, status, limit, offset)
+            options = dict(search_target=search_target, workplace=workplace, position=position)
+            keyword = validate_search(keyword, status, limit, offset, **options,
+                                      sort_by=sort_by, descending=descending)
             day = today_kst().isoformat()
             branch = session.branch_id
-            page = EmployeeRepository(repo.conn).search(
-                branch, keyword=keyword, status=status, limit=limit, offset=offset)
-            eligible = tuple(e.employee_id for e in page.items if self._eligible_date(e, day))
-            terms, ambiguous = repo.applicable_many(branch, eligible, day)
             items = []
-            for employee in page.items:
-                if employee.employee_id in ambiguous:
-                    items.append(EmployeeRosterItem(employee, None, True))
-                    continue
-                try:
-                    term = self._validate_current(employee, terms.get(employee.employee_id))
-                except EmploymentTermUnavailable:
-                    items.append(EmployeeRosterItem(employee, None, True))
-                else:
-                    items.append(EmployeeRosterItem(employee, term))
-            return EmployeeRosterPage(day, tuple(items), page.total, page.limit, page.offset)
+            for page in employee_pages(EmployeeRepository(repo.conn), branch,
+                    dict(keyword=keyword, status=status, **options), limit=limit,
+                    offset=offset, all_matches=sort_by is not None):
+                eligible = tuple(e.employee_id for e in page.items if self._eligible_date(e, day))
+                terms, ambiguous = repo.applicable_many(branch, eligible, day)
+                for employee in page.items:
+                    if employee.employee_id in ambiguous:
+                        items.append(EmployeeRosterItem(employee, None, True))
+                        continue
+                    try:
+                        term = self._validate_current(employee, terms.get(employee.employee_id))
+                    except EmploymentTermUnavailable:
+                        items.append(EmployeeRosterItem(employee, None, True))
+                    else:
+                        items.append(EmployeeRosterItem(employee, term))
+            if sort_by is not None:
+                items = order_items(items, sort_by, descending)[offset:offset + limit]
+            return EmployeeRosterPage(day, tuple(items), page.total, limit, offset)
 
     def applicable(self, employee_id, on_date):
         """Resolve one contract for a business work date. Gaps return None."""

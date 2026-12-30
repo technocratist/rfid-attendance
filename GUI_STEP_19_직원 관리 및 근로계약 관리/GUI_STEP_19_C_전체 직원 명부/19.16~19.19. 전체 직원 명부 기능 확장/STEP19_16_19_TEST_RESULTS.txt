@@ -1,0 +1,24 @@
+STEP 19.16–19.19 automated test verification
+Python and SQLite: development environment, temporary fixture DBs only.
+Windows production DB files were not accessed or modified.
+
+Final STEP 19.16–19.19 dedicated (test_admin_employee_roster_navigation.py):
+13 total, 11 passed, 0 failures/errors, 2 skipped.
+Includes 60-employee global sort and 501-employee internal bulk-query boundary.
+
+STEP 19.15 roster regression (test_admin_employee_roster.py):
+15 total, 13 passed, 0 failures/errors, 2 skipped.
+
+Final affected area regression (employee, employment, audit view, contract, variable schedule):
+228 total, 198 passed, 0 failures/errors, 30 skipped.
+Includes the 13 dedicated tests; these are overlapping scopes, not additive counts.
+
+Existing core audit repository/service (test_audit_service.py):
+23 total, 23 passed, 0 failures/errors, 0 skipped.
+
+Admin GUI integration (scripts.run_admin_gui_tests):
+740 total, 623 passed, 0 failures/errors, 117 skipped.
+This broader run started before adding the 501-employee boundary test; the final 13-test and 228-test runs include that case.
+
+Tkinter desktop tests skipped due to no graphical display. Windows GUI manual acceptance remains required.
+Full RFID project regression was not re-run in this step. Run the documented commands on Windows.
