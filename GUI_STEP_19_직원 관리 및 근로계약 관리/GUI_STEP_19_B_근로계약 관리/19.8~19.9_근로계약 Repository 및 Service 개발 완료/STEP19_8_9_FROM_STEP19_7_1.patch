@@ -1,0 +1,901 @@
+--- /dev/null
++++ b/app/models/employment_term.py
+@@ -0,0 +1,81 @@
++"""Employment term inputs and immutable read snapshots (no GUI dependencies)."""
++from dataclasses import dataclass
++
++SCHEDULE_TYPES = frozenset({"FIXED", "VARIABLE"})
++
++
++@dataclass(frozen=True)
++class EmploymentTermInput:
++    """Dates are ISO date strings; effective_to is EXCLUSIVE, None is open-ended."""
++    effective_from: str
++    effective_to: str | None
++    hourly_wage_krw: int
++    schedule_type: str
++    weekly_contract_seconds: int | None = None
++    weekly_contract_days: int | None = None
++    normal_worker_days_per_week: int | None = None
++    week_start_weekday: int = 0
++    weekly_rest_weekday: int | None = None
++    note: str | None = None
++
++
++@dataclass(frozen=True)
++class EmploymentTerm:
++    term_id: str
++    employee_id: str
++    effective_from: str
++    effective_to: str | None
++    hourly_wage_krw: int
++    schedule_type: str
++    weekly_contract_seconds: int | None
++    weekly_contract_days: int | None
++    normal_worker_days_per_week: int | None
++    week_start_weekday: int
++    weekly_rest_weekday: int | None
++    note: str | None
++    created_at: int
++
++    def as_input(self):
++        return EmploymentTermInput(**{name: getattr(self, name)
++                                     for name in EmploymentTermInput.__dataclass_fields__})
++
++
++@dataclass(frozen=True)
++class EmploymentTermPage:
++    items: tuple[EmploymentTerm, ...]
++    total: int
++    limit: int
++    offset: int
++
++
++class EmploymentTermError(Exception):
++    """Safe domain errors, no raw SQL or submitted personal data."""
++
++
++class EmploymentTermValidationError(EmploymentTermError):
++    def __init__(self, field, message):
++        self.field = field
++        super().__init__(message)
++
++
++class EmploymentTermNotFound(EmploymentTermError):
++    def __init__(self):
++        super().__init__("근로계약 또는 직원을 찾을 수 없습니다.")
++
++
++class EmploymentTermOverlap(EmploymentTermError):
++    def __init__(self):
++        super().__init__("기존 근로계약과 적용 기간이 겹칩니다.")
++
++
++class EmploymentTermConflict(EmploymentTermError):
++    def __init__(self):
++        super().__init__("근로계약이 변경되었습니다. 다시 조회한 후 처리하세요.")
++
++
++class EmploymentTermStateError(EmploymentTermError):
++    pass
++
++
++class EmploymentTermUnavailable(EmploymentTermError):
++    pass
+--- /dev/null
++++ b/app/repositories/employment_term_repository.py
+@@ -0,0 +1,105 @@
++"""Branch-scoped employment_terms persistence. No commits or auth bypasses.
++
++The repository expects a v4 connection. The caller owns authentication and
++the transaction. Reads include deleted employees' terms for historical
++consumers; writes always require a visible employee.
++"""
++from app.models.employment_term import (
++    EmploymentTerm, EmploymentTermPage, EmploymentTermConflict,
++    EmploymentTermNotFound, EmploymentTermUnavailable,
++)
++
++_FIELDS = tuple(EmploymentTerm.__dataclass_fields__)
++_INPUT_FIELDS = tuple(f for f in _FIELDS if f not in ("term_id", "employee_id", "created_at"))
++_SELECT = ("SELECT " + ",".join("t." + f for f in _FIELDS)
++           + " FROM employment_terms t JOIN employees e ON e.employee_id=t.employee_id")
++_SCOPE = " WHERE e.branch_id=?"
++_VISIBLE = " AND e.deleted_at IS NULL"
++
++
++class EmploymentTermRepository:
++    def __init__(self, conn):
++        self.conn = conn
++
++    @staticmethod
++    def _record(row):
++        return None if row is None else EmploymentTerm(**dict(row))
++
++    def get(self, branch_id, term_id):
++        return self._record(self.conn.execute(_SELECT + _SCOPE + " AND t.term_id=?",
++                                              (branch_id, term_id)).fetchone())
++
++    def history(self, branch_id, employee_id, *, limit=100, offset=0):
++        if type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int or not 0 <= offset <= 2**31-1:
++            raise ValueError("Invalid pagination")
++        where = _SCOPE + " AND t.employee_id=?"
++        params = (branch_id, employee_id)
++        total = self.conn.execute("SELECT count(*) FROM employment_terms t JOIN employees e "
++                                  "ON e.employee_id=t.employee_id" + where, params).fetchone()[0]
++        rows = self.conn.execute(_SELECT + where + " ORDER BY t.effective_from DESC,t.term_id LIMIT ? OFFSET ?",
++                                 (*params, limit, offset))
++        return EmploymentTermPage(tuple(self._record(r) for r in rows), total, limit, offset)
++
++    def applicable(self, branch_id, employee_id, on_date):
++        # No ordering-based fallback: if corrupt legacy data match twice,
++        # do not silently choose a contract for downstream payroll.
++        rows = self.conn.execute(_SELECT + _SCOPE + """ AND t.employee_id=?
++              AND t.effective_from<=? AND (t.effective_to IS NULL OR ?<t.effective_to)
++              LIMIT 2""", (branch_id, employee_id, on_date, on_date)).fetchall()
++        if len(rows) > 1:
++            raise EmploymentTermUnavailable("중복 적용되는 근로계약이 있습니다. 관리자 검토가 필요합니다.")
++        return self._record(rows[0]) if rows else None
++
++    def overlaps(self, branch_id, employee_id, start, end, *, exclude_term_id=None):
++        return self.conn.execute("""SELECT 1 FROM employment_terms t
++              JOIN employees e ON e.employee_id=t.employee_id
++              WHERE e.branch_id=? AND t.employee_id=?
++                AND (? IS NULL OR t.effective_from<?)
++                AND (t.effective_to IS NULL OR ?<t.effective_to)
++                AND (? IS NULL OR t.term_id<>?) LIMIT 1""",
++              (branch_id, employee_id, end, end, start, exclude_term_id, exclude_term_id)).fetchone() is not None
++
++    def latest(self, branch_id, employee_id):
++        return self._record(self.conn.execute(_SELECT + _SCOPE + " AND t.employee_id=?"
++                                              " ORDER BY t.effective_from DESC,t.term_id LIMIT 1",
++                                              (branch_id, employee_id)).fetchone())
++
++    def has_final_payroll(self, branch_id, employee_id, start, end):
++        return self.conn.execute("""SELECT 1 FROM payroll WHERE branch_id=? AND employee_id=?
++            AND status='FINAL' AND period_end>? AND (? IS NULL OR period_start<?) LIMIT 1""",
++            (branch_id, employee_id, start, end, end)).fetchone() is not None
++
++    def _require_write(self):
++        if not self.conn.in_transaction or self.conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
++            raise RuntimeError("Employment term writes require a caller-owned transaction with foreign keys")
++
++    def insert(self, branch_id, employee_id, term_id, data):
++        self._require_write()
++        # Scope is enforced in the INSERT itself, not only in the service.
++        cursor = self.conn.execute("INSERT INTO employment_terms(term_id,employee_id,"
++              + ",".join(_INPUT_FIELDS) + ") SELECT ?,e.employee_id,"
++              + ",".join("?" for _ in _INPUT_FIELDS)
++              + " FROM employees e WHERE e.branch_id=? AND e.employee_id=?" + _VISIBLE,
++              (term_id, *(getattr(data, f) for f in _INPUT_FIELDS), branch_id, employee_id))
++        if cursor.rowcount != 1:
++            raise EmploymentTermNotFound()
++        return self.get(branch_id, term_id)
++
++    def update(self, branch_id, term_id, data, *, expected):
++        self._require_write()
++        # No revision column in v4: compare the complete immutable snapshot
++        # under the same write transaction before applying an update.
++        before = self.get(branch_id, term_id)
++        if before is None:
++            raise EmploymentTermNotFound()
++        if before != expected:
++            raise EmploymentTermConflict()
++        cursor = self.conn.execute("UPDATE employment_terms SET "
++              + ",".join(f + "=?" for f in _INPUT_FIELDS)
++              + """ WHERE term_id=? AND EXISTS(
++                  SELECT 1 FROM employees e WHERE e.employee_id=employment_terms.employee_id
++                    AND e.branch_id=? AND e.deleted_at IS NULL)""",
++              (*(getattr(data, f) for f in _INPUT_FIELDS), term_id, branch_id))
++        if cursor.rowcount != 1:
++            raise EmploymentTermNotFound()
++        return self.get(branch_id, term_id)
+--- /dev/null
++++ b/app/services/employment_term_policy.py
+@@ -0,0 +1,110 @@
++"""Pure input and timeline policy. No wage-law or payroll calculations here."""
++from dataclasses import replace
++from datetime import date, timedelta
++
++from app.models.employment_term import (
++    EmploymentTermInput, EmploymentTermValidationError, SCHEDULE_TYPES,
++)
++from app.models.employee import EmployeeValidationError
++from app.services.employee_policy import text, iso_date
++
++# Same horizon as the employee/calendar UI; avoids SQLite's overlap trigger's
++# sentinel ('9999-12-31') colliding with an actual contract start.
++END_OF_TIME = "9999-12-31"
++MAX_SQLITE_INT = (1 << 63) - 1
++
++
++def identifier(value, field):
++    try:
++        return text(value, field, 128)
++    except EmployeeValidationError:
++        raise EmploymentTermValidationError(field, "유효한 식별자를 입력하세요.") from None
++
++
++def term_date(value, field, *, optional=False):
++    try:
++        result = iso_date(value, field, optional=optional)
++        if result is not None and not 1970 <= date.fromisoformat(result).year <= 9998:
++            raise ValueError
++        return result
++    except (EmployeeValidationError, ValueError):
++        raise EmploymentTermValidationError(field, "1970~9998년의 실제 날짜를 YYYY-MM-DD 형식으로 입력하세요.") from None
++
++
++def _integer(value, field, low, high, *, optional=False):
++    if value is None and optional:
++        return None
++    if type(value) is not int or not low <= value <= high:
++        raise EmploymentTermValidationError(field, f"{low}~{high} 범위의 정수를 입력하세요.")
++    return value
++
++
++def normalize_term(data):
++    if not isinstance(data, EmploymentTermInput):
++        raise EmploymentTermValidationError("term", "근로계약 정보를 입력하세요.")
++    start = term_date(data.effective_from, "effective_from")
++    end = term_date(data.effective_to, "effective_to", optional=True)
++    if end is not None and end <= start:
++        raise EmploymentTermValidationError("effective_to", "적용 종료일(미포함)은 시작일보다 늦어야 합니다.")
++    wage = _integer(data.hourly_wage_krw, "hourly_wage_krw", 1, MAX_SQLITE_INT)
++    if not isinstance(data.schedule_type, str) or data.schedule_type not in SCHEDULE_TYPES:
++        raise EmploymentTermValidationError("schedule_type", "고정근무 또는 변동근무를 선택하세요.")
++    seconds = _integer(data.weekly_contract_seconds, "weekly_contract_seconds", 0, 144000, optional=True)
++    days = _integer(data.weekly_contract_days, "weekly_contract_days", 1, 7, optional=True)
++    normal = _integer(data.normal_worker_days_per_week, "normal_worker_days_per_week", 1, 7, optional=True)
++    first = _integer(data.week_start_weekday, "week_start_weekday", 0, 6)
++    rest = _integer(data.weekly_rest_weekday, "weekly_rest_weekday", 0, 6, optional=True)
++    if data.schedule_type == "FIXED":
++        if seconds is None:
++            raise EmploymentTermValidationError("weekly_contract_seconds", "고정근무의 주 소정근로시간을 입력하세요.")
++        if days is None:
++            raise EmploymentTermValidationError("weekly_contract_days", "고정근무의 주 소정근로일수를 입력하세요.")
++    try:
++        note = text(data.note, "note", 500, optional=True)
++    except EmployeeValidationError:
++        raise EmploymentTermValidationError("note", "메모는 500자 이내의 일반 텍스트로 입력하세요.") from None
++    return replace(data, effective_from=start, effective_to=end, hourly_wage_krw=wage,
++                   weekly_contract_seconds=seconds, weekly_contract_days=days,
++                   normal_worker_days_per_week=normal, week_start_weekday=first,
++                   weekly_rest_weekday=rest, note=note)
++
++
++def validate_employee_period(employee, data):
++    if data.effective_from < employee.hired_on:
++        raise EmploymentTermValidationError("effective_from", "계약 시작일은 입사일보다 이전일 수 없습니다.")
++    if employee.resigned_on is not None:
++        if data.effective_from > employee.resigned_on:
++            raise EmploymentTermValidationError("effective_from", "퇴직일 이후의 계약은 등록할 수 없습니다.")
++        if data.effective_to is None or date.fromisoformat(data.effective_to) - timedelta(days=1) > date.fromisoformat(employee.resigned_on):
++            raise EmploymentTermValidationError("effective_to", "퇴직일(포함)을 넘는 계약 기간은 등록할 수 없습니다.")
++
++
++def period_difference(start, end, other_start, other_end):
++    """Parts of [start,end) not covered by the other interval."""
++    last, other_last = end or END_OF_TIME, other_end or END_OF_TIME
++    if other_start >= last or other_last <= start:
++        return [(start, end)]
++    windows = []
++    if start < other_start:
++        windows.append((start, other_start))
++    if other_last < last:
++        windows.append((other_last, end))
++    return windows
++
++
++def affected_windows(before, after):
++    """Periods whose contract coverage or calculation fields may change.
++
++    A note-only edit does not affect calculations. A boundary-only edit
++    does not alter the intersection of the old and new contract.
++    """
++    fields = ("hourly_wage_krw", "schedule_type", "weekly_contract_seconds",
++              "weekly_contract_days", "normal_worker_days_per_week",
++              "week_start_weekday", "weekly_rest_weekday")
++    if any(getattr(before, name) != getattr(after, name) for name in fields):
++        return [(before.effective_from, before.effective_to),
++                (after.effective_from, after.effective_to)]
++    return (period_difference(before.effective_from, before.effective_to,
++                              after.effective_from, after.effective_to)
++            + period_difference(after.effective_from, after.effective_to,
++                                before.effective_from, before.effective_to))
+--- /dev/null
++++ b/app/services/employment_term_service.py
+@@ -0,0 +1,202 @@
++"""Authenticated, transactional contract administration (STEP 19.8/19.9)."""
++from contextlib import contextmanager
++from dataclasses import replace
++import sqlite3
++from uuid import uuid4
++
++from app.database.schema_versions import schema_version, profile_schema_complete
++from app.infrastructure.system_clock import today_kst
++from app.models.audit import AuditActor
++from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
++from app.models.employment_term import (
++    EmploymentTerm, EmploymentTermConflict, EmploymentTermNotFound,
++    EmploymentTermOverlap, EmploymentTermStateError, EmploymentTermUnavailable,
++    EmploymentTermValidationError,
++)
++from app.repositories.employee_repository import EmployeeRepository
++from app.repositories.employment_term_repository import EmploymentTermRepository
++from app.services.admin_session_access import AdminSessionAccess
++from app.services.audit_service import AuditService
++from app.services.employment_term_policy import (
++    affected_windows, identifier, normalize_term, term_date, validate_employee_period,
++)
++
++
++class EmploymentTermService:
++    """Use an issued admin session; never accept a caller-selected branch or DB.
++
++    All writes, overlap checks, previous-term closure and audit entries are
++    atomic under the session's BEGIN IMMEDIATE transaction.
++    """
++
++    def __init__(self, access: AdminSessionAccess):
++        if not isinstance(access, AdminSessionAccess):
++            raise SessionRequired("관리자 로그인이 필요합니다.")
++        self._access = access
++
++    @contextmanager
++    def _scope(self, *, write=False):
++        with self._access.authorized_connection(write=write) as (conn, session):
++            if (session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) != 4
++                    or not profile_schema_complete(conn)):
++                raise EmploymentTermUnavailable("근로계약 관리에는 v4 DB가 필요합니다.")
++            try:
++                columns = {r[1] for r in conn.execute("PRAGMA table_info(employment_terms)")}
++                guards = {r[0] for r in conn.execute(
++                    "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='employment_terms'")}
++                if not set(EmploymentTerm.__dataclass_fields__) <= columns or not {
++                    "employment_terms_overlap_insert", "employment_terms_overlap_update",
++                } <= guards:
++                    raise EmploymentTermUnavailable("근로계약 DB 구조가 올바르지 않습니다.")
++                yield EmploymentTermRepository(conn), session
++            except sqlite3.Error:
++                raise EmploymentTermUnavailable("근로계약 DB 처리 실패. 데이터와 시스템 상태를 확인하세요.") from None
++
++    @staticmethod
++    def _employee(repo, branch, employee_id):
++        employee_id = identifier(employee_id, "employee_id")
++        employee = EmployeeRepository(repo.conn).get(branch, employee_id)
++        if employee is None:
++            raise EmploymentTermNotFound()
++        return employee
++
++    def _existing(self, repo, branch, term_id):
++        term = repo.get(branch, identifier(term_id, "term_id"))
++        if term is None:
++            raise EmploymentTermNotFound()
++        employee = self._employee(repo, branch, term.employee_id)
++        return term, employee
++
++    @staticmethod
++    def _expect(before, expected):
++        if not isinstance(expected, EmploymentTerm) or before != expected:
++            raise EmploymentTermConflict()
++
++    @staticmethod
++    def _no_overlap(repo, branch, employee_id, data, *, exclude=None):
++        if repo.overlaps(branch, employee_id, data.effective_from, data.effective_to,
++                         exclude_term_id=exclude):
++            raise EmploymentTermOverlap()
++
++    @staticmethod
++    def _no_final_payroll(repo, branch, employee_id, windows):
++        if any(repo.has_final_payroll(branch, employee_id, start, end)
++               for start, end in windows):
++            raise EmploymentTermStateError("확정 급여 기간에 영향을 주는 계약 변경은 제한됩니다.")
++
++    @staticmethod
++    def _audit(repo, session):
++        return AuditService(repo.conn, session.branch_id, AuditActor.admin(session.admin_id))
++
++    def get(self, term_id):
++        with self._scope() as (repo, session):
++            return self._existing(repo, session.branch_id, term_id)[0]
++
++    def history(self, employee_id, *, limit=100, offset=0):
++        if type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int or not 0 <= offset <= 2**31-1:
++            raise EmploymentTermValidationError("pagination", "조회 범위가 올바르지 않습니다.")
++        with self._scope() as (repo, session):
++            employee = self._employee(repo, session.branch_id, employee_id)
++            return repo.history(session.branch_id, employee.employee_id, limit=limit, offset=offset)
++
++    def applicable(self, employee_id, on_date):
++        """Resolve one contract for a business work date. Gaps return None."""
++        with self._scope() as (repo, session):
++            day = term_date(on_date, "on_date")
++            employee = self._employee(repo, session.branch_id, employee_id)
++            if day < employee.hired_on or (employee.resigned_on is not None and day > employee.resigned_on):
++                return None
++            term = repo.applicable(session.branch_id, employee.employee_id, day)
++            if term is not None:
++                try:
++                    normalize_term(term.as_input())
++                except EmploymentTermValidationError:
++                    raise EmploymentTermUnavailable("기존 근로계약 데이터의 관리자 검토가 필요합니다.") from None
++            return term
++
++    def current(self, employee_id):
++        """KST calendar date; independent of the host's local timezone."""
++        return self.applicable(employee_id, today_kst().isoformat())
++
++    def register(self, employee_id, data):
++        with self._scope(write=True) as (repo, session):
++            branch = session.branch_id
++            employee = self._employee(repo, branch, employee_id)
++            data = normalize_term(data)
++            validate_employee_period(employee, data)
++            self._no_overlap(repo, branch, employee.employee_id, data)
++            self._no_final_payroll(repo, branch, employee.employee_id,
++                                   [(data.effective_from, data.effective_to)])
++            term_id = str(uuid4())
++            with self._audit(repo, session).track("employment_terms", term_id, "CREATE", "근로계약 신규 등록"):
++                return repo.insert(branch, employee.employee_id, term_id, data)
++
++    def update(self, term_id, data, *, expected):
++        """Explicit correction, not a new condition version.
++
++        Ordinary changes to wages/conditions must use change() or renew().
++        Preserve calculation history of finalized payroll. No-op => no audit.
++        """
++        with self._scope(write=True) as (repo, session):
++            branch = session.branch_id
++            before, employee = self._existing(repo, branch, term_id)
++            self._expect(before, expected)
++            data = normalize_term(data)
++            validate_employee_period(employee, data)
++            if before.as_input() == data:
++                return before
++            self._no_overlap(repo, branch, employee.employee_id, data, exclude=before.term_id)
++            self._no_final_payroll(repo, branch, employee.employee_id, affected_windows(before, data))
++            with self._audit(repo, session).track("employment_terms", before.term_id, "UPDATE", "근로계약 정보 정정"):
++                return repo.update(branch, before.term_id, data, expected=before)
++
++    def change(self, term_id, data, *, expected):
++        """Split an existing interval at the new conditions' effective date.
++
++        Maintain its original end; use renew() for a new contract period.
++        """
++        return self._successor(term_id, data, expected=expected, renewal=False)
++
++    def renew(self, term_id, data, *, expected):
++        """Create a new term following the latest term; never overwrite history.
++
++        If the old term extends into the new term, close it at the new start.
++        If the old term already ended, leave it unchanged (a gap is allowed).
++        """
++        return self._successor(term_id, data, expected=expected, renewal=True)
++
++    def _successor(self, term_id, data, *, expected, renewal):
++        with self._scope(write=True) as (repo, session):
++            branch = session.branch_id
++            before, employee = self._existing(repo, branch, term_id)
++            self._expect(before, expected)
++            data = normalize_term(data)
++            validate_employee_period(employee, data)
++            if data.effective_from <= before.effective_from:
++                raise EmploymentTermValidationError("effective_from", "새 계약 시작일은 기존 계약 시작일보다 늦어야 합니다.")
++            if renewal:
++                # A scheduled future term must be handled first, not
++                # accidentally bypassed when renewing an older contract.
++                if repo.latest(branch, employee.employee_id) != before:
++                    raise EmploymentTermStateError("가장 최근 계약을 선택하여 갱신하세요.")
++            else:
++                if before.effective_to is not None and data.effective_from >= before.effective_to:
++                    raise EmploymentTermValidationError("effective_from", "변경 시작일은 기존 계약 기간 안에 있어야 합니다.")
++                if data.effective_to != before.effective_to:
++                    raise EmploymentTermValidationError("effective_to", "조건 변경은 기존 종료일을 유지하세요. 새 계약 기간은 갱신을 사용하세요.")
++            close = before.effective_to is None or data.effective_from < before.effective_to
++            self._no_overlap(repo, branch, employee.employee_id, data, exclude=before.term_id)
++            windows = [(data.effective_from, data.effective_to)]
++            # The old term may also lose coverage beyond the new term's end.
++            shortened = replace(before.as_input(), effective_to=data.effective_from) if close else None
++            if shortened is not None:
++                windows.extend(affected_windows(before, shortened))
++            self._no_final_payroll(repo, branch, employee.employee_id, windows)
++            audit = self._audit(repo, session)
++            reason = "근로계약 갱신" if renewal else "근로계약 조건 변경"
++            if shortened is not None:
++                with audit.track("employment_terms", before.term_id, "UPDATE", reason + " (이전 계약 종료)"):
++                    repo.update(branch, before.term_id, shortened, expected=before)
++            new_id = str(uuid4())
++            with audit.track("employment_terms", new_id, "CREATE", reason):
++                return repo.insert(branch, employee.employee_id, new_id, data)
+--- /dev/null
++++ b/tests/test_admin_employment_terms.py
+@@ -0,0 +1,388 @@
++"""Real SQLite v4 contract repository/service validation and atomicity."""
++from concurrent.futures import ThreadPoolExecutor
++from contextlib import closing, contextmanager
++from dataclasses import replace
++from datetime import date
++import json
++import sqlite3
++import unittest
++from unittest.mock import patch
++from uuid import UUID
++
++from app.database.connection import get_connection
++from app.models.auth import SessionRequired
++from app.models.employment_term import (
++    EmploymentTermInput, EmploymentTermValidationError, EmploymentTermOverlap,
++    EmploymentTermConflict, EmploymentTermNotFound, EmploymentTermStateError,
++    EmploymentTermUnavailable,
++)
++from app.repositories.employment_term_repository import EmploymentTermRepository
++from app.services.admin_session_access import AdminSessionAccess
++from app.services.audit_service import AuditService
++from app.services.employee_service import EmployeeService
++from app.services.employment_term_policy import normalize_term, affected_windows
++from app.services.employment_term_service import EmploymentTermService
++from test_admin_employee_management import Fixture, DATA, NOW
++from test_admin_login import PASSWORD, NEW_PASSWORD
++
++PROFILE = replace(DATA, workplace_code="SS_GN1")
++TERM = EmploymentTermInput("2027-01-01", "2027-04-01", 12000, "FIXED",
++                           15*3600, 3, 5, 0, 6, "private note")
++
++
++class PolicyTests(unittest.TestCase):
++    def test_valid_fixed_and_variable(self):
++        self.assertEqual(normalize_term(TERM), TERM)
++        v = EmploymentTermInput("2028-02-29", None, 1, "VARIABLE")
++        self.assertEqual(normalize_term(v), v)
++        self.assertIsNone(normalize_term(replace(TERM, effective_to="")).effective_to)
++        self.assertEqual(normalize_term(replace(TERM, effective_to="2027-01-02")).effective_to, "2027-01-02")
++
++    def test_bad_values(self):
++        for field, value in (
++            ("effective_from", "2027-02-29"), ("effective_from", "2027-1-01"),
++            ("effective_from", "9999-12-31"), ("effective_from", None),
++            ("effective_to", "2027-01-01"), ("effective_to", "2026-12-31"),
++            ("hourly_wage_krw", True), ("hourly_wage_krw", 0), ("hourly_wage_krw", -1),
++            ("hourly_wage_krw", 12000.0), ("hourly_wage_krw", 2**63),
++            ("schedule_type", "BAD"), ("schedule_type", []),
++            ("weekly_contract_seconds", 144001), ("weekly_contract_seconds", None),
++            ("weekly_contract_seconds", -1), ("weekly_contract_days", 0),
++            ("weekly_contract_days", None), ("normal_worker_days_per_week", 8),
++            ("week_start_weekday", False), ("week_start_weekday", -1),
++            ("weekly_rest_weekday", 7), ("note", "x"*501), ("note", "x\x00y"),
++        ):
++            with self.subTest(field=field,value=value), self.assertRaises(EmploymentTermValidationError):
++                normalize_term(replace(TERM, **{field:value}))
++
++    def test_affected_periods(self):
++        self.assertEqual(affected_windows(TERM, replace(TERM,note="new")), [])
++        self.assertEqual(affected_windows(TERM, replace(TERM,effective_to=None)), [("2027-04-01",None)])
++        self.assertEqual(affected_windows(TERM,replace(TERM,effective_from="2027-02-01")),
++                         [("2027-01-01","2027-02-01")])
++        self.assertEqual(affected_windows(replace(TERM,effective_to=None), TERM), [("2027-04-01",None)])
++        self.assertEqual(affected_windows(TERM, replace(TERM,hourly_wage_krw=13000)),
++                         [("2027-01-01","2027-04-01")]*2)
++
++
++class RepositoryTests(Fixture):
++    VERSION = 4
++
++    def setUp(self):
++        super().setUp()
++        self.write("INSERT INTO employees(employee_id,branch_id,employee_code,name,hired_on) VALUES('e','b','E','Test','2026-01-01')")
++
++    def test_transaction_and_scoping(self):
++        with closing(get_connection(self.db)) as conn:
++            repo = EmploymentTermRepository(conn)
++            with self.assertRaises(RuntimeError):
++                repo.insert("b","e","t", TERM)
++            conn.execute("BEGIN IMMEDIATE")
++            with self.assertRaises(EmploymentTermNotFound):
++                repo.insert("other","e","x", TERM)
++            term = repo.insert("b","e","t",TERM)
++            self.assertEqual(repo.get("b","t"),term)
++            self.assertIsNone(repo.get("other","t"))
++            self.assertEqual(repo.history("other","e").total,0)
++            self.assertIsNone(repo.applicable("other","e","2027-01-01"))
++            self.assertFalse(repo.overlaps("other","e","2027-01-01",None))
++            with self.assertRaises(EmploymentTermNotFound):
++                repo.update("other","t", TERM,expected=term)
++            after=repo.update("b","t",replace(TERM,hourly_wage_krw=13000),expected=term)
++            self.assertEqual(after.hourly_wage_krw,13000)
++            with self.assertRaises(EmploymentTermConflict):
++                repo.update("b","t", TERM,expected=term)
++            conn.rollback()
++        self.assertEqual(self.query("SELECT count(*) FROM employment_terms"),[(0,)])
++
++    def test_existing_db_triggers_block_overlap_even_without_service(self):
++        with closing(get_connection(self.db)) as conn:
++            repo=EmploymentTermRepository(conn)
++            conn.execute("BEGIN IMMEDIATE")
++            term=repo.insert("b","e","t",TERM)
++            with self.assertRaises(sqlite3.IntegrityError):
++                repo.insert("b","e","t2",replace(TERM,effective_from="2027-02-01"))
++            nxt=repo.insert("b","e","t3",replace(TERM,effective_from="2027-04-01",effective_to=None))
++            with self.assertRaises(sqlite3.IntegrityError):
++                repo.update("b","t",replace(TERM,effective_to=None),expected=term)
++            self.assertEqual(repo.applicable("b","e","2027-04-01"),nxt)
++            conn.commit()
++        self.integrity()
++
++    def test_reads_include_preserved_deleted_history_but_writes_do_not(self):
++        owner,access=self.setup_admin()
++        with closing(get_connection(self.db)) as conn:
++            conn.execute("BEGIN IMMEDIATE")
++            term=EmploymentTermRepository(conn).insert("b","e","t",TERM)
++            conn.commit()
++        EmployeeService(access).delete("e",expected_revision=1)
++        with closing(get_connection(self.db)) as conn:
++            conn.execute("BEGIN IMMEDIATE")
++            repo=EmploymentTermRepository(conn)
++            self.assertEqual(repo.get("b","t"),term)
++            for call in (lambda:repo.insert("b","e","new",replace(TERM,effective_from="2027-04-01",effective_to=None)),
++                         lambda:repo.update("b","t",replace(TERM,note="edited"),expected=term)):
++                with self.assertRaises(EmploymentTermNotFound):
++                    call()
++            conn.rollback()
++
++
++class ServiceTests(Fixture):
++    VERSION = 4
++
++    def setUp(self):
++        super().setUp()
++        self.owner,self.access=self.setup_admin()
++        self.employees=EmployeeService(self.access)
++        self.employee=self.employees.register(PROFILE)
++        self.e=self.employee.employee_id
++        self.service=EmploymentTermService(self.access)
++
++    def logs(self):
++        return self.query("""SELECT action,admin_id,target_id,before_json,after_json,reason
++              FROM audit_logs WHERE target_table='employment_terms' ORDER BY rowid""")
++
++    def final_payroll(self,start="2027-01-01",end="2027-02-01"):
++        self.write("""INSERT INTO payroll(payroll_id,branch_id,employee_id,period_start,period_end,
++             calc_rule_version,input_snapshot_json) VALUES('p','b',?,?,?,'test','{}')""",(self.e,start,end))
++        self.write("UPDATE payroll SET status='FINAL',finalized_at=?,finalized_by=? WHERE payroll_id='p'",
++                   (NOW,self.owner.admin_id))
++
++    def test_registration_read_history_and_no_schema_change(self):
++        t=self.service.register(self.e,TERM)
++        self.assertEqual(str(UUID(t.term_id)),t.term_id)
++        self.assertEqual(t.as_input(),TERM)
++        self.assertEqual(self.service.get(t.term_id),t)
++        self.assertEqual(self.service.history(self.e).items,(t,))
++        self.assertEqual(self.query("PRAGMA user_version"),[(4,)])
++        logs=self.logs()
++        self.assertEqual(logs[0][:3],("CREATE",self.owner.admin_id,t.term_id))
++        self.assertEqual(json.loads(logs[0][4])["hourly_wage_krw"],12000)
++        self.assertNotIn(TERM.note,repr(logs))
++        self.integrity()
++
++    def test_boundaries_gap_current_and_pagination(self):
++        t=self.service.register(self.e,TERM)
++        n=self.service.register(self.e,replace(TERM,effective_from="2027-05-01",effective_to=None))
++        for day,result in (("2026-12-31",None),("2027-01-01",t),("2027-03-31",t),
++                           ("2027-04-01",None),("2027-04-30",None),("2027-05-01",n),("2028-01-01",n)):
++            self.assertEqual(self.service.applicable(self.e,day),result)
++        with patch("app.services.employment_term_service.today_kst",return_value=date(2027,1,3)):
++            self.assertEqual(self.service.current(self.e),t)
++        self.assertEqual(self.service.history(self.e,limit=1).items,(n,))
++        self.assertEqual(self.service.history(self.e,limit=1,offset=1).items,(t,))
++        self.assertEqual(self.service.history(self.e,limit=1).total,2)
++        for args in ({"limit":0},{"offset":-1},{"limit":True}):
++            with self.assertRaises(EmploymentTermValidationError):
++                self.service.history(self.e,**args)
++        with self.assertRaises(EmploymentTermValidationError):
++            self.service.applicable(self.e,"2027-02-30")
++
++    def test_overlap_and_exact_adjacency(self):
++        t=self.service.register(self.e,TERM)
++        for bad in (TERM,replace(TERM,effective_from="2026-12-01"),
++                    replace(TERM,effective_from="2027-03-31",effective_to=None)):
++            with self.assertRaises(EmploymentTermOverlap):
++                self.service.register(self.e,bad)
++        n=self.service.register(self.e,replace(TERM,effective_from="2027-04-01",effective_to=None))
++        with self.assertRaises(EmploymentTermOverlap):
++            self.service.update(t.term_id,replace(TERM,effective_to="2027-04-02"),expected=t)
++        self.assertEqual(self.service.applicable(self.e,"2027-04-01"),n)
++        self.assertEqual(len(self.logs()),2)
++
++    def test_correction_noop_stale_and_audit_note_redaction(self):
++        t=self.service.register(self.e,TERM)
++        self.assertEqual(self.service.update(t.term_id,TERM,expected=t),t)
++        self.assertEqual(len(self.logs()),1)
++        u=self.service.update(t.term_id,replace(TERM,note="secret changed"),expected=t)
++        self.assertEqual(u.term_id,t.term_id)
++        self.assertEqual(u.created_at,t.created_at)
++        with self.assertRaises(EmploymentTermConflict):
++            self.service.update(t.term_id,TERM,expected=t)
++        row=self.logs()[1]
++        self.assertEqual(json.loads(row[4])["_changed_fields"],["note"])
++        self.assertNotIn("secret changed",repr(row))
++
++    def test_condition_change_preserves_prior_period(self):
++        t=self.service.register(self.e,TERM)
++        n=self.service.change(t.term_id,replace(TERM,effective_from="2027-02-01",hourly_wage_krw=13000),expected=t)
++        old=self.service.get(t.term_id)
++        self.assertEqual(old.as_input(),replace(TERM,effective_to="2027-02-01"))
++        self.assertNotEqual(t.term_id,n.term_id)
++        self.assertEqual(self.service.applicable(self.e,"2027-01-31"),old)
++        self.assertEqual(self.service.applicable(self.e,"2027-02-01"),n)
++        self.assertEqual([r[0] for r in self.logs()],["CREATE","UPDATE","CREATE"])
++        self.integrity()
++
++    def test_renew_indefinite_and_then_gap(self):
++        t=self.service.register(self.e,replace(TERM,effective_to=None))
++        n=self.service.renew(t.term_id,replace(TERM,effective_from="2027-04-01",effective_to="2027-06-01"),expected=t)
++        self.assertEqual(self.service.get(t.term_id).effective_to,"2027-04-01")
++        g=self.service.renew(n.term_id,replace(TERM,effective_from="2027-07-01",effective_to=None),expected=n)
++        self.assertEqual(self.service.get(n.term_id),n)
++        self.assertIsNone(self.service.applicable(self.e,"2027-06-30"))
++        self.assertEqual(self.service.applicable(self.e,"2027-07-01"),g)
++        self.assertEqual(len(self.logs()),4)
++
++    def test_legacy_overlap_is_not_silently_resolved(self):
++        t=self.service.register(self.e,TERM)
++        trigger=self.query("SELECT sql FROM sqlite_schema WHERE name='employment_terms_overlap_insert'")[0][0]
++        self.write("DROP TRIGGER employment_terms_overlap_insert")
++        self.write("""INSERT INTO employment_terms(term_id,employee_id,effective_from,effective_to,
++                 hourly_wage_krw,schedule_type) VALUES('legacy',?,'2027-02-01',NULL,1,'VARIABLE')""",(self.e,))
++        self.write(trigger)
++        with self.assertRaises(EmploymentTermUnavailable):
++            self.service.applicable(self.e,"2027-02-01")
++        self.assertEqual(self.service.history(self.e).total,2)
++        self.assertEqual(self.service.applicable(self.e,"2027-01-01"),t)
++
++    def test_bad_successors_do_not_mutate(self):
++        t=self.service.register(self.e,TERM)
++        for data in (TERM,replace(TERM,effective_from="2027-04-01",effective_to=None),
++                     replace(TERM,effective_from="2027-02-01",effective_to=None)):
++            with self.assertRaises(EmploymentTermValidationError):
++                self.service.change(t.term_id,data,expected=t)
++        self.service.register(self.e,replace(TERM,effective_from="2027-05-01",effective_to=None))
++        with self.assertRaises(EmploymentTermStateError):
++            self.service.renew(t.term_id,replace(TERM,effective_from="2027-04-01",effective_to=None),expected=t)
++        self.assertEqual(self.service.get(t.term_id),t)
++
++    def test_employment_period_and_resigned_history(self):
++        with self.assertRaises(EmploymentTermValidationError):
++            self.service.register(self.e,replace(TERM,effective_from="2025-01-01"))
++        self.employees.update(self.e,replace(self.employee.as_input(),status="RESIGNED",resigned_on="2027-03-31"),
++                              expected_revision=self.employee.revision)
++        t=self.service.register(self.e,TERM)
++        for data in (replace(TERM,effective_from="2027-04-01",effective_to=None),
++                     replace(TERM,effective_to=None), replace(TERM,effective_to="2027-04-02")):
++            with self.assertRaises(EmploymentTermValidationError):
++                self.service.register(self.e,data)
++        self.assertEqual(self.service.applicable(self.e,"2027-03-31"),t)
++        self.assertIsNone(self.service.applicable(self.e,"2027-04-01"))
++
++    def test_existing_indefinite_term_after_resignation_not_effective(self):
++        t=self.service.register(self.e,replace(TERM,effective_to=None))
++        self.employees.update(self.e,replace(self.employee.as_input(),status="RESIGNED",resigned_on="2027-03-31"),
++                              expected_revision=self.employee.revision)
++        self.assertEqual(self.service.history(self.e).items,(t,))
++        self.assertIsNone(self.service.applicable(self.e,"2027-04-01"))
++        self.assertEqual(self.service.update(t.term_id,TERM,expected=t).effective_to,"2027-04-01")
++
++    def test_final_payroll_protection_and_future_split(self):
++        t=self.service.register(self.e,replace(TERM,effective_to=None))
++        self.final_payroll()
++        with self.assertRaises(EmploymentTermStateError):
++            self.service.update(t.term_id,replace(t.as_input(),hourly_wage_krw=13000),expected=t)
++        with self.assertRaises(EmploymentTermStateError):
++            self.service.change(t.term_id,replace(t.as_input(),effective_from="2027-01-15",hourly_wage_krw=13000),expected=t)
++        self.assertEqual(self.service.get(t.term_id),t)
++        new=self.service.change(t.term_id,replace(t.as_input(),effective_from="2027-02-01",hourly_wage_krw=13000),expected=t)
++        self.assertEqual(new.hourly_wage_krw,13000)
++        self.assertEqual(self.query("SELECT status FROM payroll"),[("FINAL",)])
++
++    def test_final_payroll_rejects_new_contract_over_final_period(self):
++        self.final_payroll()
++        with self.assertRaises(EmploymentTermStateError):
++            self.service.register(self.e,TERM)
++        self.assertEqual(self.service.history(self.e).total,0)
++
++    def test_boundary_or_note_correction_after_final(self):
++        t=self.service.register(self.e,replace(TERM,effective_to=None))
++        self.final_payroll()
++        a=self.service.update(t.term_id,replace(t.as_input(),note="revised"),expected=t)
++        b=self.service.update(a.term_id,replace(a.as_input(),effective_to="2027-02-01"),expected=a)
++        with self.assertRaises(EmploymentTermStateError):
++            self.service.update(b.term_id,replace(b.as_input(),effective_to="2027-01-31"),expected=b)
++        self.assertEqual(self.service.get(b.term_id),b)
++
++    def test_general_admin_and_other_branch_isolation(self):
++        self.write("INSERT INTO branches(branch_id,branch_code,name) VALUES('other','OTHER','Other')")
++        self.access.register_additional_admin("manager","Manager",NEW_PASSWORD,NEW_PASSWORD)
++        auth=self.auth("OTHER")
++        access=AdminSessionAccess(auth,auth.login("manager",NEW_PASSWORD))
++        other_employee=EmployeeService(access).register(PROFILE)
++        other_service=EmploymentTermService(access)
++        t=self.service.register(self.e,TERM)
++        n=other_service.register(other_employee.employee_id,TERM)
++        for call in (lambda:other_service.get(t.term_id),lambda:other_service.history(self.e),
++                     lambda:other_service.applicable(self.e,"2027-01-01"),
++                     lambda:other_service.update(t.term_id,TERM,expected=t),
++                     lambda:other_service.register(self.e,TERM),
++                     lambda:self.service.get(n.term_id)):
++            with self.assertRaises(EmploymentTermNotFound):
++                call()
++        self.assertEqual(other_service.history(other_employee.employee_id).items,(n,))
++
++    def test_deleted_employees_hidden_from_admin_but_terms_retained(self):
++        t=self.service.register(self.e,TERM)
++        self.employees.delete(self.e,expected_revision=1)
++        for call in (lambda:self.service.get(t.term_id),lambda:self.service.history(self.e),
++                     lambda:self.service.register(self.e,TERM),
++                     lambda:self.service.update(t.term_id,TERM,expected=t)):
++            with self.assertRaises(EmploymentTermNotFound):
++                call()
++        self.assertEqual(self.query("SELECT term_id FROM employment_terms"),[(t.term_id,)])
++
++    def test_logout_and_mid_write_expiry(self):
++        original=AuditService.track
++        @contextmanager
++        def advance(audit,*args,**kwargs):
++            with original(audit,*args,**kwargs):
++                yield
++            self.elapsed+=10
++        with patch.object(AuditService,"track",advance):
++            with self.assertRaises(SessionRequired):
++                self.service.register(self.e,TERM)
++        self.assertEqual(self.query("SELECT count(*) FROM employment_terms"),[(0,)])
++        self.assertEqual(self.logs(),[])
++        with self.assertRaises(SessionRequired):
++            self.service.history(self.e)
++        with self.assertRaises(SessionRequired):
++            EmploymentTermService(None)
++
++    def test_second_audit_failure_rolls_back_entire_renewal(self):
++        t=self.service.register(self.e,replace(TERM,effective_to=None))
++        self.write("""CREATE TRIGGER reject_contract_create BEFORE INSERT ON audit_logs
++              WHEN NEW.target_table='employment_terms' AND NEW.action='CREATE'
++              BEGIN SELECT RAISE(ABORT,'fixture'); END""")
++        with self.assertRaises(EmploymentTermUnavailable):
++            self.service.renew(t.term_id,replace(TERM,effective_from="2027-02-01"),expected=t)
++        self.assertEqual(self.service.history(self.e).items,(t,))
++        self.assertEqual(len(self.logs()),1)
++
++    def test_concurrent_overlapping_registration(self):
++        other_auth=self.auth()
++        other=EmploymentTermService(AdminSessionAccess(other_auth,other_auth.login("owner",PASSWORD)))
++        def register(service):
++            try:
++                service.register(self.e,TERM)
++                return "ok"
++            except EmploymentTermOverlap:
++                return "overlap"
++        with ThreadPoolExecutor(max_workers=2) as pool:
++            self.assertEqual(sorted(pool.map(register,(self.service,other))),["ok","overlap"])
++        self.assertEqual(self.service.history(self.e).total,1)
++        self.assertEqual(len(self.logs()),1)
++
++
++class SchemaGateTests(Fixture):
++    VERSION=3
++
++    def test_old_schema_refused(self):
++        _,access=self.setup_admin()
++        with self.assertRaises(EmploymentTermUnavailable):
++            EmploymentTermService(access).history("unknown")
++        self.assertEqual(self.query("PRAGMA user_version"),[(3,)])
++
++    def test_migrated_v3_preserves_existing_contract(self):
++        from app.database.employee_profile_migration import migrate
++        _,access=self.setup_admin()
++        self.write("INSERT INTO employees(employee_id,branch_id,employee_code,name,hired_on) VALUES('e','b','E','Legacy','2026-01-01')")
++        self.write("""INSERT INTO employment_terms(term_id,employee_id,effective_from,effective_to,
++                 hourly_wage_krw,schedule_type) VALUES('old','e','2027-01-01',NULL,12000,'VARIABLE')""")
++        before=self.query("SELECT * FROM employment_terms")
++        migrate(self.db)
++        self.assertEqual(self.query("SELECT * FROM employment_terms"),before)
++        result=EmploymentTermService(access).applicable("e","2027-01-01")
++        self.assertEqual((result.term_id,result.hourly_wage_krw),("old",12000))
++        self.integrity()

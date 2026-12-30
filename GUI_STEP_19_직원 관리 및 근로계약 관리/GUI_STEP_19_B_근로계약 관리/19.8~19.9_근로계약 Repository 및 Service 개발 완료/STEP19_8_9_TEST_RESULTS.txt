@@ -1,0 +1,272 @@
+STEP 19.8~19.9 test execution (Linux, Python 3.12)
+New tests: 26 passed / 0 failures or skips.
+Related regression (separate from new tests): 224 collected / 210 passed / 14 skipped / 0 failures.
+Tkinter GUI skips: no graphical display. Full project suite and Windows/hardware verification not executed.
+
+test_affected_periods (test_admin_employment_terms.PolicyTests.test_affected_periods) ... ok
+test_bad_values (test_admin_employment_terms.PolicyTests.test_bad_values) ... ok
+test_valid_fixed_and_variable (test_admin_employment_terms.PolicyTests.test_valid_fixed_and_variable) ... ok
+test_existing_db_triggers_block_overlap_even_without_service (test_admin_employment_terms.RepositoryTests.test_existing_db_triggers_block_overlap_even_without_service) ... ok
+test_reads_include_preserved_deleted_history_but_writes_do_not (test_admin_employment_terms.RepositoryTests.test_reads_include_preserved_deleted_history_but_writes_do_not) ... ok
+test_transaction_and_scoping (test_admin_employment_terms.RepositoryTests.test_transaction_and_scoping) ... ok
+test_migrated_v3_preserves_existing_contract (test_admin_employment_terms.SchemaGateTests.test_migrated_v3_preserves_existing_contract) ... ok
+test_old_schema_refused (test_admin_employment_terms.SchemaGateTests.test_old_schema_refused) ... ok
+test_bad_successors_do_not_mutate (test_admin_employment_terms.ServiceTests.test_bad_successors_do_not_mutate) ... ok
+test_boundaries_gap_current_and_pagination (test_admin_employment_terms.ServiceTests.test_boundaries_gap_current_and_pagination) ... ok
+test_boundary_or_note_correction_after_final (test_admin_employment_terms.ServiceTests.test_boundary_or_note_correction_after_final) ... ok
+test_concurrent_overlapping_registration (test_admin_employment_terms.ServiceTests.test_concurrent_overlapping_registration) ... ok
+test_condition_change_preserves_prior_period (test_admin_employment_terms.ServiceTests.test_condition_change_preserves_prior_period) ... ok
+test_correction_noop_stale_and_audit_note_redaction (test_admin_employment_terms.ServiceTests.test_correction_noop_stale_and_audit_note_redaction) ... ok
+test_deleted_employees_hidden_from_admin_but_terms_retained (test_admin_employment_terms.ServiceTests.test_deleted_employees_hidden_from_admin_but_terms_retained) ... ok
+test_employment_period_and_resigned_history (test_admin_employment_terms.ServiceTests.test_employment_period_and_resigned_history) ... ok
+test_existing_indefinite_term_after_resignation_not_effective (test_admin_employment_terms.ServiceTests.test_existing_indefinite_term_after_resignation_not_effective) ... ok
+test_final_payroll_protection_and_future_split (test_admin_employment_terms.ServiceTests.test_final_payroll_protection_and_future_split) ... ok
+test_final_payroll_rejects_new_contract_over_final_period (test_admin_employment_terms.ServiceTests.test_final_payroll_rejects_new_contract_over_final_period) ... ok
+test_general_admin_and_other_branch_isolation (test_admin_employment_terms.ServiceTests.test_general_admin_and_other_branch_isolation) ... ok
+test_legacy_overlap_is_not_silently_resolved (test_admin_employment_terms.ServiceTests.test_legacy_overlap_is_not_silently_resolved) ... ok
+test_logout_and_mid_write_expiry (test_admin_employment_terms.ServiceTests.test_logout_and_mid_write_expiry) ... ok
+test_overlap_and_exact_adjacency (test_admin_employment_terms.ServiceTests.test_overlap_and_exact_adjacency) ... ok
+test_registration_read_history_and_no_schema_change (test_admin_employment_terms.ServiceTests.test_registration_read_history_and_no_schema_change) ... ok
+test_renew_indefinite_and_then_gap (test_admin_employment_terms.ServiceTests.test_renew_indefinite_and_then_gap) ... ok
+test_second_audit_failure_rolls_back_entire_renewal (test_admin_employment_terms.ServiceTests.test_second_audit_failure_rolls_back_entire_renewal) ... ok
+
+----------------------------------------------------------------------
+Ran 26 tests in 33.869s
+
+OK
+
+
+Collected 224
+test_create_edit_status_and_safe_audit_projection (test_admin_employee_gui.EmployeeAuditTests.test_create_edit_status_and_safe_audit_projection) ... ok
+test_current_branch_and_general_admin_scope (test_admin_employee_gui.EmployeeAuditTests.test_current_branch_and_general_admin_scope) ... ok
+test_preexisting_employee_audit_pii_and_malicious_values_never_rendered (test_admin_employee_gui.EmployeeAuditTests.test_preexisting_employee_audit_pii_and_malicious_values_never_rendered) ... ok
+test_status_changes_preserve_attendance_and_rfid_policy (test_admin_employee_gui.EmployeeAuditTests.test_status_changes_preserve_attendance_and_rfid_policy) ... ok
+test_auth_rechecked_after_confirmation (test_admin_employee_gui.EmployeePageLogicTests.test_auth_rechecked_after_confirmation) ... ok
+test_invalid_input_does_not_open_confirmation (test_admin_employee_gui.EmployeePageLogicTests.test_invalid_input_does_not_open_confirmation) ... ok
+test_save_confirmation_is_required_and_submit_once (test_admin_employee_gui.EmployeePageLogicTests.test_save_confirmation_is_required_and_submit_once) ... ok
+test_session_expiry_or_navigation_in_confirmation_does_not_write (test_admin_employee_gui.EmployeePageLogicTests.test_session_expiry_or_navigation_in_confirmation_does_not_write) ... ok
+test_update_conflict_reports_requery_and_only_expected_revision (test_admin_employee_gui.EmployeePageLogicTests.test_update_conflict_reports_requery_and_only_expected_revision) ... ok
+test_create_cancel_edit_confirmation_and_audit (test_admin_employee_gui.EmployeeRealGuiTests.test_create_cancel_edit_confirmation_and_audit) ... skipped 'No graphical display'
+test_expiry_during_confirmation_never_writes (test_admin_employee_gui.EmployeeRealGuiTests.test_expiry_during_confirmation_never_writes) ... skipped 'No graphical display'
+test_general_admin_status_and_future_calendar (test_admin_employee_gui.EmployeeRealGuiTests.test_general_admin_status_and_future_calendar) ... skipped 'No graphical display'
+test_navigation_discards_pending_form_and_calendar (test_admin_employee_gui.EmployeeRealGuiTests.test_navigation_discards_pending_form_and_calendar) ... skipped 'No graphical display'
+test_profile_dropdown_phone_validation_and_delete (test_admin_employee_gui.EmployeeRealGuiTests.test_profile_dropdown_phone_validation_and_delete) ... skipped 'No graphical display'
+test_validation_duplicate_and_conflict (test_admin_employee_gui.EmployeeRealGuiTests.test_validation_duplicate_and_conflict) ... skipped 'No graphical display'
+test_v2_employee_branch_requires_migration (test_admin_employee_gui.V2EmployeeViewTests.test_v2_employee_branch_requires_migration) ... ok
+test_v2_admin_still_authenticates_but_employee_management_requires_migration (test_admin_employee_management.LegacyServiceTests.test_v2_admin_still_authenticates_but_employee_management_requires_migration) ... ok
+test_backup_preserves_all_existing_rows_and_roles_rfid_history (test_admin_employee_management.MigrationTests.test_backup_preserves_all_existing_rows_and_roles_rfid_history) ... ok
+test_case_duplicate_preflight_refuses_without_touching_rows (test_admin_employee_management.MigrationTests.test_case_duplicate_preflight_refuses_without_touching_rows) ... ok
+test_cli_check_apply_and_repeat (test_admin_employee_management.MigrationTests.test_cli_check_apply_and_repeat) ... ok
+test_failed_ddl_rolls_back_and_keeps_backup (test_admin_employee_management.MigrationTests.test_failed_ddl_rolls_back_and_keeps_backup) ... ok
+test_fresh_v3_schema_matches_migrated_and_backups (test_admin_employee_management.MigrationTests.test_fresh_v3_schema_matches_migrated_and_backups) ... ok
+test_partial_schema_rejected (test_admin_employee_management.MigrationTests.test_partial_schema_rejected) ... ok
+test_partial_v2_schema_stops_before_backup (test_admin_employee_management.MigrationTests.test_partial_v2_schema_stops_before_backup) ... ok
+test_v1_missing_and_locked_sources_rejected (test_admin_employee_management.MigrationTests.test_v1_missing_and_locked_sources_rejected) ... ok
+test_db_constraints_duplicate_date_immutable_identity (test_admin_employee_management.RepositoryTests.test_db_constraints_duplicate_date_immutable_identity) ... ok
+test_transaction_and_scoped_revision (test_admin_employee_management.RepositoryTests.test_transaction_and_scoped_revision) ... ok
+test_audit_failure_rolls_back_employee_write (test_admin_employee_management.ServiceTests.test_audit_failure_rolls_back_employee_write) ... ok
+test_case_duplicate_invalid_and_pagination (test_admin_employee_management.ServiceTests.test_case_duplicate_invalid_and_pagination) ... ok
+test_concurrent_same_code_single_success (test_admin_employee_management.ServiceTests.test_concurrent_same_code_single_success) ... ok
+test_create_search_update_noop_audit_privacy (test_admin_employee_management.ServiceTests.test_create_search_update_noop_audit_privacy) ... ok
+test_expiry_during_audit_rolls_back_employee_write (test_admin_employee_management.ServiceTests.test_expiry_during_audit_rolls_back_employee_write) ... ok
+test_general_admin_branch_scope_and_stale_session (test_admin_employee_management.ServiceTests.test_general_admin_branch_scope_and_stale_session) ... ok
+test_no_session_expired_or_replaced_fail_closed (test_admin_employee_management.ServiceTests.test_no_session_expired_or_replaced_fail_closed) ... ok
+test_rfid_open_record_and_resignation_guards (test_admin_employee_management.ServiceTests.test_rfid_open_record_and_resignation_guards) ... ok
+test_invalid_fields (test_admin_employee_management.ValidationTests.test_invalid_fields) ... ok
+test_validation_normalizes_text_phone_iso_dates (test_admin_employee_management.ValidationTests.test_validation_normalizes_text_phone_iso_dates) ... ok
+test_confirm_and_cancel (test_admin_employee_profiles.DeleteCallbackTests.test_confirm_and_cancel) ... ok
+test_confirm_timeout_no_write (test_admin_employee_profiles.DeleteCallbackTests.test_confirm_timeout_no_write) ... ok
+test_migrate_backup_preserves_legacy_employee_and_branch (test_admin_employee_profiles.ProfileMigrationTests.test_migrate_backup_preserves_legacy_employee_and_branch) ... ok
+test_partial_and_rollback (test_admin_employee_profiles.ProfileMigrationTests.test_partial_and_rollback) ... ok
+test_v3_gui_gate (test_admin_employee_profiles.ProfileMigrationTests.test_v3_gui_gate) ... ok
+test_delete_audit_failure_rolls_back (test_admin_employee_profiles.ProfileServiceTests.test_delete_audit_failure_rolls_back) ... ok
+test_delete_guard_and_preserve_attendance (test_admin_employee_profiles.ProfileServiceTests.test_delete_guard_and_preserve_attendance) ... ok
+test_register_edit_workplace_keeps_rfid_branch_and_audit (test_admin_employee_profiles.ProfileServiceTests.test_register_edit_workplace_keeps_rfid_branch_and_audit) ... ok
+test_soft_delete_hides_protects_and_reserves_code (test_admin_employee_profiles.ProfileServiceTests.test_soft_delete_hides_protects_and_reserves_code) ... ok
+test_v4_backup (test_admin_employee_profiles.ProfileServiceTests.test_v4_backup) ... ok
+test_enumerated_position_and_workplace (test_admin_employee_profiles.ProfileValidationTests.test_enumerated_position_and_workplace) ... ok
+test_phone_policy (test_admin_employee_profiles.ProfileValidationTests.test_phone_policy) ... ok
+test_action_and_table_allowlists (test_audit_service.AuditTests.test_action_and_table_allowlists) ... ok
+test_admin_cannot_use_generic_update_to_clear_clock (test_audit_service.AuditTests.test_admin_cannot_use_generic_update_to_clear_clock) ... ok
+test_all_snapshot_queries_match_schema (test_audit_service.AuditTests.test_all_snapshot_queries_match_schema) ... ok
+test_arbitrary_json_disallowed_or_redacted (test_audit_service.AuditTests.test_arbitrary_json_disallowed_or_redacted) ... ok
+test_attendance_correction_records_both_times (test_audit_service.AuditTests.test_attendance_correction_records_both_times) ... ok
+test_audit_insert_failure_rolls_back_business_change (test_audit_service.AuditTests.test_audit_insert_failure_rolls_back_business_change) ... ok
+test_branch_target_scope_and_filtered_read (test_audit_service.AuditTests.test_branch_target_scope_and_filtered_read) ... ok
+test_caught_audit_failure_still_rolls_back_savepoint (test_audit_service.AuditTests.test_caught_audit_failure_still_rolls_back_savepoint) ... ok
+test_clock_release_existing_contract (test_audit_service.AuditTests.test_clock_release_existing_contract) ... ok
+test_creation_uid_redacted (test_audit_service.AuditTests.test_creation_uid_redacted) ... ok
+test_employee_snapshot (test_audit_service.AuditTests.test_employee_snapshot) ... ok
+test_existing_append_only_triggers (test_audit_service.AuditTests.test_existing_append_only_triggers) ... ok
+test_filter_paging_and_time_limits (test_audit_service.AuditTests.test_filter_paging_and_time_limits) ... ok
+test_inactive_unknown_admin_refused (test_audit_service.AuditTests.test_inactive_unknown_admin_refused) ... ok
+test_inherited_branch_scope (test_audit_service.AuditTests.test_inherited_branch_scope) ... ok
+test_multi_change_atomic_failure (test_audit_service.AuditTests.test_multi_change_atomic_failure) ... ok
+test_password_hash_redacted (test_audit_service.AuditTests.test_password_hash_redacted) ... ok
+test_physical_delete_rejected (test_audit_service.AuditTests.test_physical_delete_rejected) ... ok
+test_private_only_change_tracks_fields_not_names_phones (test_audit_service.AuditTests.test_private_only_change_tracks_fields_not_names_phones) ... ok
+test_query_filter_is_parameterized (test_audit_service.AuditTests.test_query_filter_is_parameterized) ... ok
+test_rollback_on_noop_or_blank_reason (test_audit_service.AuditTests.test_rollback_on_noop_or_blank_reason) ... ok
+test_setting_values (test_audit_service.AuditTests.test_setting_values) ... ok
+test_transaction_required (test_audit_service.AuditTests.test_transaction_required) ... ok
+test_actual_auth_and_account_events_are_read_only (test_admin_audit_view.AuditQueryTests.test_actual_auth_and_account_events_are_read_only) ... ok
+test_branch_and_category_isolation (test_admin_audit_view.AuditQueryTests.test_branch_and_category_isolation) ... ok
+test_expiry_during_query_never_returns_rows (test_admin_audit_view.AuditQueryTests.test_expiry_during_query_never_returns_rows) ... ok
+test_future_date_blocked_before_audit_db_read (test_admin_audit_view.AuditQueryTests.test_future_date_blocked_before_audit_db_read) ... ok
+test_general_admin_denied_before_query_or_detail (test_admin_audit_view.AuditQueryTests.test_general_admin_denied_before_query_or_detail) ... ok
+test_invalid_filters (test_admin_audit_view.AuditQueryTests.test_invalid_filters) ... ok
+test_invalid_json_shape_and_out_of_range_time_safe (test_admin_audit_view.AuditQueryTests.test_invalid_json_shape_and_out_of_range_time_safe) ... ok
+test_korean_name_search (test_admin_audit_view.AuditQueryTests.test_korean_name_search) ... ok
+test_kst_inclusive_range_and_combined_filters (test_admin_audit_view.AuditQueryTests.test_kst_inclusive_range_and_combined_filters) ... ok
+test_lock_expiry_logout_colors_and_safe_details (test_admin_audit_view.AuditQueryTests.test_lock_expiry_logout_colors_and_safe_details) ... ok
+test_old_access_and_unauthenticated_rejected (test_admin_audit_view.AuditQueryTests.test_old_access_and_unauthenticated_rejected) ... ok
+test_pagination_total_order_for_equal_timestamps (test_admin_audit_view.AuditQueryTests.test_pagination_total_order_for_equal_timestamps) ... ok
+test_raw_secret_json_and_reason_never_returned (test_admin_audit_view.AuditQueryTests.test_raw_secret_json_and_reason_never_returned) ... ok
+test_read_failure_sanitized_and_connection_is_read_only (test_admin_audit_view.AuditQueryTests.test_read_failure_sanitized_and_connection_is_read_only) ... ok
+test_search_actor_or_target_and_deleted_identity (test_admin_audit_view.AuditQueryTests.test_search_actor_or_target_and_deleted_identity) ... ok
+test_unknown_target_not_imputed_to_actor (test_admin_audit_view.AuditQueryTests.test_unknown_target_not_imputed_to_actor) ... ok
+test_calendar_closes_on_expired_session (test_admin_audit_view.AuditRealGuiTests.test_calendar_closes_on_expired_session) ... skipped 'No graphical display'
+test_calendar_filters_range_and_page_hide_closes_popup (test_admin_audit_view.AuditRealGuiTests.test_calendar_filters_range_and_page_hide_closes_popup) ... skipped 'No graphical display'
+test_expiry_clears_display_and_old_callbacks (test_admin_audit_view.AuditRealGuiTests.test_expiry_clears_display_and_old_callbacks) ... skipped 'No graphical display'
+test_ordinary_route_hidden_direct_access_blocked_without_logout (test_admin_audit_view.AuditRealGuiTests.test_ordinary_route_hidden_direct_access_blocked_without_logout) ... skipped 'No graphical display'
+test_widget_filters_details_colors_and_hide_clears_data (test_admin_audit_view.AuditRealGuiTests.test_widget_filters_details_colors_and_hide_clears_data) ... skipped 'No graphical display'
+test_legacy_role_cannot_read_v2_audit_view (test_admin_audit_view.LegacyAuditPermissionTests.test_legacy_role_cannot_read_v2_audit_view) ... ok
+test_explicit_transaction_rollback (test_repositories.RepositoryTests.test_explicit_transaction_rollback) ... ok
+test_inactive_employee_is_returned (test_repositories.RepositoryTests.test_inactive_employee_is_returned) ... ok
+test_leading_zero_preserved (test_repositories.RepositoryTests.test_leading_zero_preserved) ... ok
+test_lost_and_disabled_cards_are_returned (test_repositories.RepositoryTests.test_lost_and_disabled_cards_are_returned) ... ok
+test_missing_db_not_created (test_repositories.RepositoryTests.test_missing_db_not_created) ... ok
+test_parameter_binding (test_repositories.RepositoryTests.test_parameter_binding) ... ok
+test_read_only_and_foreign_keys (test_repositories.RepositoryTests.test_read_only_and_foreign_keys) ... ok
+test_registered_uid_to_employee (test_repositories.RepositoryTests.test_registered_uid_to_employee) ... ok
+test_returned_assignment_excluded (test_repositories.RepositoryTests.test_returned_assignment_excluded) ... ok
+test_reused_card_number (test_repositories.RepositoryTests.test_reused_card_number) ... ok
+test_same_uid_different_branch (test_repositories.RepositoryTests.test_same_uid_different_branch) ... ok
+test_unassigned_card (test_repositories.RepositoryTests.test_unassigned_card) ... ok
+test_unregistered_uid (test_repositories.RepositoryTests.test_unregistered_uid) ... ok
+test_wrong_branch (test_repositories.RepositoryTests.test_wrong_branch) ... ok
+test_already_working_never_closes_even_after_debounce_window (test_attendance_actions.AttendanceActionTests.test_already_working_never_closes_even_after_debounce_window) ... ok
+test_caller_transaction_not_committed_or_rolled_back (test_attendance_actions.AttendanceActionTests.test_caller_transaction_not_committed_or_rolled_back) ... ok
+test_check_in_opens_one_record_and_links_event (test_attendance_actions.AttendanceActionTests.test_check_in_opens_one_record_and_links_event) ... ok
+test_check_out_closes_same_record_and_links_event (test_attendance_actions.AttendanceActionTests.test_check_out_closes_same_record_and_links_event) ... ok
+test_checkout_crosses_midnight_preserves_original_work_date (test_attendance_actions.AttendanceActionTests.test_checkout_crosses_midnight_preserves_original_work_date) ... ok
+test_checkout_without_open_session_never_opens_record (test_attendance_actions.AttendanceActionTests.test_checkout_without_open_session_never_opens_record) ... ok
+test_clock_reversal_and_persistent_hold_precede_requested_action (test_attendance_actions.AttendanceActionTests.test_clock_reversal_and_persistent_hold_precede_requested_action) ... ok
+test_close_failure_rolls_back_both_event_and_record (test_attendance_actions.AttendanceActionTests.test_close_failure_rolls_back_both_event_and_record) ... ok
+test_concurrent_explicit_checkins_allow_only_one_open_row (test_attendance_actions.AttendanceActionTests.test_concurrent_explicit_checkins_allow_only_one_open_row) ... ok
+test_concurrent_explicit_checkouts_cannot_reopen_closed_session (test_attendance_actions.AttendanceActionTests.test_concurrent_explicit_checkouts_cannot_reopen_closed_session) ... ok
+test_duplicate_after_checkout_preserves_completed_row (test_attendance_actions.AttendanceActionTests.test_duplicate_after_checkout_preserves_completed_row) ... ok
+test_duplicate_even_if_opposite_action_selected_and_sliding_window (test_attendance_actions.AttendanceActionTests.test_duplicate_even_if_opposite_action_selected_and_sliding_window) ... ok
+test_duplicate_same_action_keeps_open (test_attendance_actions.AttendanceActionTests.test_duplicate_same_action_keeps_open) ... ok
+test_duplicate_survives_service_restart (test_attendance_actions.AttendanceActionTests.test_duplicate_survives_service_restart) ... ok
+test_exact_session_maximum_is_allowed (test_attendance_actions.AttendanceActionTests.test_exact_session_maximum_is_allowed) ... ok
+test_explicit_new_checkin_after_checkout_is_allowed (test_attendance_actions.AttendanceActionTests.test_explicit_new_checkin_after_checkout_is_allowed) ... ok
+test_inactive_device_never_transitions (test_attendance_actions.AttendanceActionTests.test_inactive_device_never_transitions) ... ok
+test_invalid_action_fails_before_clock_db_or_fallback (test_attendance_actions.AttendanceActionTests.test_invalid_action_fails_before_clock_db_or_fallback) ... ok
+test_legacy_auto_default_and_explicit_auto_can_toggle (test_attendance_actions.AttendanceActionTests.test_legacy_auto_default_and_explicit_auto_can_toggle) ... ok
+test_legacy_cli_run_still_toggles_with_real_service (test_attendance_actions.AttendanceActionTests.test_legacy_cli_run_still_toggles_with_real_service) ... ok
+test_manual_test_cannot_open_or_close (test_attendance_actions.AttendanceActionTests.test_manual_test_cannot_open_or_close) ... ok
+test_new_rejection_reasons_allowed_in_redacted_file_log (test_attendance_actions.AttendanceActionTests.test_new_rejection_reasons_allowed_in_redacted_file_log) ... ok
+test_open_failure_rolls_back_both_event_and_record (test_attendance_actions.AttendanceActionTests.test_open_failure_rolls_back_both_event_and_record) ... ok
+test_other_employee_does_not_share_debounce (test_attendance_actions.AttendanceActionTests.test_other_employee_does_not_share_debounce) ... ok
+test_outside_employment_never_transitions (test_attendance_actions.AttendanceActionTests.test_outside_employment_never_transitions) ... ok
+test_overlong_session_never_auto_closes_in_either_explicit_mode (test_attendance_actions.AttendanceActionTests.test_overlong_session_never_auto_closes_in_either_explicit_mode) ... ok
+test_post_commit_failure_does_not_rollback_or_invite_replay (test_attendance_actions.AttendanceActionTests.test_post_commit_failure_does_not_rollback_or_invite_replay) ... ok
+test_repeated_checkout_after_window_does_not_create_checkin (test_attendance_actions.AttendanceActionTests.test_repeated_checkout_after_window_does_not_create_checkin) ... ok
+test_review_session_stays_unmodified (test_attendance_actions.AttendanceActionTests.test_review_session_stays_unmodified) ... ok
+test_unknown_invalid_unassigned_disabled_cards_still_rejected (test_attendance_actions.AttendanceActionTests.test_unknown_invalid_unassigned_disabled_cards_still_rejected) ... ok
+test_wrong_checkin_does_not_extend_debounce (test_attendance_actions.AttendanceActionTests.test_wrong_checkin_does_not_extend_debounce) ... ok
+test_wrong_initial_choice_does_not_block_immediate_correction (test_attendance_actions.AttendanceActionTests.test_wrong_initial_choice_does_not_block_immediate_correction) ... ok
+test_exact_maximum (test_attendance_policy.IntegrationTests.test_exact_maximum) ... ok
+test_forward_clock (test_attendance_policy.IntegrationTests.test_forward_clock) ... ok
+test_invalid_setting (test_attendance_policy.IntegrationTests.test_invalid_setting) ... ok
+test_restart (test_attendance_policy.IntegrationTests.test_restart) ... ok
+test_sliding (test_attendance_policy.IntegrationTests.test_sliding) ... ok
+test_boundary (test_attendance_policy.PolicyTests.test_boundary) ... ok
+test_guard_isolation (test_attendance_policy.PolicyTests.test_guard_isolation) ... ok
+test_review (test_attendance_policy.PolicyTests.test_review) ... ok
+test_clock (test_attendance_service.ServiceTests.test_clock) ... ok
+test_cycle (test_attendance_service.ServiceTests.test_cycle) ... ok
+test_duplicate (test_attendance_service.ServiceTests.test_duplicate) ... ok
+test_inactive (test_attendance_service.ServiceTests.test_inactive) ... ok
+test_invalid (test_attendance_service.ServiceTests.test_invalid) ... ok
+test_long (test_attendance_service.ServiceTests.test_long) ... ok
+test_manual (test_attendance_service.ServiceTests.test_manual) ... ok
+test_overnight (test_attendance_service.ServiceTests.test_overnight) ... ok
+test_rollback (test_attendance_service.ServiceTests.test_rollback) ... ok
+test_unknown (test_attendance_service.ServiceTests.test_unknown) ... ok
+test_close_cancels_timer (test_admin_session.ControllerSessionTests.test_close_cancels_timer) ... ok
+test_db_unavailable_poll_fails_closed (test_admin_session.ControllerSessionTests.test_db_unavailable_poll_fails_closed) ... ok
+test_password_dialog_access_denied_without_login (test_admin_session.ControllerSessionTests.test_password_dialog_access_denied_without_login) ... ok
+test_revocation_poll_destroys_app_and_dialog (test_admin_session.ControllerSessionTests.test_revocation_poll_destroys_app_and_dialog) ... ok
+test_stale_timer_logout_and_password_callback_cannot_use_new_login (test_admin_session.ControllerSessionTests.test_stale_timer_logout_and_password_callback_cannot_use_new_login) ... ok
+test_timer_only_after_login_and_cancel_on_logout (test_admin_session.ControllerSessionTests.test_timer_only_after_login_and_cancel_on_logout) ... ok
+test_valid_poll_reschedules (test_admin_session.ControllerSessionTests.test_valid_poll_reschedules) ... ok
+test_db_context_cannot_bypass_authorization_with_empty_callback (test_admin_session.ProtectedActionTests.test_db_context_cannot_bypass_authorization_with_empty_callback) ... ok
+test_denial_hides_shell_and_queues_single_logout (test_admin_session.ProtectedActionTests.test_denial_hides_shell_and_queues_single_logout) ... ok
+test_protected_loader_rejects_after_read (test_admin_session.ProtectedActionTests.test_protected_loader_rejects_after_read) ... ok
+test_protected_loader_rejects_before_read (test_admin_session.ProtectedActionTests.test_protected_loader_rejects_before_read) ... ok
+test_route_and_password_action_blocked (test_admin_session.ProtectedActionTests.test_route_and_password_action_blocked) ... ok
+test_logout_cancels_session_timer_and_clears_cached_pages (test_admin_session.RealSessionGuiTests.test_logout_cancels_session_timer_and_clears_cached_pages) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_revoked_dashboard_refresh_hides_and_destroys_shell (test_admin_session.RealSessionGuiTests.test_revoked_dashboard_refresh_hides_and_destroys_shell) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_revoked_system_refresh_hides_and_destroys_shell (test_admin_session.RealSessionGuiTests.test_revoked_system_refresh_hides_and_destroys_shell) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_anonymous_denied_before_database_or_hashing (test_admin_session.SessionTests.test_anonymous_denied_before_database_or_hashing) ... ok
+test_binding_requires_session_object (test_admin_session.SessionTests.test_binding_requires_session_object) ... ok
+test_bound_password_change_logs_out (test_admin_session.SessionTests.test_bound_password_change_logs_out) ... ok
+test_branch_context_change_revokes_session (test_admin_session.SessionTests.test_branch_context_change_revokes_session) ... ok
+test_check_is_read_only_and_ignores_wall_clock_jump (test_admin_session.SessionTests.test_check_is_read_only_and_ignores_wall_clock_jump) ... ok
+test_dashboard_rechecks_same_session_after_query (test_admin_session.SessionTests.test_dashboard_rechecks_same_session_after_query) ... ok
+test_dashboard_rejects_stale_session_before_read (test_admin_session.SessionTests.test_dashboard_rejects_stale_session_before_read) ... ok
+test_database_failure_revokes_session (test_admin_session.SessionTests.test_database_failure_revokes_session) ... ok
+test_disable_revokes_account (test_admin_session.SessionTests.test_disable_revokes_account) ... ok
+test_logout_revokes_bound_session (test_admin_session.SessionTests.test_logout_revokes_bound_session) ... ok
+test_other_account_disable_does_not_revoke_current (test_admin_session.SessionTests.test_other_account_disable_does_not_revoke_current) ... ok
+test_password_change_elsewhere_revokes_session (test_admin_session.SessionTests.test_password_change_elsewhere_revokes_session) ... ok
+test_rename_revokes_account (test_admin_session.SessionTests.test_rename_revokes_account) ... ok
+test_schema_failure_revokes_session (test_admin_session.SessionTests.test_schema_failure_revokes_session) ... ok
+test_session_contains_only_immutable_identity (test_admin_session.SessionTests.test_session_contains_only_immutable_identity) ... ok
+test_stale_and_forged_sessions_cannot_use_new_login (test_admin_session.SessionTests.test_stale_and_forged_sessions_cannot_use_new_login) ... ok
+test_unexpected_verification_error_revokes_without_leaking_detail (test_admin_session.SessionTests.test_unexpected_verification_error_revokes_without_leaking_detail) ... ok
+test_username_change_revokes_account (test_admin_session.SessionTests.test_username_change_revokes_account) ... ok
+test_auto_failure_nonfatal_and_no_secrets (test_backup.BackupTests.test_auto_failure_nonfatal_and_no_secrets) ... ok
+test_auto_worker_while_input_idle (test_backup.BackupTests.test_auto_worker_while_input_idle) ... ok
+test_cancelled_preserves_previous (test_backup.BackupTests.test_cancelled_preserves_previous) ... ok
+test_cli_manual_commands (test_backup.BackupTests.test_cli_manual_commands) ... ok
+test_cli_opt_out (test_backup.BackupTests.test_cli_opt_out) ... ok
+test_cli_requires_restore_confirmation (test_backup.BackupTests.test_cli_requires_restore_confirmation) ... ok
+test_corrupted_checksum_refused (test_backup.BackupTests.test_corrupted_checksum_refused) ... ok
+test_fk_violation_refused (test_backup.BackupTests.test_fk_violation_refused) ... ok
+test_insufficient_disk_space_preserves_old_backup (test_backup.BackupTests.test_insufficient_disk_space_preserves_old_backup) ... ok
+test_integrity_check_even_if_digest_recomputed (test_backup.BackupTests.test_integrity_check_even_if_digest_recomputed) ... ok
+test_missing_db_does_not_create (test_backup.BackupTests.test_missing_db_does_not_create) ... ok
+test_missing_schema_object_refused (test_backup.BackupTests.test_missing_schema_object_refused) ... ok
+test_no_overwrite_existing (test_backup.BackupTests.test_no_overwrite_existing) ... ok
+test_no_overwrite_race (test_backup.BackupTests.test_no_overwrite_race) ... ok
+test_partial_publish_never_visible (test_backup.BackupTests.test_partial_publish_never_visible) ... ok
+test_paths_isolated_even_same_filename (test_backup.BackupTests.test_paths_isolated_even_same_filename) ... ok
+test_process_killed_mid_backup_previous_survives (test_backup.BackupTests.test_process_killed_mid_backup_previous_survives) ... ok
+test_process_lock (test_backup.BackupTests.test_process_lock) ... ok
+test_recent_invalid_snapshot_does_not_skip (test_backup.BackupTests.test_recent_invalid_snapshot_does_not_skip) ... ok
+test_recent_verified_snapshot_skips (test_backup.BackupTests.test_recent_verified_snapshot_skips) ... ok
+test_restore_existing_sidecar_refused (test_backup.BackupTests.test_restore_existing_sidecar_refused) ... ok
+test_restore_inside_bundle_refused (test_backup.BackupTests.test_restore_inside_bundle_refused) ... ok
+test_restore_produces_wal_and_preserves_source (test_backup.BackupTests.test_restore_produces_wal_and_preserves_source) ... ok
+test_restore_real_attendance_and_session (test_backup.BackupTests.test_restore_real_attendance_and_session) ... ok
+test_retention_and_unknown_files (test_backup.BackupTests.test_retention_and_unknown_files) ... ok
+test_retention_preserves_corrupt_old_copy (test_backup.BackupTests.test_retention_preserves_corrupt_old_copy) ... ok
+test_schema_version_refused (test_backup.BackupTests.test_schema_version_refused) ... ok
+test_sidecar_refused (test_backup.BackupTests.test_sidecar_refused) ... ok
+test_snapshot_consistency_under_concurrent_writer (test_backup.BackupTests.test_snapshot_consistency_under_concurrent_writer) ... ok
+test_uncommitted_rows_excluded (test_backup.BackupTests.test_uncommitted_rows_excluded) ... ok
+test_wal_uncheckpointed_committed_data (test_backup.BackupTests.test_wal_uncheckpointed_committed_data) ... ok
+test_worker_periodic_attempt_with_fake_wait (test_backup.BackupTests.test_worker_periodic_attempt_with_fake_wait) ... ok
+test_wrong_manifest_refused (test_backup.BackupTests.test_wrong_manifest_refused) ... ok
+
+----------------------------------------------------------------------
+Ran 224 tests in 131.605s
+
+OK (skipped=14)
+MIGRATION_CHECK_OK schema=2 employees=0 (no migration)
+MIGRATION_OK schema=3 employees=0
+PRE_MIGRATION_BACKUP=/tmp/rfid-step19-isic932s/fixture.pre_v3_20261229T151605_076214d5.db
+ALREADY_MIGRATED schema=3 employees=0

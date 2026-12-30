@@ -1,0 +1,10 @@
+A app/models/employment_term.py
+A app/repositories/employment_term_repository.py
+A app/services/employment_term_policy.py
+A app/services/employment_term_service.py
+A tests/test_admin_employment_terms.py
+
+STEP19_8_9_README.md
+STEP19_8_9_TEST_RESULTS.txt
+STEP19_8_9_FILES.txt
+STEP19_8_9_FROM_STEP19_7_1.patch
