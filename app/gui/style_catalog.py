@@ -35,10 +35,16 @@ def register_admin_styles(style, fonts):
     button("Admin.Tile.TButton", c.WHITE, c.BLUE_DARK, c.BLUE_LIGHT,
            pad=(0, 4), font="card", anchor="w", focus=c.FOCUS)
 
+    # Two text lines (weekday + selection mark); target 150% of the former
+    # button height using actual font metrics for the current Tk DPI/font.
+    former_height = 2 * fonts["body"].metrics("linespace") + 2 * 9 + 2
+    target_height = (3 * former_height + 1) // 2
+    weekday_lines = 2 * fonts["weekday"].metrics("linespace")
+    weekday_pad = (2, max(12, (target_height - weekday_lines - 2 + 1) // 2))
     button("Admin.WeekdayOff.TButton", "#F1F3F6", c.INK, c.BLUE_LIGHT,
-           pad=(2, 9), font="body", border=c.BORDER, focus=c.FOCUS)
+           pad=weekday_pad, font="weekday", border=c.BORDER, focus=c.FOCUS)
     button("Admin.WeekdayOn.TButton", c.BLUE, c.WHITE, c.BLUE_DARK,
-           pad=(2, 9), font="body", border=c.BLUE, focus=c.WHITE)
+           pad=weekday_pad, font="weekday", border=c.BLUE, focus=c.WHITE)
 
     # Explicit styles for editable, readonly, invalid and disabled inputs.
     field_maps = {

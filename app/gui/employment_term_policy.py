@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 import re
 
-from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS, weekday_label
+from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 from app.services.contract_schedule_policy import parse_fixed_schedule
 from app.models.employment_term import EmploymentTermInput, EmploymentTermValidationError
 from app.services.employment_term_policy import MAX_SQLITE_INT, normalize_term, term_date
@@ -231,7 +231,14 @@ def condition_label(term):
 def weekly_label(term):
     if not term.weekly_conditions_ready:
         return "미확정"
-    days = weekday_label(term.work_weekday_mask) if term.work_weekday_mask is not None else f"{term.weekly_contract_days}일"
+    mask = term.work_weekday_mask
+    if mask is None:
+        days = f"{term.weekly_contract_days}일"
+    elif type(mask) is int and 1 <= mask <= 127:
+        names = [name for i, name in enumerate(WEEKDAYS) if mask & (1 << i)]
+        days = f"{len(names)}일 / {'·'.join(names)}"
+    else:
+        days = "요일 미등록"
     return f"{duration_label(term.weekly_contract_seconds)} / {days}"
 
 

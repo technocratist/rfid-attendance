@@ -1,0 +1,72 @@
+STEP 19.14.2.7 UI follow-up test results
+Display unavailable; graphical tests skipped. Complete project regression not rerun.
+test_boundary_and_invalid_inputs (test_admin_contract_schedule.ClockPolicyTests.test_boundary_and_invalid_inputs) ... ok
+test_daytime_calculation_and_comparator_separation (test_admin_contract_schedule.ClockPolicyTests.test_daytime_calculation_and_comparator_separation) ... ok
+test_direct_service_dto_requires_matching_aggregates (test_admin_contract_schedule.ClockPolicyTests.test_direct_service_dto_requires_matching_aggregates) ... ok
+test_legacy_and_variable_are_not_assigned_guessed_times (test_admin_contract_schedule.ClockPolicyTests.test_legacy_and_variable_are_not_assigned_guessed_times) ... ok
+test_overnight_break_and_no_break (test_admin_contract_schedule.ClockPolicyTests.test_overnight_break_and_no_break) ... ok
+test_weekly_column_compact_labels_and_legacy_fallbacks (test_admin_contract_schedule.ClockPolicyTests.test_weekly_column_compact_labels_and_legacy_fallbacks) ... ok
+test_ddl_error_rolls_back_and_keeps_independent_backup (test_admin_contract_schedule.MigrationTests.test_ddl_error_rolls_back_and_keeps_independent_backup) ... ok
+test_partial_schema_and_failed_backup (test_admin_contract_schedule.MigrationTests.test_partial_schema_and_failed_backup) ... ok
+test_preserve_old_data_backup_and_v5_api_then_v6 (test_admin_contract_schedule.MigrationTests.test_preserve_old_data_backup_and_v5_api_then_v6) ... ok
+test_fixed_gui_save_reopen_and_change (test_admin_contract_schedule.RealGuiTests.test_fixed_gui_save_reopen_and_change) ... skipped 'No graphical display'
+test_legacy_form_preserves_unknown_clock_values (test_admin_contract_schedule.TclFormTests.test_legacy_form_preserves_unknown_clock_values) ... ok
+test_live_derived_values_mode_switch_and_invalid_input (test_admin_contract_schedule.TclFormTests.test_live_derived_values_mode_switch_and_invalid_input) ... ok
+test_employee_rfid_and_backup_compatibility (test_admin_contract_schedule.V6IntegrationTests.test_employee_rfid_and_backup_compatibility) ... ok
+test_final_payroll_blocks_clock_only_change (test_admin_contract_schedule.V6IntegrationTests.test_final_payroll_blocks_clock_only_change) ... ok
+test_new_change_renew_keep_old_weekdays_and_audit (test_admin_contract_schedule.V6IntegrationTests.test_new_change_renew_keep_old_weekdays_and_audit) ... ok
+test_sql_guards_and_malformed_schema (test_admin_contract_schedule.V6IntegrationTests.test_sql_guards_and_malformed_schema) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 2.944s
+
+OK (skipped=1)
+test_bad_rows_fail_before_widget_is_touched (test_admin_styles.DataTableContractTests.test_bad_rows_fail_before_widget_is_touched) ... ok
+test_column_contract (test_admin_styles.DataTableContractTests.test_column_contract) ... ok
+test_demo_filters_are_combined (test_admin_styles.DataTableContractTests.test_demo_filters_are_combined) ... ok
+test_empty_duplicate_and_invalid_columns (test_admin_styles.DataTableContractTests.test_empty_duplicate_and_invalid_columns) ... ok
+test_empty_table_no_delete_on_empty_tree (test_admin_styles.DataTableContractTests.test_empty_table_no_delete_on_empty_tree) ... ok
+test_invalid_state_helper_does_not_change_other_states (test_admin_styles.DataTableContractTests.test_invalid_state_helper_does_not_change_other_states) ... ok
+test_row_conversion_preserves_leading_zero_and_korean (test_admin_styles.DataTableContractTests.test_row_conversion_preserves_leading_zero_and_korean) ... ok
+test_table_replacement_preserves_selection_and_alternates_tags (test_admin_styles.DataTableContractTests.test_table_replacement_preserves_selection_and_alternates_tags) ... ok
+test_buttons_and_disabled_callback (test_admin_styles.RealStyleTests.test_buttons_and_disabled_callback) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_checkbox_variable_binding (test_admin_styles.RealStyleTests.test_checkbox_variable_binding) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_inputs_and_password (test_admin_styles.RealStyleTests.test_inputs_and_password) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_preview_filters_reset_and_removes_only_samples (test_admin_styles.RealStyleTests.test_preview_filters_reset_and_removes_only_samples) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_table_scrollbars_row_tags_and_selection (test_admin_styles.RealStyleTests.test_table_scrollbars_row_tags_and_selection) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_weekday_button_native_height_and_alignment (test_admin_styles.RealStyleTests.test_weekday_button_native_height_and_alignment) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_checkbutton_panel_and_page_surfaces (test_admin_styles.StyleContractTests.test_checkbutton_panel_and_page_surfaces) ... ok
+test_danger_distinct_from_primary_and_secondary (test_admin_styles.StyleContractTests.test_danger_distinct_from_primary_and_secondary) ... ok
+test_disabled_precedes_mouse_states_in_each_button (test_admin_styles.StyleContractTests.test_disabled_precedes_mouse_states_in_each_button) ... ok
+test_font_names_are_unique_and_legacy_names_remain (test_admin_styles.StyleContractTests.test_font_names_are_unique_and_legacy_names_remain) ... ok
+test_invalid_and_focus_and_disabled_field_precedence (test_admin_styles.StyleContractTests.test_invalid_and_focus_and_disabled_field_precedence) ... ok
+test_namespaced_styles_only (test_admin_styles.StyleContractTests.test_namespaced_styles_only) ... ok
+test_original_button_style_metrics_are_retained (test_admin_styles.StyleContractTests.test_original_button_style_metrics_are_retained) ... ok
+test_spacing_tokens_are_ordered (test_admin_styles.StyleContractTests.test_spacing_tokens_are_ordered) ... ok
+test_table_selected_state_overrides_base_colors (test_admin_styles.StyleContractTests.test_table_selected_state_overrides_base_colors) ... ok
+test_table_uses_font_based_row_height (test_admin_styles.StyleContractTests.test_table_uses_font_based_row_height) ... ok
+test_weekday_buttons_share_larger_font_and_height (test_admin_styles.StyleContractTests.test_weekday_buttons_share_larger_font_and_height) ... ok
+test_preview_styles_no_auth_context (test_admin_styles.StyleEntryTests.test_preview_styles_no_auth_context) ... ok
+test_preview_styles_rejects_db_options_and_other_modes_without_io (test_admin_styles.StyleEntryTests.test_preview_styles_rejects_db_options_and_other_modes_without_io) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 0.090s
+
+OK (skipped=6)
+test_draft_persists_across_months_and_revisions (test_admin_variable_schedule.CalendarPolicyTests.test_draft_persists_across_months_and_revisions) ... ok
+test_month_cells_and_leap_year (test_admin_variable_schedule.CalendarPolicyTests.test_month_cells_and_leap_year) ... ok
+test_per_day_totals_and_overnight (test_admin_variable_schedule.CalendarPolicyTests.test_per_day_totals_and_overnight) ... ok
+test_prepare_variable_data (test_admin_variable_schedule.CalendarPolicyTests.test_prepare_variable_data) ... ok
+test_validation (test_admin_variable_schedule.CalendarPolicyTests.test_validation) ... ok
+test_failed_ddl_rolls_back (test_admin_variable_schedule.MigrationTests.test_failed_ddl_rolls_back) ... ok
+test_migration_preserves_rows_and_backup (test_admin_variable_schedule.MigrationTests.test_migration_preserves_rows_and_backup) ... ok
+test_calendar_switch_month_and_save (test_admin_variable_schedule.RealGuiTests.test_calendar_switch_month_and_save) ... skipped 'No graphical display'
+test_final_payroll_blocks_date_only_change (test_admin_variable_schedule.V7Tests.test_final_payroll_blocks_date_only_change) ... ok
+test_invalid_direct_sql_and_cross_contract_overlap (test_admin_variable_schedule.V7Tests.test_invalid_direct_sql_and_cross_contract_overlap) ... ok
+test_register_correct_change_and_audit (test_admin_variable_schedule.V7Tests.test_register_correct_change_and_audit) ... ok
+test_rfid_backup_and_schema (test_admin_variable_schedule.V7Tests.test_rfid_backup_and_schema) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 3.188s
+
+OK (skipped=1)

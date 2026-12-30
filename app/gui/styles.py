@@ -40,4 +40,5 @@ FONT_SPECS = (
     ("title", 23, "bold"), ("card", 14, "bold"),
     ("input", 10, "normal"), ("table", 10, "normal"),
     ("table_heading", 10, "bold"),
+    ("weekday", 14, "normal"),
 )

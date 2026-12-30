@@ -41,7 +41,21 @@ class ClockPolicyTests(unittest.TestCase):
                           data.weekly_contract_seconds,data.weekly_contract_days), (25200,3600,64800,3))
         self.assertEqual(data.normal_worker_days_per_week,5)
         self.assertEqual(weekday_label(data.work_weekday_mask),"3일 · 월 / 목 / 금")
-        self.assertEqual(weekly_label(term_snapshot(data)),"18:00 / 3일 · 월 / 목 / 금")
+        self.assertEqual(weekly_label(term_snapshot(data)),"18:00 / 3일 / 월·목·금")
+
+    def test_weekly_column_compact_labels_and_legacy_fallbacks(self):
+        data = replace(FIXED, **parse_fixed_schedule(7, "10:00", "17:00", "13:00", "13:30"))
+        self.assertEqual(weekly_label(term_snapshot(data)), "19:30 / 3일 / 월·화·수")
+        self.assertEqual(weekly_label(term_snapshot(FIXED)), "15:00 / 3일")
+        variable = replace(FIXED, schedule_type="VARIABLE", weekly_contract_seconds=None,
+                           weekly_contract_days=None, daily_scheduled_seconds=None,
+                           daily_break_seconds=None)
+        self.assertEqual(weekly_label(term_snapshot(variable)), "미확정")
+        self.assertEqual(weekly_label(term_snapshot(replace(FIXED, schedule_type="VARIABLE"))),
+                         "15:00 / 3일")
+        self.assertEqual(weekly_label(term_snapshot(replace(data, work_weekday_mask=0))),
+                         "19:30 / 요일 미등록")
+        self.assertEqual(weekday_label(7), "3일 · 월 / 화 / 수")
 
     def test_overnight_break_and_no_break(self):
         detail=parse_fixed_schedule(1,"22:00","06:00","01:00","01:30")

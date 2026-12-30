@@ -30,6 +30,8 @@ class StyleContractTests(unittest.TestCase):
         self.style = FakeStyle()
         self.fonts = {key: Mock(name=key) for key, _, _ in styles.FONT_SPECS}
         self.fonts["table"].metrics.return_value = 20
+        self.fonts["body"].metrics.return_value = 20
+        self.fonts["weekday"].metrics.return_value = 28
         register_admin_styles(self.style, self.fonts)
 
     def test_font_names_are_unique_and_legacy_names_remain(self):
@@ -53,6 +55,26 @@ class StyleContractTests(unittest.TestCase):
                               ("Admin.Primary.TButton", (16, 9)), ("Admin.Secondary.TButton", (12, 9)),
                               ("Admin.Tile.TButton", (0, 4))):
             self.assertEqual(self.style.options[name]["padding"], padding)
+
+    def test_weekday_buttons_share_larger_font_and_height(self):
+        sizes = {name: size for name, size, _ in styles.FONT_SPECS}
+        self.assertEqual(sizes["body"], 10)
+        self.assertEqual(sizes["weekday"], 14)
+        for name, color in (("Admin.WeekdayOn.TButton", styles.BLUE),
+                            ("Admin.WeekdayOff.TButton", "#F1F3F6")):
+            props = self.style.options[name]
+            self.assertIs(props["font"], self.fonts["weekday"])
+            self.assertEqual(props["padding"], (2, 16))
+            self.assertEqual(props["background"], color)
+            self.assertEqual(2*28 + 2*props["padding"][1] + 2,
+                             (3*(2*20 + 2*9 + 2))//2)
+        # Only weekday controls have changed; existing body font is retained.
+        self.assertIs(self.style.options["Admin.TCheckbutton"]["font"], self.fonts["body"])
+        self.fonts["body"].metrics.return_value = 30
+        self.fonts["weekday"].metrics.return_value = 42
+        register_admin_styles(self.style, self.fonts)
+        vertical = self.style.options["Admin.WeekdayOff.TButton"]["padding"][1]
+        self.assertEqual(2*42 + 2*vertical + 2, (3*(2*30 + 2*9 + 2))//2)
 
     def test_danger_distinct_from_primary_and_secondary(self):
         for name, color in (("Admin.Primary.TButton", styles.BLUE),
@@ -236,6 +258,25 @@ class RealStyleTests(unittest.TestCase):
         action.assert_called_once_with()
         self.assertEqual(self.theme.style.lookup("Admin.Danger.TButton", "background", ("disabled", "active")),
                          styles.DISABLED_BG)
+
+    def test_weekday_button_native_height_and_alignment(self):
+        from tkinter import ttk
+        style = self.theme.style
+        reference = "Test.LegacyWeekday.TButton"
+        style.configure(reference, **style.configure("Admin.WeekdayOff.TButton"))
+        style.configure(reference, font=self.theme.fonts["body"], padding=(2, 9))
+        old = ttk.Button(self.root, text="월\n□", width=3, style=reference)
+        off = ttk.Button(self.root, text="월\n□", width=3, style="Admin.WeekdayOff.TButton")
+        on = ttk.Button(self.root, text="화\n✓", width=3, style="Admin.WeekdayOn.TButton")
+        old.grid(row=0, column=0)
+        off.grid(row=1, column=0, sticky="nsew")
+        on.grid(row=1, column=1, sticky="nsew")
+        self.root.update_idletasks()
+        ratio = off.winfo_reqheight() / old.winfo_reqheight()
+        # Native theme borders and glyph fallback can differ by platform.
+        self.assertGreaterEqual(ratio, 1.30)
+        self.assertLessEqual(ratio, 1.70)
+        self.assertEqual(off.winfo_height(), on.winfo_height())
 
     def test_inputs_and_password(self):
         from app.gui.components import entry, combobox, set_invalid
