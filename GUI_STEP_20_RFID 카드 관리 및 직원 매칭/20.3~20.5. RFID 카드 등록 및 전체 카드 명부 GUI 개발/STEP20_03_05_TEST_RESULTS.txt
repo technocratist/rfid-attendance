@@ -1,0 +1,84 @@
+STEP 20.3~20.5 verification
+Python: 3.12.16
+SQLite: 3.55.0
+Environment: Linux; graphical display unavailable (Tk desktop tests skipped);
+no Windows RFID physical reader / existing Windows EXE validation.
+PYTHONPATH=/usr/lib/python3/dist-packages (existing Rich dependency).
+
+LATEST dedicated STEP 20.3~20.5: 19 total / 17 passed / 0 failed / 0 errors / 2 skipped.
+STEP 20.1~20.2 core: 20 total / 20 passed / 0 failed / 0 errors / 0 skipped.
+FULL regression: 1278 total / 1144 passed / 0 failed / 0 errors / 134 skipped.
+Admin subset within full regression (not a separate run):
+788 total / 667 passed / 0 failed / 0 errors / 121 skipped.
+
+Note: full regression discovery began before the final dedicated test addition
+(employee GUI supervisor collision test) and the final Tk focus retry/desktop
+cleanup improvements. The full run includes the original 18 STEP 20.3~20.5
+tests, and the final dedicated suite of 19 tests was rerun independently after
+the changes. Full regression was not repeated after these last changes.
+Desktop validation (--require-gui), Windows-specific OS lock behavior and actual
+RFID hardware integration remain to be performed by the operator.
+
+Commands:
+python -m unittest discover -s tests -p "test_admin_card_registration_gui.py" -v
+python -m unittest discover -s tests -p "test_admin_rfid_card_core.py" -v
+python -m unittest discover -s tests -v
+Windows desktop acceptance: python -m scripts.run_admin_gui_tests --require-gui
+
+Latest dedicated test log:
+test_close_disables_capture (test_admin_card_registration_gui.CaptureTests.test_close_disables_capture) ... ok
+test_invalid_overflow_timeout_and_interruption (test_admin_card_registration_gui.CaptureTests.test_invalid_overflow_timeout_and_interruption) ... ok
+test_keypad_fallback_and_shortcut (test_admin_card_registration_gui.CaptureTests.test_keypad_fallback_and_shortcut) ... ok
+test_not_complete_before_enter_and_empty_enter (test_admin_card_registration_gui.CaptureTests.test_not_complete_before_enter_and_empty_enter) ... ok
+test_numlock_enter_and_leading_zero (test_admin_card_registration_gui.CaptureTests.test_numlock_enter_and_leading_zero) ... ok
+test_real_form_capture_filter_and_navigation_release (test_admin_card_registration_gui.DesktopCardTests.test_real_form_capture_filter_and_navigation_release) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_real_logout_releases_registration (test_admin_card_registration_gui.DesktopCardTests.test_real_logout_releases_registration) ... skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+test_cross_process_and_crash_releases (test_admin_card_registration_gui.LockTests.test_cross_process_and_crash_releases) ... ok
+test_partial_acquisition_releases_runtime (test_admin_card_registration_gui.LockTests.test_partial_acquisition_releases_runtime) ... ok
+test_registration_locks_same_db_and_runtime (test_admin_card_registration_gui.LockTests.test_registration_locks_same_db_and_runtime) ... ok
+test_failed_lock_no_form_and_no_service_write (test_admin_card_registration_gui.PageLifecycleTests.test_failed_lock_no_form_and_no_service_write) ... ok
+test_form_constructor_failure_and_logout_release (test_admin_card_registration_gui.PageLifecycleTests.test_form_constructor_failure_and_logout_release) ... ok
+test_navigation_during_confirmation_cancels_write (test_admin_card_registration_gui.PageLifecycleTests.test_navigation_during_confirmation_cancels_write) ... ok
+test_save_and_release_and_cancelled_confirmation (test_admin_card_registration_gui.PageLifecycleTests.test_save_and_release_and_cancelled_confirmation) ... ok
+test_employee_gui_supervisor_rejects_registration_lock (test_admin_card_registration_gui.RegistryTests.test_employee_gui_supervisor_rejects_registration_lock) ... ok
+test_real_cli_rejects_registration_lock (test_admin_card_registration_gui.RegistryTests.test_real_cli_rejects_registration_lock) ... ok
+test_registration_has_no_attendance_mutation (test_admin_card_registration_gui.RegistryTests.test_registration_has_no_attendance_mutation) ... ok
+test_search_filter_sort_pagination (test_admin_card_registration_gui.RegistryTests.test_search_filter_sort_pagination) ... ok
+test_sort_filter_invalid_and_authenticated (test_admin_card_registration_gui.RegistryTests.test_sort_filter_invalid_and_authenticated) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 4.091s
+
+OK (skipped=2)
+
+Core test log:
+test_existing_db_unique_and_immutable_history_guards (test_admin_rfid_card_core.RepositoryTests.test_existing_db_unique_and_immutable_history_guards) ... ok
+test_existing_schema_and_transaction_owned_insert_update_return (test_admin_rfid_card_core.RepositoryTests.test_existing_schema_and_transaction_owned_insert_update_return) ... ok
+test_missing_guard_rejects_admin_operations (test_admin_rfid_card_core.RepositoryTests.test_missing_guard_rejects_admin_operations) ... ok
+test_assign_revoke_reassign_history_and_attendance_preserved (test_admin_rfid_card_core.ServiceTests.test_assign_revoke_reassign_history_and_attendance_preserved) ... ok
+test_audit_actor_fixed_events_no_uid_or_free_text (test_admin_rfid_card_core.ServiceTests.test_audit_actor_fixed_events_no_uid_or_free_text) ... ok
+test_branch_isolation_and_session_expiry (test_admin_rfid_card_core.ServiceTests.test_branch_isolation_and_session_expiry) ... ok
+test_clock_rollback_cannot_break_history (test_admin_rfid_card_core.ServiceTests.test_clock_rollback_cannot_break_history) ... ok
+test_concurrent_assignments_must_have_one_winner (test_admin_rfid_card_core.ServiceTests.test_concurrent_assignments_must_have_one_winner) ... ok
+test_deleted_employee_history_stays_visible (test_admin_rfid_card_core.ServiceTests.test_deleted_employee_history_stays_visible) ... ok
+test_duplicate_assignments_employee_state_and_stale_revoke (test_admin_rfid_card_core.ServiceTests.test_duplicate_assignments_employee_state_and_stale_revoke) ... ok
+test_invalid_queries_and_reason_leave_state_unchanged (test_admin_rfid_card_core.ServiceTests.test_invalid_queries_and_reason_leave_state_unchanged) ... ok
+test_legacy_noncanonical_uid_not_double_registered (test_admin_rfid_card_core.ServiceTests.test_legacy_noncanonical_uid_not_double_registered) ... ok
+test_open_attendance_blocks_return_reassign_and_disable (test_admin_rfid_card_core.ServiceTests.test_open_attendance_blocks_return_reassign_and_disable) ... ok
+test_reassignment_second_audit_failure_rolls_back_everything (test_admin_rfid_card_core.ServiceTests.test_reassignment_second_audit_failure_rolls_back_everything) ... ok
+test_register_lookup_update_noop_and_duplicate (test_admin_rfid_card_core.ServiceTests.test_register_lookup_update_noop_and_duplicate) ... ok
+test_registration_audit_failure_rolls_back (test_admin_rfid_card_core.ServiceTests.test_registration_audit_failure_rolls_back) ... ok
+test_registry_filters_and_history_pagination (test_admin_rfid_card_core.ServiceTests.test_registry_filters_and_history_pagination) ... ok
+test_status_disable_restore_and_lost_number_reuse (test_admin_rfid_card_core.ServiceTests.test_status_disable_restore_and_lost_number_reuse) ... ok
+test_invalid_uids (test_admin_rfid_card_core.UIDTests.test_invalid_uids) ... ok
+test_reader_parity_and_leading_zeros (test_admin_rfid_card_core.UIDTests.test_reader_parity_and_leading_zeros) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 15.178s
+
+OK
+
+Full regression summary:
+Ran 1278 tests in 443.573s
+
+OK (skipped=134)

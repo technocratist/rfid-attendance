@@ -80,6 +80,15 @@ class AdminApplication(tk.Frame):
                 authorize=self._require_access, term_operation=self.employment_term_operation,
                 audit_loader=self.refresh_audit if session.role == SUPER_ADMIN and "audit" not in overrides else None,
                 authorize_audit=self.authorize_audit_detail if session.role == SUPER_ADMIN and "audit" not in overrides else None)
+        self._card_service = None
+        if context is not None and session.role is not None and "cards" not in overrides:
+            from app.services.rfid_card_service import RfidCardService
+            from app.gui.card_registration import RegistrationLock
+            self._card_service = RfidCardService(self.session_access)
+            self._factories["cards"] = partial(
+                self._factories["cards"], operation=self.card_operation,
+                authorize=self._require_access,
+                lock_factory=lambda: RegistrationLock(context.settings.db_path, context.settings.config_path))
         self._audit_service = None
         if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
             from app.services.admin_audit_query import AdminAuditQueryService
@@ -291,6 +300,20 @@ class AdminApplication(tk.Frame):
             try:
                 # Do not re-read session state after a committed mutation and
                 # mistakenly report it as failed. The service validates at commit.
+                return call()
+            except AuthError as exc:
+                self._deny_access(exc)
+                raise
+        return self._load_protected(call)
+
+    def card_operation(self, method, *args, **kwargs):
+        """Only the authenticated, branch-bound registration/registry API."""
+        self._require_access()
+        if self._card_service is None or method not in ("branch_info", "search", "register"):
+            raise SessionRequired("RFID 카드 관리 기능에 접근할 수 없습니다.")
+        call = lambda: getattr(self._card_service, method)(*args, **kwargs)
+        if method == "register":
+            try:
                 return call()
             except AuthError as exc:
                 self._deny_access(exc)

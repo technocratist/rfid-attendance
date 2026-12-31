@@ -107,11 +107,20 @@ class RfidCardService:
         with self._scope() as (cards,_assignments,_employees,session):
             return cards.by_number(session.branch_id,text(card_number,"card_number",64))
 
-    def search(self, *, keyword="", status=None, assigned=None, limit=100, offset=0):
+    def search(self, *, keyword="", status=None, assigned=None, workplace=None,
+               sort_by="number", descending=False, limit=100, offset=0):
         with self._scope() as (cards,_assignments,_employees,session):
             keyword=registry_filters(keyword,status,assigned,limit,offset)
+            from app.models.employee import WORKPLACES
+            from app.models.rfid_card import RfidCardValidationError
+            if workplace is not None and (not isinstance(workplace,str) or workplace not in (*WORKPLACES,"")):
+                raise RfidCardValidationError("workplace", "소속 지점을 선택하세요.")
+            if (not isinstance(sort_by,str) or sort_by not in cards.REGISTRY_SORTS
+                    or type(descending) is not bool):
+                raise RfidCardValidationError("sort_by", "유효한 정렬 기준을 선택하세요.")
             return cards.registry(session.branch_id,keyword=keyword,status=status,
-                                  assigned=assigned,limit=limit,offset=offset)
+                                  assigned=assigned,workplace=workplace,sort_by=sort_by,
+                                  descending=descending,limit=limit,offset=offset)
 
     def current_assignment(self, card_id):
         with self._scope() as (cards,assignments,_employees,session):

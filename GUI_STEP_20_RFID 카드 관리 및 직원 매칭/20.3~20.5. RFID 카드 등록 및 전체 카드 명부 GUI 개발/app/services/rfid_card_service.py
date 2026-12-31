@@ -1,0 +1,270 @@
+"""STEP 20.2: authenticated branch-scoped RFID card administration.
+
+No GUI or HID access, no attendance mutation, no autonomous transaction.
+All mutation+audit pairs are atomic on the issued admin session's connection.
+"""
+from contextlib import contextmanager
+import sqlite3
+from uuid import uuid4
+
+from app.database.schema_versions import card_schema_complete, profile_schema_complete, schema_version, supports_attendance_schema
+from app.infrastructure.system_clock import capture_clock, local_datetime
+from app.models.audit import AuditActor
+from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
+from app.models.rfid_card import (
+    RfidCard, RfidCardNotFound, RfidCardConflict, RfidCardUnavailable,
+    CardStateError, CardAssignmentError, DuplicateCardUID, DuplicateCardNumber,
+    LIVE_CARD_STATUSES,
+)
+from app.repositories.card_repository import RfidCardRepository
+from app.repositories.assignment_repository import CardAssignmentRepository
+from app.repositories.employee_repository import EmployeeRepository
+from app.services.admin_session_access import AdminSessionAccess
+from app.services.audit_service import AuditService
+from app.services.rfid_card_policy import registration, text, uid_value, status_value, pagination, registry_filters
+
+
+class RfidCardService:
+    def __init__(self, access: AdminSessionAccess):
+        if not isinstance(access, AdminSessionAccess):
+            raise SessionRequired("관리자 로그인이 필요합니다.")
+        self._access = access
+
+    @contextmanager
+    def _scope(self, *, write=False):
+        with self._access.authorized_connection(write=write) as (conn, session):
+            try:
+                if (session.role not in (ADMIN,SUPER_ADMIN) or schema_version(conn) not in (4,5,6,7)
+                        or not profile_schema_complete(conn) or not supports_attendance_schema(conn)
+                        or not card_schema_complete(conn)):
+                    raise RfidCardUnavailable("RFID 카드 관리 DB 구조 또는 버전을 확인하세요.")
+                yield (RfidCardRepository(conn), CardAssignmentRepository(conn),
+                       EmployeeRepository(conn), session)
+            except sqlite3.Error:
+                raise RfidCardUnavailable("RFID 카드 DB 처리 실패. 데이터와 시스템 상태를 확인하세요.") from None
+
+    @staticmethod
+    def _card(cards, branch, card_id):
+        card = cards.get(branch,text(card_id,"card_id",128))
+        if card is None:
+            raise RfidCardNotFound()
+        return card
+
+    @staticmethod
+    def _expect(card, expected):
+        if not isinstance(expected,RfidCard) or card != expected:
+            raise RfidCardConflict()
+
+    @staticmethod
+    def _audit(cards, session):
+        return AuditService(cards.conn,session.branch_id,AuditActor.admin(session.admin_id))
+
+    @staticmethod
+    def _now():
+        at,_ = capture_clock()
+        if type(at) is not int or at < 0:
+            raise CardAssignmentError("시스템 시각을 확인하세요.")
+        try:
+            stamp = local_datetime(at)
+        except (ValueError,OverflowError,OSError):
+            raise CardAssignmentError("시스템 시각을 확인하세요.") from None
+        return at,stamp.date().isoformat()
+
+    @staticmethod
+    def _employee(employees, branch, employee_id, today):
+        employee = employees.get(branch,text(employee_id,"employee_id",128))
+        if employee is None:
+            raise CardAssignmentError("할당할 직원을 찾을 수 없습니다.")
+        if (employee.status!="ACTIVE" or employee.hired_on>today
+                or employee.resigned_on is not None and employee.resigned_on<today):
+            raise CardAssignmentError("현재 재직 중인 직원에게만 카드를 할당할 수 있습니다.")
+        if employees.has_open_attendance(branch,employee.employee_id):
+            raise CardAssignmentError("미종료 근무 기록을 먼저 처리하세요.")
+        return employee
+
+    def branch_info(self):
+        """Same trusted attendance DB branch as EmployeeService."""
+        with self._scope() as (cards,_assignments,_employees,session):
+            row = cards.conn.execute("SELECT branch_code,name FROM branches WHERE branch_id=?",
+                                     (session.branch_id,)).fetchone()
+            if row is None:
+                raise RfidCardUnavailable("소속 지점을 확인할 수 없습니다.")
+            return row["branch_code"],row["name"]
+
+    def get(self, card_id):
+        with self._scope() as (cards,_assignments,_employees,session):
+            return self._card(cards,session.branch_id,card_id)
+
+    def get_by_uid(self, uid):
+        with self._scope() as (cards,_assignments,_employees,session):
+            card=cards.by_uid(session.branch_id,uid_value(uid))
+            if card is None:
+                raise RfidCardNotFound()
+            return card
+
+    def get_by_number(self, card_number):
+        """Include historical LOST/RETIRED cards sharing a sticker number."""
+        with self._scope() as (cards,_assignments,_employees,session):
+            return cards.by_number(session.branch_id,text(card_number,"card_number",64))
+
+    def search(self, *, keyword="", status=None, assigned=None, workplace=None,
+               sort_by="number", descending=False, limit=100, offset=0):
+        with self._scope() as (cards,_assignments,_employees,session):
+            keyword=registry_filters(keyword,status,assigned,limit,offset)
+            from app.models.employee import WORKPLACES
+            from app.models.rfid_card import RfidCardValidationError
+            if workplace is not None and (not isinstance(workplace,str) or workplace not in (*WORKPLACES,"")):
+                raise RfidCardValidationError("workplace", "소속 지점을 선택하세요.")
+            if (not isinstance(sort_by,str) or sort_by not in cards.REGISTRY_SORTS
+                    or type(descending) is not bool):
+                raise RfidCardValidationError("sort_by", "유효한 정렬 기준을 선택하세요.")
+            return cards.registry(session.branch_id,keyword=keyword,status=status,
+                                  assigned=assigned,workplace=workplace,sort_by=sort_by,
+                                  descending=descending,limit=limit,offset=offset)
+
+    def current_assignment(self, card_id):
+        with self._scope() as (cards,assignments,_employees,session):
+            card=self._card(cards,session.branch_id,card_id)
+            return assignments.current_for_card(session.branch_id,card.card_id)
+
+    def current_for_employee(self, employee_id):
+        with self._scope() as (_cards,assignments,employees,session):
+            employee_id=text(employee_id,"employee_id",128)
+            if employees.get(session.branch_id,employee_id) is None:
+                raise CardAssignmentError("직원을 찾을 수 없습니다.")
+            return assignments.current_for_employee(session.branch_id,employee_id)
+
+    def history(self, *, card_id=None, employee_id=None, limit=100, offset=0):
+        """History includes returned assignments of logically deleted staff.
+
+        Branch scope is enforced even for historical data. No caller-selected DB.
+        """
+        with self._scope() as (cards,assignments,_employees,session):
+            branch=session.branch_id
+            pagination(limit,offset)
+            if card_id is None and employee_id is None:
+                raise CardAssignmentError("카드 또는 직원을 지정하세요.")
+            if card_id is not None:
+                card_id=self._card(cards,branch,card_id).card_id
+            if employee_id is not None:
+                employee_id=text(employee_id,"employee_id",128)
+                if cards.conn.execute("SELECT 1 FROM employees WHERE branch_id=? AND employee_id=?",
+                                      (branch,employee_id)).fetchone() is None:
+                    raise CardAssignmentError("직원을 찾을 수 없습니다.")
+            return assignments.history(branch,card_id=card_id,employee_id=employee_id,limit=limit,offset=offset)
+
+    def register(self, data):
+        with self._scope(write=True) as (cards,_assignments,_employees,session):
+            data=registration(data)
+            branch=session.branch_id
+            if cards.uid_taken(branch,data.uid):
+                raise DuplicateCardUID()
+            if cards.live_number_taken(branch,data.card_number):
+                raise DuplicateCardNumber()
+            card_id=str(uuid4())
+            with self._audit(cards,session).track("rfid_cards",card_id,"CREATE","RFID_CARD_CREATED"):
+                return cards.insert(branch,card_id,data)
+
+    def update(self, card_id, *, card_number, expected):
+        """Edit sticker number, not physical UID or owning branch."""
+        with self._scope(write=True) as (cards,_assignments,_employees,session):
+            branch=session.branch_id
+            card=self._card(cards,branch,card_id)
+            self._expect(card,expected)
+            number=text(card_number,"card_number",64)
+            if card.card_number==number:
+                return card
+            if card.status in LIVE_CARD_STATUSES and cards.live_number_taken(branch,number,exclude=card.card_id):
+                raise DuplicateCardNumber()
+            with self._audit(cards,session).track("rfid_cards",card.card_id,"UPDATE","RFID_CARD_UPDATED"):
+                return cards.update(branch,card.card_id,card_number=number,status=card.status,expected=card)
+
+    def set_status(self, card_id, status, *, expected):
+        """v7 primitive. LOST/RETIRED require prior return; replacement workflow is later."""
+        with self._scope(write=True) as (cards,assignments,employees,session):
+            branch=session.branch_id
+            card=self._card(cards,branch,card_id)
+            self._expect(card,expected)
+            status=status_value(status)
+            if card.status==status:
+                return card
+            if card.status=="RETIRED":
+                raise CardStateError("폐기된 카드는 다시 활성화할 수 없습니다.")
+            current=assignments.current_for_card(branch,card.card_id)
+            if status in ("LOST","RETIRED") and current is not None:
+                raise CardStateError("분실·폐기 상태 변경 전 기존 카드를 회수하세요.")
+            if (status!="ENABLED" and current is not None
+                    and employees.has_open_attendance(branch,current.employee_id)):
+                raise CardStateError("미종료 근무 기록을 먼저 처리하세요.")
+            if status in LIVE_CARD_STATUSES and cards.live_number_taken(branch,card.card_number,exclude=card.card_id):
+                raise DuplicateCardNumber()
+            event={"ENABLED":"RFID_CARD_ACTIVATED","DISABLED":"RFID_CARD_DEACTIVATED",
+                   "LOST":"RFID_CARD_LOST","RETIRED":"RFID_CARD_RETIRED"}[status]
+            with self._audit(cards,session).track("rfid_cards",card.card_id,"UPDATE",event):
+                return cards.update(branch,card.card_id,card_number=card.card_number,status=status,expected=card)
+
+    def _check_new_assignment(self,cards,assignments,employees,branch,card,employee_id,at,today):
+        if card.status!="ENABLED":
+            raise CardStateError("사용 가능한 카드만 할당할 수 있습니다.")
+        employee=self._employee(employees,branch,employee_id,today)
+        if assignments.current_for_employee(branch,employee.employee_id) is not None:
+            raise CardAssignmentError("직원에게 이미 회수되지 않은 카드가 있습니다.")
+        latest=assignments.latest_return(branch,card.card_id,employee.employee_id)
+        if latest is not None and at<latest:
+            raise CardAssignmentError("기존 카드 할당 이력보다 시스템 시각이 이전입니다.")
+        return employee
+
+    def _insert_assignment(self,cards,assignments,session,card,employee,at,event):
+        assignment_id=str(uuid4())
+        with self._audit(cards,session).track("card_assignments",assignment_id,"ASSIGN",event):
+            return assignments.insert(session.branch_id,assignment_id,card.card_id,
+                                      employee.employee_id,at,session.admin_id)
+
+    def assign(self, card_id, employee_id):
+        with self._scope(write=True) as (cards,assignments,employees,session):
+            branch=session.branch_id
+            card=self._card(cards,branch,card_id)
+            if assignments.current_for_card(branch,card.card_id) is not None:
+                raise CardAssignmentError("이미 직원에게 할당된 카드입니다.")
+            at,today=self._now()
+            employee=self._check_new_assignment(cards,assignments,employees,branch,card,employee_id,at,today)
+            return self._insert_assignment(cards,assignments,session,card,employee,at,"RFID_CARD_ASSIGNED")
+
+    @staticmethod
+    def _return_target(assignments, branch, card, expected_assignment_id):
+        current=assignments.current_for_card(branch,card.card_id)
+        if current is None or current.assignment_id!=text(expected_assignment_id,"assignment_id",128):
+            raise RfidCardConflict()
+        return current
+
+    def _close_assignment(self,cards,assignments,employees,session,current,at,reason,event):
+        branch=session.branch_id
+        if employees.has_open_attendance(branch,current.employee_id):
+            raise CardAssignmentError("미종료 근무 기록을 먼저 처리하세요.")
+        last_tag=assignments.last_tag(branch,current.assignment_id)
+        if at<current.assigned_at or (last_tag is not None and at<last_tag):
+            raise CardAssignmentError("할당 또는 태그 기록보다 시스템 시각이 이전입니다.")
+        with self._audit(cards,session).track("card_assignments",current.assignment_id,"RETURN",event):
+            return assignments.close(branch,current.assignment_id,at,session.admin_id,reason)
+
+    def revoke(self, card_id, *, expected_assignment_id, reason):
+        with self._scope(write=True) as (cards,assignments,employees,session):
+            card=self._card(cards,session.branch_id,card_id)
+            current=self._return_target(assignments,session.branch_id,card,expected_assignment_id)
+            reason=text(reason,"reason",500)
+            at,_=self._now()
+            return self._close_assignment(cards,assignments,employees,session,current,at,reason,"RFID_CARD_REVOKED")
+
+    def reassign(self, card_id, employee_id, *, expected_assignment_id, reason):
+        """Atomic return + new assignment. Never overwrite old assignment identity."""
+        with self._scope(write=True) as (cards,assignments,employees,session):
+            branch=session.branch_id
+            card=self._card(cards,branch,card_id)
+            current=self._return_target(assignments,branch,card,expected_assignment_id)
+            reason=text(reason,"reason",500)
+            if current.employee_id==employee_id:
+                raise CardAssignmentError("현재 직원과 다른 직원을 선택하세요.")
+            at,today=self._now()
+            employee=self._check_new_assignment(cards,assignments,employees,branch,card,employee_id,at,today)
+            self._close_assignment(cards,assignments,employees,session,current,at,reason,"RFID_CARD_REASSIGNED_RETURN")
+            return self._insert_assignment(cards,assignments,session,card,employee,at,"RFID_CARD_REASSIGNED")

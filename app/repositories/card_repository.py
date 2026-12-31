@@ -120,10 +120,22 @@ class RfidCardRepository(CardRepository):
             raise RfidCardConflict()
         return self.get(branch_id, card_id)
 
-    def registry(self, branch_id, *, keyword="", status=None, assigned=None, limit=100, offset=0):
+    REGISTRY_SORTS = {
+        "uid": "c.uid", "number": "c.card_number", "employee": "e.name",
+        "employee_code": "e.employee_code", "workplace": "e.workplace_code",
+        "status": "c.status", "assignment": "CASE WHEN a.assignment_id IS NULL THEN 0 ELSE 1 END",
+        "display": "v.display_status",
+    }
+
+    def registry(self, branch_id, *, keyword="", status=None, assigned=None, workplace=None,
+                 sort_by="number", descending=False, limit=100, offset=0):
         """Use the existing view, not a separate interpretation of card status."""
         if type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int or not 0 <= offset <= 2**31-1:
             raise ValueError("Invalid pagination")
+        if sort_by not in self.REGISTRY_SORTS or type(descending) is not bool:
+            raise ValueError("Invalid registry ordering")
+        order = self.REGISTRY_SORTS[sort_by]
+        direction = "DESC" if descending else "ASC"
         where = " WHERE v.branch_id=?"
         params = [branch_id]
         if keyword:
@@ -138,6 +150,9 @@ class RfidCardRepository(CardRepository):
             params.append(status)
         if assigned is not None:
             where += " AND v.assignment_id IS " + ("NOT NULL" if assigned else "NULL")
+        if workplace is not None:
+            where += " AND coalesce(e.workplace_code,'')=?" if workplace else " AND e.employee_id IS NOT NULL AND coalesce(e.workplace_code,'')=?"
+            params.append(workplace)
         base = """ FROM v_card_registry v
             JOIN rfid_cards c ON c.card_id=v.card_id AND c.branch_id=v.branch_id
             LEFT JOIN card_assignments a ON a.assignment_id=v.assignment_id AND a.branch_id=v.branch_id
@@ -147,7 +162,8 @@ class RfidCardRepository(CardRepository):
             c.created_at,c.updated_at,a.assignment_id,a.employee_id,a.assigned_at,a.returned_at,
             a.assigned_by,a.returned_by,a.return_reason,e.employee_code,e.name AS employee_name,
             e.workplace_code,e.status AS employee_status,v.display_status""" + base + where +
-            " ORDER BY c.card_number COLLATE NOCASE,c.card_id LIMIT ? OFFSET ?", (*params,limit,offset))
+            f" ORDER BY ({order}) IS NULL, ({order}) COLLATE NOCASE {direction}, c.card_id LIMIT ? OFFSET ?",
+            (*params,limit,offset))
         items = []
         for row in rows:
             card = RfidCard(**{k:row[k] for k in RfidCard.__dataclass_fields__})
