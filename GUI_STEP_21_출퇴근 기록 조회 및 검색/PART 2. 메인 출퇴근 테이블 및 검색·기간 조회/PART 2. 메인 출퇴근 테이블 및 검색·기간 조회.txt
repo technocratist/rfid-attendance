@@ -132,8 +132,11 @@ python -m unittest discover -s tests -p "test_admin_attendance_query.py" -v
 // 관리자 GUI 통합 테스트
 python -m scripts.run_admin_gui_tests --require-gui
 
+// 직원용 GUI 실행
+.\gui_dist\attendance_gui.exe --config .\cli_config.json
 // 수동 테스트
 python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+
 번호	테스트 항목	기대 결과
 01	출퇴근 기록 메뉴 클릭	당일 출퇴근 기록 표시
 02	이름 검색	부분 일치 결과 표시

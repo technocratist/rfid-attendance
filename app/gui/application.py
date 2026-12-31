@@ -93,6 +93,13 @@ class AdminApplication(tk.Frame):
             if "employees" not in overrides:
                 self._factories["employees"] = partial(
                     self._factories["employees"], card_operation=self.card_operation, lock_factory=lock_factory)
+        self._attendance_query_service = None
+        if context is not None and session.role is not None and "attendance" not in overrides:
+            from app.services.attendance_query_service import AttendanceQueryService
+            self._attendance_query_service = AttendanceQueryService(self.session_access)
+            self._factories["attendance"] = partial(
+                self._factories["attendance"], query_loader=self.refresh_attendance,
+                authorize=self._require_access)
         self._audit_service = None
         if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
             from app.services.admin_audit_query import AdminAuditQueryService
@@ -325,6 +332,13 @@ class AdminApplication(tk.Frame):
                 self._deny_access(exc)
                 raise
         return self._load_protected(call)
+
+    def refresh_attendance(self, criteria):
+        """Only authenticated read-side queries for the current session/branch."""
+        if self._attendance_query_service is None:
+            self._require_access()
+            raise SessionRequired("출퇴근 기록 조회 기능에 접근할 수 없습니다.")
+        return self._load_protected(lambda: self._attendance_query_service.search(criteria))
 
     def refresh_audit(self, query):
         from app.models.auth import AdminPermissionDenied
