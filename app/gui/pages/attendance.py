@@ -5,7 +5,7 @@ from app.gui.attendance_table import (
     COLUMNS, COLORS, PAGE_SIZE, PERIOD_LABELS, PERIOD_CODES, PRESET_MODES,
     WORKPLACE_FILTERS, STATUS_FILTERS, SORTABLE, period_bounds, shift_period,
     choose_anchor, criteria_from_fields, sorted_criteria, page_criteria,
-    fetch_page, page_text, row_values, summary_values,
+    fetch_page, page_text, row_values, summary_values, scope_caption, lifetime_text,
 )
 from app.gui.components import label, button, entry, combobox, panel
 from app.gui.components.date_picker import DatePicker
@@ -22,11 +22,17 @@ from app.models.auth import AuthError
 class AttendancePage(PlaceholderPage):
     """Actual database pages are injected only after an authenticated login."""
     def __init__(self, parent, theme, spec, navigate, *, query_loader=None,
-                 authorize=None, today=today_kst):
+                 authorize=None, today=today_kst, event_loader=None,
+                 detail_loader=None, can_reveal=False, scope_request=None):
         self.query_loader = query_loader
+        self.scope_request = scope_request
+        self._employee_scope = None
         self.authorize = authorize
         self.today = today
         self._visible = False
+        self._page_visible = False
+        self._active_tab = "records"
+        self.event_panel = None
         self._syncing = False
         self._dirty = True
         self._page = None
@@ -39,7 +45,7 @@ class AttendancePage(PlaceholderPage):
             raise ValueError("Attendance page requires session authorization")
         BasePage.__init__(self, parent, theme, spec, navigate)
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=1)
+        self.rowconfigure(4, weight=1)
 
         current = self.today()
         self._period = period_bounds("day", current, current)
@@ -52,7 +58,7 @@ class AttendancePage(PlaceholderPage):
         self.status = tk.StringVar(self, "전체")
 
         filters = panel(self)
-        filters.grid(row=0, column=0, sticky="ew")
+        filters.grid(row=1, column=0, sticky="ew")
         filters.columnconfigure(0, weight=1)
         # Period controls use one compact row; calendar fields are separate.
         periods = tk.Frame(filters, bg=WHITE)
@@ -121,7 +127,7 @@ class AttendancePage(PlaceholderPage):
 
         # Four metrics use the *entire filter*, not only visible records.
         totals = panel(self)
-        totals.grid(row=1, column=0, sticky="ew", pady=(7, 0))
+        totals.grid(row=2, column=0, sticky="ew", pady=(7, 0))
         self.metrics = {}
         for col, (key, title) in enumerate((
                 ("employees", "조회 인원"), ("days", "완료 근무일수"),
@@ -141,7 +147,7 @@ class AttendancePage(PlaceholderPage):
         self.confirmed_totals.grid(row=3, column=0, columnspan=4, sticky="ew", padx=7, pady=(0, 5))
 
         bar = tk.Frame(self, bg=BG)
-        bar.grid(row=2, column=0, sticky="ew", pady=(6, 4))
+        bar.grid(row=3, column=0, sticky="ew", pady=(6, 4))
         self.result_label = label(bar, theme, "", fg=MUTED, font="small")
         self.result_label.pack(side="left", fill="x", expand=True)
         self.next_button = button(bar, "다음 페이지 ›", lambda: self.turn_page(1), variant="secondary")
@@ -156,12 +162,47 @@ class AttendancePage(PlaceholderPage):
         # the shared DataTable horizontal scrollbar exposes narrow-window overflow.
         self.table.configure(width=500, height=150)
         self.table.grid_propagate(False)
-        self.table.grid(row=3, column=0, sticky="nsew")
+        self.table.grid(row=4, column=0, sticky="nsew")
         for status_code, (fg, bg) in COLORS.items():
             self.table.tree.tag_configure(str(status_code), foreground=fg, background=bg)
         self._headings()
-        label(self, theme, "전체 조건 집계 · 정상 완료 기록만 시간 합산 · 등록 휴게 기준 · 급여 산정용 아님",
-              font="small", fg=MUTED).grid(row=4, column=0, sticky="ew", pady=(4, 0))
+        footer = label(self, theme, "전체 조건 집계 · 정상 완료 기록만 시간 합산 · 등록 휴게 기준 · 급여 산정용 아님",
+              font="small", fg=MUTED)
+        footer.grid(row=5, column=0, sticky="ew", pady=(4, 0))
+        self._record_widgets = (filters, totals, bar, self.table, footer)
+        top = tk.Frame(self,bg=BG)
+        top.grid(row=0,column=0,sticky="ew")
+        top.columnconfigure(0,weight=1)
+        self.employee_scope_bar = panel(top)
+        self.employee_scope_bar.grid(row=1,column=0,sticky="ew",pady=(0,5))
+        self.employee_scope_bar.columnconfigure(0,weight=1)
+        self.employee_scope_label = label(self.employee_scope_bar,theme,"",font="section",bg=WHITE)
+        self.employee_scope_label.grid(row=0,column=0,sticky="w",padx=8,pady=5)
+        self.clear_employee_button = button(self.employee_scope_bar,"직원 고정 해제",self.clear_employee_scope,variant="secondary")
+        self.clear_employee_button.grid(row=0,column=1,padx=4,pady=5)
+        self.employee_list_button = button(self.employee_scope_bar,"직원 목록",lambda:self.navigate("employees"),variant="secondary")
+        self.employee_list_button.grid(row=0,column=2,padx=(0,8),pady=5)
+        self.employee_scope_bar.grid_remove()
+        self.lifetime_label = label(totals,theme,"",bg=WHITE,font="small",fg=SUCCESS)
+        self.lifetime_label.grid(row=4,column=0,columnspan=4,sticky="ew",padx=7,pady=(0,4))
+        self.lifetime_label.grid_remove()
+        if (event_loader is None) != (detail_loader is None):
+            raise ValueError("Both event loaders are required")
+        if event_loader is not None:
+            from app.gui.pages.attendance_events import AttendanceEventsPanel
+            tabs = tk.Frame(top,bg=BG)
+            tabs.grid(row=0,column=0,sticky="ew",pady=(0,5))
+            self.records_tab = button(tabs,"근무 기록",self.show_records)
+            self.records_tab.pack(side="left")
+            self.events_tab = button(tabs,"RFID 이벤트",self.show_events,variant="secondary")
+            self.events_tab.pack(side="left",padx=5)
+            self.related_button = button(tabs,"선택 근무 관련 이벤트",self.show_related,variant="secondary")
+            self.related_button.pack(side="right")
+            self.table.tree.bind("<<TreeviewSelect>>",self._related_selection,add="+")
+            self.event_panel = AttendanceEventsPanel(self, theme, query_loader=event_loader,
+                detail_loader=detail_loader, authorize=authorize, can_reveal=can_reveal,
+                today=lambda:self.today())
+            self._tab_states()
         for var in (self.name, self.code, self.workplace, self.status):
             var.trace_add("write", self._filter_changed)
         for var in (self.start, self.end):
@@ -193,6 +234,13 @@ class AttendancePage(PlaceholderPage):
             widget.configure(text="")
         self.prev_button.state(["disabled"])
         self.next_button.state(["disabled"])
+        lifetime = self.__dict__.get("lifetime_label")
+        if lifetime is not None:
+            lifetime.configure(text="")
+            lifetime.grid_remove()
+        related = self.__dict__.get("related_button")
+        if related is not None:
+            related.state(["disabled"])
 
     def _set_result(self, text, *, error=False):
         self.result_label.configure(text=text, fg=DANGER if error else MUTED)
@@ -293,9 +341,10 @@ class AttendancePage(PlaceholderPage):
             self.status.set("전체")
         finally:
             self._syncing = False
-        self._query = AttendanceQueryCriteria(limit=PAGE_SIZE)
+        scope = self.__dict__.get("_employee_scope")
+        self._query = AttendanceQueryCriteria(limit=PAGE_SIZE,employee_id=scope.employee_id if scope else None)
         self._headings()
-        self._set_period("day", self.today())
+        self._set_period("all" if scope else "day", self.today())
         return self.refresh()
 
     def _open_calendar(self, picker):
@@ -333,8 +382,11 @@ class AttendancePage(PlaceholderPage):
         if self._period is not None:
             self._set_period(self._period.mode, self._period.anchor)
         try:
+            scope = self.__dict__.get("_employee_scope")
             criteria = criteria_from_fields(
-                name=self.name.get(), code=self.code.get(), workplace=self.workplace.get(),
+                employee_id=scope.employee_id if scope else None,
+                name="" if scope else self.name.get(), code="" if scope else self.code.get(),
+                workplace="전체" if scope else self.workplace.get(),
                 status=self.status.get(), start=self.start.get(), end=self.end.get(),
                 sort_by=self._query.sort_by, descending=self._query.descending,
                 limit=PAGE_SIZE, today=self.today())
@@ -357,6 +409,19 @@ class AttendancePage(PlaceholderPage):
             self._invalid(getattr(exc, "field", None))
             self._set_result(str(exc), error=True)
             return False
+        scope = self.__dict__.get("_employee_scope")
+        if scope is not None:
+            # Never render an unscoped/mismatched response, including zero-row cases.
+            if (applied.employee_id != scope.employee_id or page.employee is None
+                    or page.employee.employee_id != scope.employee_id or page.lifetime_statistics is None
+                    or any(row.employee_id != scope.employee_id for row in page.items)):
+                self._set_result("직원 고정 조회 결과를 확인할 수 없습니다.", error=True)
+                return False
+            self._employee_scope = page.employee
+            if self.__dict__.get("employee_scope_label") is not None:
+                self.employee_scope_label.configure(text="직원 고정: "+scope_caption(page.employee))
+                self.lifetime_label.configure(text=lifetime_text(page.lifetime_statistics))
+                self.lifetime_label.grid()
         self._query, self._page = applied, page
         self._rows = {row.record_id: row for row in page.items}
         self.table.set_rows((row.record_id, row_values(row)) for row in page.items)
@@ -376,6 +441,8 @@ class AttendancePage(PlaceholderPage):
         self.prev_button.state(["!disabled" if applied.offset > 0 and page.total > 0 else "disabled"])
         self.next_button.state(["!disabled" if applied.offset + applied.limit < page.total else "disabled"])
         self.table.tree.yview_moveto(0)
+        if self.__dict__.get("event_panel") is not None:
+            self._related_selection()
         return True
 
     def turn_page(self, direction):
@@ -389,12 +456,134 @@ class AttendancePage(PlaceholderPage):
             return False
         return self._load(sorted_criteria(self._query, key))
 
+    def _related_selection(self, _event=None):
+        if self.__dict__.get("related_button") is not None:
+            row = self._selected_record()
+            self.related_button.state(["!disabled" if row else "disabled"])
+            self.related_button.configure(text=(f"관련 이벤트 · 검토 이력 {row.review_history_count}건"
+                                                if row else "선택 근무 관련 이벤트"))
+
+    def _selected_record(self):
+        if not self._visible or self._dirty:
+            return None
+        ids = self.table.selected_ids()
+        return self._rows.get(ids[0]) if len(ids)==1 else None
+
+    def _tab_states(self):
+        self.records_tab.configure(style="Admin.Primary.TButton" if self._active_tab=="records" else "Admin.Secondary.TButton")
+        self.events_tab.configure(style="Admin.Primary.TButton" if self._active_tab=="events" else "Admin.Secondary.TButton")
+        self._related_selection()
+
+    def _tab_authorized(self):
+        if not self._page_visible or self.event_panel is None:
+            return False
+        try:
+            self.authorize()
+            return True
+        except AuthError:
+            return False
+
+    def show_related(self):
+        row = self._selected_record()
+        if row is None:
+            return False
+        return self.show_events(row.record_id, f"{row.work_date} · {row.employee_name} ({row.employee_code})")
+
+    def show_events(self, record_id=None, caption=None):
+        if not self._tab_authorized():
+            return False
+        scope = self.__dict__.get("_employee_scope")
+        if scope is not None and record_id is not None:
+            row = self._selected_record()
+            if row is None or row.record_id != record_id or row.employee_id != scope.employee_id:
+                return False
+        if self._active_tab=="events" and record_id is None:
+            return self.event_panel.refresh()
+        self._hide_records()
+        for widget in self._record_widgets:
+            widget.grid_remove()
+        if record_id is not None:
+            self.event_panel.set_scope(record_id,caption or record_id)
+        elif self._active_tab=="records" and self.event_panel._scope_id is not None:
+            self.event_panel.clear_scope()
+        self._active_tab="events"
+        self.event_panel.grid(row=1,column=0,rowspan=5,sticky="nsew")
+        self._tab_states()
+        return self.event_panel.on_show()
+
+    def show_records(self):
+        if not self._tab_authorized():
+            return False
+        if self._active_tab=="records":
+            return self.refresh()
+        self.event_panel.on_hide()
+        self.event_panel.grid_remove()
+        for widget in self._record_widgets:
+            widget.grid()
+        self._active_tab="records"
+        self._visible=True
+        self._tab_states()
+        return self.refresh()
+
+    def _apply_employee_scope(self, scope):
+        """Prepare both tabs without querying; the route's on_show loads exact scope."""
+        self._employee_scope = scope
+        self._hide_records()
+        event = self.__dict__.get("event_panel")
+        if event is not None:
+            event.on_hide()
+            event.grid_remove()
+            event.set_employee_scope(scope.employee_id if scope else None)
+        for widget in self._record_widgets:
+            widget.grid()
+        self._active_tab = "records"
+        if scope is not None:
+            self.employee_scope_label.configure(text="직원 고정: "+scope_caption(scope))
+            self.employee_scope_bar.grid()
+        else:
+            self.employee_scope_label.configure(text="")
+            self.employee_scope_bar.grid_remove()
+        self._syncing = True
+        try:
+            self.name.set("")
+            self.code.set("")
+            self.workplace.set("전체")
+            self.status.set("전체")
+        finally:
+            self._syncing = False
+        for widget in (self.name_entry,self.code_entry,self.workplace_box):
+            widget.state(["disabled" if scope else "!disabled"])
+        self.filter_note.configure(text="직원 UUID 고정 · KST 근무일 기준" if scope else "이름·사번 부분 일치 · KST 근무일 기준")
+        self._query = AttendanceQueryCriteria(limit=PAGE_SIZE,employee_id=scope.employee_id if scope else None)
+        self._headings()
+        self._set_period("all" if scope else "day",self.today())
+        if event is not None:
+            self._tab_states()
+
+    def clear_employee_scope(self):
+        if not self._page_visible or self.__dict__.get("_employee_scope") is None:
+            return False
+        try:
+            self.authorize()
+        except AuthError:
+            return False
+        self._apply_employee_scope(None)
+        self._visible = True
+        return self.refresh()
+
     def on_show(self):
         if self.query_loader is not None:
+            self._page_visible = True
+            request = self.__dict__.get("scope_request")
+            scope = request() if request is not None else None
+            if scope is not None:
+                self._apply_employee_scope(scope)
+            if self.__dict__.get("event_panel") is not None and self._active_tab=="events":
+                return self.event_panel.on_show()
             self._visible = True
-            self.refresh()
+            return self.refresh()
 
-    def on_hide(self):
+    def _hide_records(self):
         self._visible = False
         if self.query_loader is not None:
             self._close_calendars()
@@ -402,8 +591,19 @@ class AttendancePage(PlaceholderPage):
             self._dirty = True
             self._set_result("")
 
+    def on_hide(self):
+        self._page_visible = False
+        self._hide_records()
+        if self.__dict__.get("event_panel") is not None:
+            self.event_panel.on_hide()
+        if self.__dict__.get("_employee_scope") is not None:
+            # Sidebar revisit is a fresh general view, not a stale employee scope.
+            self._apply_employee_scope(None)
+
     def on_close(self):
         self.on_hide()
+        if self.__dict__.get("event_panel") is not None:
+            self.event_panel.on_close()
         if self.query_loader is not None:
             self._syncing = True
             try:

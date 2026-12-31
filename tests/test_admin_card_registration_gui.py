@@ -145,6 +145,13 @@ class LockTests(unittest.TestCase):
 
 
 class RegistryTests(CardFixture):
+    def setUp(self):
+        super().setUp()
+        # Keep real OS locking, but never contend with live attendance runtime.
+        root_patch=patch("app.gui.card_registration.ROOT",self.folder)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+
     def test_search_filter_sort_pagination(self):
         a=self.employee("001",name="김테스트",workplace_code="SS_GN1")
         b=self.employee("002",name="박테스트",workplace_code="BT_GN1")
@@ -199,21 +206,34 @@ class RegistryTests(CardFixture):
         config.write_text(json.dumps({"db_path":str(self.db),"branch_code":"BR",
             "device_code":"DEV","mode":"HID","log_dir":"logs","restart_limit":0}),encoding="utf-8")
         lock=RegistrationLock(self.db,config)
+        self.assertEqual(lock.paths[0],self.folder.resolve()/".runtime"/"attendance.lock")
         lock.acquire()
         try:
             result=subprocess.run([sys.executable,"attendance_gui.py","--config",str(config),
                 "--no-sound","--no-auto-backup"],capture_output=True,timeout=15)
             self.assertEqual(result.returncode,4,result.stderr)
+            self.assertIn(b"STARTUP_ALREADY_RUNNING",result.stderr)
         finally:
             lock.close()
         self.assertEqual(self.snapshot()["attendance_events"],[])
 
     def test_real_cli_rejects_registration_lock(self):
         lock=RegistrationLock(self.db)
+        self.assertEqual(lock.paths[0],self.folder.resolve()/".runtime"/"attendance.lock")
         lock.acquire()
         try:
-            result=subprocess.run([sys.executable,"attendance_cli.py","--db",str(self.db),
-                "--branch-code","BR","--device-code","DEV","--hid","--no-sound","--no-auto-backup"],
+            # run_direct imports ROOT from windows_autostart at call time.
+            # Patch only this test subprocess; execute the real script entry.
+            bootstrap=(
+                "import runpy,sys; from pathlib import Path; "
+                "from scripts import windows_autostart; "
+                "windows_autostart.ROOT=Path(sys.argv.pop(1)); "
+                "sys.argv[0]='attendance_cli.py'; "
+                "runpy.run_path('attendance_cli.py',run_name='__main__')"
+            )
+            result=subprocess.run([sys.executable,"-c",bootstrap,str(self.folder),
+                "--db",str(self.db),"--branch-code","BR","--device-code","DEV",
+                "--hid","--no-sound","--no-auto-backup"],
                 capture_output=True,timeout=15)
             self.assertEqual(result.returncode,4,result.stderr)
             self.assertIn(b"STARTUP_ALREADY_RUNNING",result.stderr)
@@ -310,6 +330,9 @@ class DesktopCardTests(CardFixture):
                 pass
         self.addCleanup(cleanup_root)
         super().setUp()
+        root_patch=patch("app.gui.card_registration.ROOT",self.folder)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
         self.access.auth.logout()
         from app.gui.context import AdminContext,AdminSettings
         from app.gui.auth_controller import AuthController
@@ -325,7 +348,7 @@ class DesktopCardTests(CardFixture):
         self.page=self.app.pages["cards"]
 
     def test_real_form_capture_filter_and_navigation_release(self):
-        self.assertTrue(self.page.open_new())
+        self.assertTrue(self.page.open_new(), self.page.message.cget("text"))
         self.root.update()
         form=self.page.form
         for char in UID:
@@ -343,20 +366,24 @@ class DesktopCardTests(CardFixture):
         self.page.reset()
         self.page.sort_column("uid")
         self.assertEqual(self.page._total,1)
-        self.assertTrue(self.page.open_new())
-        path=RegistrationLock(self.db).paths[-1]
-        with self.assertRaises(AlreadyRunning),instance_lock(path):
-            pass
+        self.assertTrue(self.page.open_new(), self.page.message.cget("text"))
+        paths=RegistrationLock(self.db).paths
+        self.assertEqual(paths[0],self.folder.resolve()/".runtime"/"attendance.lock")
+        for path in paths:
+            with self.assertRaises(AlreadyRunning),instance_lock(path):
+                pass
         self.app.show_page("home")
         self.root.update()
         self.assertIsNone(self.page.form)
-        with instance_lock(path):
-            pass
+        for path in paths:
+            with instance_lock(path):
+                pass
         self.assertEqual(self.snapshot()["attendance_events"],[])
 
     def test_real_logout_releases_registration(self):
-        self.assertTrue(self.page.open_new())
+        self.assertTrue(self.page.open_new(), self.page.message.cget("text"))
         self.controller.show_login()
         self.root.update()
-        with instance_lock(RegistrationLock(self.db).paths[-1]):
-            pass
+        for path in RegistrationLock(self.db).paths:
+            with instance_lock(path):
+                pass

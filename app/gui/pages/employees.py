@@ -164,8 +164,9 @@ class EmployeeForm(tk.Frame):
 
 class EmployeesPage(PlaceholderPage):
     def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None, term_operation=None,
-                 audit_loader=None, authorize_audit=None, card_operation=None, lock_factory=None):
+                 audit_loader=None, authorize_audit=None, card_operation=None, lock_factory=None, attendance_opener=None):
         self.operation = operation
+        self.attendance_opener = attendance_opener
         self.authorize = authorize
         self.card_operation,self.lock_factory=card_operation,lock_factory
         self.card_dialog=None
@@ -567,12 +568,29 @@ class EmployeesPage(PlaceholderPage):
                                     on_auth_failed=self._auth_failed,
                                     detail=detail, on_edit=self._edit_from_detail if detail else None,
                                     on_audit=self._open_employee_audit if detail and self.audit_loader is not None else None,
-                                    **({"on_cards":self._open_employee_cards} if detail and self.__dict__.get("card_operation") is not None else {}))
+                                    **({"on_cards":self._open_employee_cards} if detail and self.__dict__.get("card_operation") is not None else {}),
+                                    **({"on_attendance":self._open_employee_attendance} if detail and self.__dict__.get("attendance_opener") is not None else {}))
         self.terms_view = view
         self.list_panel.grid_remove()
         view.grid(row=0,column=0,sticky="nsew")
         self._buttons()
         return view.refresh()
+
+    def _open_employee_attendance(self):
+        view=self.terms_view
+        if (not self._live() or view is None or not view.detail_mode or view._overview is None
+                or self.form is not None or view.form is not None or self.audit_view is not None
+                or self.card_dialog is not None or self.attendance_opener is None):
+            return False
+        try:
+            self.authorize()
+        except AuthError:
+            self._auth_failed()
+            return False
+        opened=self.attendance_opener(view.employee_id)
+        if not opened and self._live() and self.terms_view is view:
+            view._message("직원 출퇴근 기록을 열 수 없습니다. 다시 조회하세요.",DANGER)
+        return opened
 
     def _edit_from_detail(self):
         view = self.terms_view

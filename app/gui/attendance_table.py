@@ -138,13 +138,13 @@ def choose_anchor(value, today):
 
 def criteria_from_fields(*, name, code, workplace, status, start, end,
                          sort_by="work_date", descending=True, limit=PAGE_SIZE,
-                         today):
+                         today, employee_id=None):
     if workplace not in WORKPLACE_FILTERS:
         raise AttendanceQueryValidationError("workplace_code", "유효한 소속 지점을 선택하세요.")
     if status not in STATUS_FILTERS:
         raise AttendanceQueryValidationError("status", "유효한 근태 상태를 선택하세요.")
     result = validate_records(AttendanceQueryCriteria(
-        employee_name=name, employee_code=code, workplace_code=WORKPLACE_FILTERS[workplace],
+        employee_id=employee_id, employee_name=name, employee_code=code, workplace_code=WORKPLACE_FILTERS[workplace],
         status=STATUS_FILTERS[status], start_date=start or None, end_date=end or None,
         sort_by=sort_by, descending=descending, limit=limit,
     ))
@@ -214,3 +214,15 @@ def summary_values(stats):
                      f"검토 {stats.review_count:,}  ·  무효 {stats.void_count:,}"),
         "confirmed": f"확정 완료 {stats.confirmed_completed_count:,}건 · 순근무 {duration_text(stats.confirmed_worked_seconds)}",
     }
+
+
+def scope_caption(employee):
+    name = "".join(c if c.isprintable() else " " for c in employee.employee_name)
+    code = "".join(c if c.isprintable() else " " for c in employee.employee_code)
+    state = " (삭제)" if employee.deleted else " (퇴직)" if employee.status == "RESIGNED" else ""
+    return f"{name} ({code}){state}"
+
+
+def lifetime_text(stats):
+    return (f"전체 이력 {stats.record_count:,}건 · 정상 완료 {stats.completed_count:,}건 / "
+            f"{stats.work_day_count:,}일 · 누적 순근무 {duration_text(stats.worked_seconds)}")

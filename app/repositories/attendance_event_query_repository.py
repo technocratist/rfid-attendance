@@ -35,6 +35,13 @@ class AttendanceEventQueryRepository:
         clauses,args = employee_terms(query)
         clauses.insert(0,"ev.branch_id=:branch_id")
         args["branch_id"] = branch_id
+        if query.record_id is not None:
+            clauses.append("""EXISTS(SELECT 1 FROM attendance_records r
+                WHERE r.branch_id=ev.branch_id AND r.record_id=:record_id
+                AND (r.check_in_event_id=ev.event_id OR r.check_out_event_id=ev.event_id
+                     OR EXISTS(SELECT 1 FROM attendance_event_reviews er
+                         WHERE er.record_id=r.record_id AND er.event_id=ev.event_id)))""")
+            args["record_id"] = query.record_id
         if not query.include_success:
             clauses.append("ev.outcome NOT IN ('CHECK_IN','CHECK_OUT')")
         for key in ("outcome","device_id","input_source","clock_quality"):
@@ -78,3 +85,15 @@ class AttendanceEventQueryRepository:
               JOIN attendance_records r ON r.record_id=er.record_id AND r.branch_id=ev.branch_id
               WHERE ev.branch_id=? AND ev.event_id=?
             ORDER BY record_id""",(event_id,branch_id,branch_id,event_id)))
+
+    def review_history(self, branch_id, event_id, *, limit=100):
+        """Latest explicit review rows; never select private free-text reason."""
+        return self.conn.execute("""
+            SELECT er.review_id,er.record_id,er.resolution,er.created_at
+            FROM attendance_event_reviews er
+            JOIN attendance_events ev ON ev.event_id=er.event_id
+            WHERE ev.branch_id=? AND ev.event_id=?
+              AND (er.record_id IS NULL OR EXISTS(SELECT 1 FROM attendance_records r
+                    WHERE r.record_id=er.record_id AND r.branch_id=ev.branch_id))
+            ORDER BY er.created_at DESC,er.review_id ASC LIMIT ?
+            """,(branch_id,event_id,limit)).fetchall()

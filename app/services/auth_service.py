@@ -6,6 +6,7 @@ instances cannot bypass the failed-attempt counter. No secret in logs.
 from contextlib import closing, contextmanager
 import math
 import sqlite3
+import sys
 import time
 from threading import local
 from uuid import uuid4
@@ -37,6 +38,11 @@ _MISSING = object()
 # result is NEVER authorization; it only runs the same KDF for valid inputs.
 _DUMMY_HASH = f"{PREFIX}$" + "00" * SALT_BYTES + "$" + "00" * DIGEST_BYTES
 _INVALID_LOGIN = "아이디 또는 비밀번호가 올바르지 않습니다."
+
+# busy_timeout=5000 already handles ordinary waiting. Retry only fast,
+# transient acquisition failures before any application SQL runs.
+_AUTH_ENTRY_RETRY_DELAYS = (0.05, 0.10, 0.20)
+_AUTH_ENTRY_RETRY_WINDOW = 2.0
 
 
 class AuthService:
@@ -81,12 +87,41 @@ class AuthService:
                 for session, reason in pending:
                     self._write_session_end(session, reason)
 
+    def _open_write_transaction(self):
+        """Return a fresh connection holding BEGIN IMMEDIATE; never replay SQL."""
+        started = time.monotonic()
+        for attempt in range(len(_AUTH_ENTRY_RETRY_DELAYS) + 1):
+            conn = None
+            try:
+                conn = get_connection(self._db, read_only=False)
+                conn.execute("BEGIN IMMEDIATE")
+                return conn
+            except BaseException as exc:
+                # A failed entry has not yielded to any business operation.
+                # Closing releases the handle/lock before a fresh attempt.
+                if conn is not None:
+                    conn.close()
+                code = getattr(exc, "sqlite_errorcode", None)
+                retryable = isinstance(exc, sqlite3.OperationalError) and (
+                    code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_RECOVERY)
+                    or (conn is not None and sys.platform == "win32"
+                        and code == sqlite3.SQLITE_IOERR_TRUNCATE)
+                )
+                # get_connection already retries Windows TRUNCATE during open.
+                if not retryable or attempt >= len(_AUTH_ENTRY_RETRY_DELAYS):
+                    raise
+                delay = _AUTH_ENTRY_RETRY_DELAYS[attempt]
+                if time.monotonic() - started + delay >= _AUTH_ENTRY_RETRY_WINDOW:
+                    raise  # do not multiply a normal five-second busy timeout
+                time.sleep(delay)
+
     @contextmanager
     def _db_connection(self, *, write=False):
+        stage = "write_entry" if write else "read_open"
         try:
-            with closing(get_connection(self._db, read_only=not write)) as conn:
-                if write:
-                    conn.execute("BEGIN IMMEDIATE")
+            with closing(self._open_write_transaction() if write
+                         else get_connection(self._db, read_only=True)) as conn:
+                stage = "schema_check"
                 version = schema_version(conn)
                 if not supports_attendance_schema(conn):
                     raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
@@ -99,8 +134,10 @@ class AuthService:
                             FROM admin_users""").fetchone()
                         if counts[0] and counts[1] != 1:
                             raise AuthUnavailable("최고 관리자 계정 무결성 오류입니다.")
+                    stage = "operation"
                     yield AdminRepository(conn)
                     if write:
+                        stage = "commit"
                         conn.commit()
                 except BaseException:
                     if conn.in_transaction:
@@ -108,8 +145,14 @@ class AuthService:
                     raise
         except AuthError:
             raise
-        except (sqlite3.Error, OSError, RuntimeError, ValueError):
-            raise AuthUnavailable("인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.") from None
+        except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
+            # Preserve a safe diagnostic for traceback without exposing SQL,
+            # filenames, credentials or the raw exception message to users.
+            error = AuthUnavailable("인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.")
+            code = getattr(exc, "sqlite_errorcode", None)
+            if isinstance(exc, sqlite3.Error) and type(code) is int:
+                error.add_note(f"auth_db_stage={stage}; sqlite_errorcode={code}")
+            raise error from None
 
     def enforce_role_schema(self):
         """Live administrator entrypoint must not silently run legacy v1 privileges."""

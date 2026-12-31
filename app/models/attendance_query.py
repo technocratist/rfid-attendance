@@ -57,6 +57,7 @@ class AttendanceEventCriteria:
     descending: bool = True
     limit: int = 100
     offset: int = 0
+    record_id: str | None = None     # exact direct evidence or explicit review link
 
 
 @dataclass(frozen=True)
@@ -131,12 +132,24 @@ class EmployeeAttendanceStatistics:
 
 
 @dataclass(frozen=True)
+class AttendanceEmployeeScope:
+    employee_id: str
+    employee_code: str
+    employee_name: str = field(repr=False)
+    workplace_code: str | None
+    status: str
+    deleted: bool
+
+
+@dataclass(frozen=True)
 class AttendanceRecordPage:
     items: tuple[AttendanceRecordView, ...]
     statistics: AttendanceStatistics  # whole filter, before LIMIT/OFFSET
     limit: int
     offset: int
     as_of: int                        # one classification clock for rows and summary
+    employee: AttendanceEmployeeScope | None = None
+    lifetime_statistics: AttendanceStatistics | None = None  # exact employee, unfiltered
 
     @property
     def total(self):
@@ -170,12 +183,24 @@ class AttendanceEventView:
 
 
 @dataclass(frozen=True)
+class AttendanceEventReviewView:
+    review_id: str
+    record_id: str | None
+    resolution: str
+    created_at: int
+    created_text: str
+    # Deliberately omit free-text review reason and administrator credentials.
+
+
+@dataclass(frozen=True)
 class AttendanceEventDetail:
     event: AttendanceEventView
     linked_record_ids: tuple[str, ...]  # explicit attendance_event_reviews + direct evidence
     uid_revealed: bool = False
     raw_uid: str | None = field(default=None, repr=False)
     normalized_uid: str | None = field(default=None, repr=False)
+    related_records: tuple[AttendanceRecordView, ...] = ()
+    review_history: tuple[AttendanceEventReviewView, ...] = ()
 
 
 @dataclass(frozen=True)

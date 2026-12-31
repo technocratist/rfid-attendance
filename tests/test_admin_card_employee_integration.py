@@ -238,6 +238,10 @@ class RealCardGuiTests(CardFixture):
 
     def setUp(self):
         super().setUp()
+        # Real lock semantics, isolated from the live attendance launcher.
+        root_patch=patch("app.gui.card_registration.ROOT",self.folder)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
         try:
             self.root=tk.Tk()
         except tk.TclError:
@@ -313,10 +317,12 @@ class RealCardGuiTests(CardFixture):
         from app.gui.card_registration import RegistrationLock
         from scripts.windows_autostart import instance_lock,AlreadyRunning
         form=self.fill()
-        path=RegistrationLock(self.db).paths[-1]
+        paths=RegistrationLock(self.db).paths
+        self.assertEqual(paths[0], self.folder.resolve()/".runtime"/"attendance.lock")
         def scan(dialog):
-            with self.assertRaises(AlreadyRunning),instance_lock(path):
-                pass
+            for path in paths:
+                with self.assertRaises(AlreadyRunning),instance_lock(path):
+                    pass
             for char in OTHER_UID:
                 dialog.form.capture.key(SimpleNamespace(keysym=char,char=char,state=8))
             dialog.form.capture.key(SimpleNamespace(keysym="Return",char="\r",state=8))
@@ -325,8 +331,9 @@ class RealCardGuiTests(CardFixture):
             return dialog.result
         with patch("app.gui.card_history.NewCardDraftDialog.show",scan):
             self.assertTrue(self.page._choose_employee_card(True))
-        with instance_lock(path):
-            pass
+        for path in paths:
+            with instance_lock(path):
+                pass
         self.assertEqual(form.card_choice.uid,OTHER_UID)
         self.assertTrue(self.page.cancel())
         self.assertEqual(self.query("SELECT count(*) FROM employees"),[(0,)])

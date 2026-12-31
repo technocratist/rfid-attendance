@@ -22,7 +22,7 @@ EVENT_SORTS = {
     "tagged_at": "tagged_at", "employee_name": "employee_name COLLATE NOCASE",
     "employee_code": "employee_code COLLATE NOCASE", "device_code": "device_code COLLATE NOCASE",
     "outcome": "outcome", "clock_quality": "clock_quality",
-    "input_source": "input_source",
+    "input_source": "input_source", "review_history_count": "review_history_count",
 }
 # Existing RFID processing produces fixed reason codes. Free-text manual notes
 # and legacy/unrecognized values are never emitted through this general query DTO.
@@ -124,7 +124,8 @@ def validate_events(query):
         raise AttendanceQueryValidationError("include_success", "정상 이벤트 포함 조건을 확인하세요.")
     if query.has_review is not None and type(query.has_review) is not bool:
         raise AttendanceQueryValidationError("has_review", "검토 이력 조건을 확인하세요.")
-    return replace(query, **common, device_id=_text(query.device_id,"device_id",optional=True))
+    return replace(query, **common, device_id=_text(query.device_id,"device_id",optional=True),
+                   record_id=_text(query.record_id,"record_id",optional=True))
 
 
 def validate_id(value, field):

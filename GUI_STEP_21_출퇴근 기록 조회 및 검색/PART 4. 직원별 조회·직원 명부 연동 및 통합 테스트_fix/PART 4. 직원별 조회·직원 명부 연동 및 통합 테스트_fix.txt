@@ -1,0 +1,121 @@
+지금 PART 4 // 전체 프로젝트 회귀 테스트 실패
+문제 파악하고 수정해야 하는 문제면 수정하자.
+
+python -m unittest discover -s tests -v
+
+ERROR: test_two_admins_self_disable_at_once_only_one_succeeds (test_admin_account_management.AccountManagementServiceTests.test_two_admins_self_disable_at_once_only_one_succeeds)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 255, in test_two_admins_self_disable_at_once_only_one_succeeds
+    self.assertEqual(sorted((a.result(timeout=10), b.result(timeout=10))), [False, True])
+                             ~~~~~~~~^^^^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 460, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 402, in __get_result
+    raise self._exception
+  File "C:\Python\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 249, in attempt
+    return access.set_admin_active(access.session.admin_id, is_active=False)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\admin_session_access.py", line 46, in set_admin_active
+    return self.auth.set_admin_active(
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        target_admin_id, is_active=is_active, expected_session=self.session)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\auth_service.py", line 338, in set_admin_active
+    with self._connection(write=True) as repo:
+         ~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\auth_service.py", line 74, in _connection
+    with self._db_connection(write=write) as repo:
+         ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\auth_service.py", line 112, in _db_connection
+    raise AuthUnavailable("인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.") from None
+app.models.auth.AuthUnavailable: 인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.
+
+----------------------------------------------------------------------
+Ran 1413 tests in 994.764s
+
+FAILED (errors=1, skipped=1)
+
+
+분석 결과, 이번 오류는 STEP 21 PART 4에서 새로 개발한 기능의 결함이 아니라, 기존 STEP 18 관리자 인증 서비스의 SQLite 동시 접근 과정에서 발생한 오류입니다.
+
+실제 운영 중에도 발생할 가능성이 있는 유형이므로, 단순히 테스트를 재실행하거나 예외를 무시하기보다 인증 서비스의 안정성을 보강하는 방향으로 수정했습니다.
+
+2. 오류 원인 분석
+문제가 발생한 테스트
+
+test_two_admins_self_disable_at_once_only_one_succeeds
+
+두 관리자가 동시에 자신의 계정을 비활성화하더라도, 마지막 활성 관리자 계정은 반드시 보호되어야 한다는 것을 검증하는 동시성 테스트입니다.
+
+
+이번에는 AuthService._db_connection()에 진입하는 과정에서 오류가 발생했습니다.
+conn.execute("BEGIN IMMEDIATE")
+
+다만 기존 인증 서비스가 SQLite 원본 예외를 AuthUnavailable로 변환하면서 상세 오류 코드를 제거하고 있었기 때문에, 정확히 어떤 SQLite 오류가 발생했는지는 확정할 수 없습니다.
+
+유력한 원인은 다음과 같습니다.
+- SQLite 쓰기 잠금 경합
+- Windows WAL 초기화 과정의 일시적인 I/O 오류
+- 동시 연결 생성 및 해제 과정에서의 일시적인 오류
+
+두 관리자 모두 비활성화되는 데이터 무결성 오류가 확인된 것은 아닙니다.
+
+참고로 이 테스트는 기존 v1 관리자 계정 정책의 호환성 테스트입니다. 현재 v8에서는 최고 관리자 계정을 비활성화할 수 없도록 추가적인 보호 정책이 적용되어 있습니다.
+
+3. 수정 내용
+인증 서비스에 제한적 재시도(Bounded Retry) 로직을 추가했습니다.
+오류 유형	수정 후 처리
+SQLITE_BUSY	일시적인 트랜잭션 진입 실패 시 재시도
+SQLITE_BUSY_RECOVERY	제한적 재시도
+SQLITE_IOERR_TRUNCATE	Windows의 BEGIN 진입 단계에서 제한적 재시도
+DB 파일 손상	재시도하지 않음
+권한 오류	재시도하지 않음
+비즈니스 로직 실행 중 오류	재시도하지 않음
+COMMIT 실패	재시도하지 않음
+마지막 관리자 비활성화 시도	기존 정책대로 차단
+재시도 간격은 각각 50ms, 100ms, 200ms이며 최대 3회의 추가 시도를 허용합니다.
+
+기존 SQLite busy_timeout=5000 설정을 유지하고, 이미 정상 잠금 대기 시간이 소진된 경우에는 추가로 반복하지 않도록 했습니다.
+
+오류 진단 기능 개선
+동일한 오류가 다시 발생하면 traceback에 다음과 같은 정보가 추가됩니다.
+AuthUnavailable: 인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.
+auth_db_stage=write_entry; sqlite_errorcode=5
+
+이렇게 하면 민감한 DB 정보나 인증정보를 노출하지 않으면서도 발생한 SQLite 오류의 종류를 정확하게 파악할 수 있습니다.
+
+4. Hotfix 다운로드
+RFID_Attendance_Agent/
+├── app/
+│   └── services/
+│       └── auth_service.py
+├── tests/
+│   └── test_admin_auth_transaction_entry.py
+└── STEP21_PART4_AUTH_ENTRY_HOTFIX_README.md
+변경 항목	변경 여부
+인증 Service	수정
+신규 회귀 테스트	9개 추가
+기존 실패 테스트의 검증 조건	유지
+마지막 활성 관리자 보호 정책	유지
+최고 관리자 보호 정책	유지
+PART 3 Hotfix	영향 없음
+SQLite v8 스키마	변경 없음
+운영 데이터	변경 없음
+
+// 신규 Hotfix 전용 테스트
+python -m unittest discover -s tests -p "test_admin_auth_transaction_entry.py" -v
+// 관리자 계정 관리 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_account_management.py" -v
+// 관리자 인증 세션 및 감사 로그
+python -m unittest discover -s tests -p "test_admin_session.py" -v
+python -m unittest discover -s tests -p "test_admin_auth_audit.py" -v
+// 전체 프로젝트 최종 회귀 테스트
+python -m unittest discover -s tests -v

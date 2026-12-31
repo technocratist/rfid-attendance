@@ -627,7 +627,7 @@ class EmploymentTermForm(tk.Frame):
 class EmploymentTermsPanel(tk.Frame):
     """A disposable detail view inside Employee management, not a new route."""
     def __init__(self, parent, theme, *, employee_id, operation, authorize, on_back, on_auth_failed,
-                 detail=False, on_edit=None, on_audit=None, on_cards=None):
+                 detail=False, on_edit=None, on_audit=None, on_cards=None, on_attendance=None):
         super().__init__(parent,bg=BG)
         self.theme, self.employee_id = theme, employee_id
         self.operation, self.authorize = operation, authorize
@@ -677,6 +677,9 @@ class EmploymentTermsPanel(tk.Frame):
             self.employee_info = label(summary,theme,"",font="body",bg=WHITE,wraplength=440)
             self.employee_info.grid(row=2,column=0,sticky="ew",padx=10,pady=(0,8))
             self.employee_info.bind("<Configure>",lambda e:self.employee_info.configure(wraplength=max(100,e.width-2)))
+            if on_attendance is not None:
+                self.employee_attendance_button=button(summary,"출퇴근 기록",on_attendance,variant="secondary")
+                self.employee_attendance_button.grid(row=2,column=1,sticky="e",padx=(0,10),pady=(0,8))
 
 
         actions=tk.Frame(self.list_panel,bg=BG)
@@ -717,7 +720,7 @@ class EmploymentTermsPanel(tk.Frame):
         selected=bool(ready and self._selected())
         extended=bool(ready and self._overview.supports_conditions)
         self.change_button.configure(text="계약 변경·갱신" if extended else "시급 변경")
-        for widget in (getattr(self, "edit_employee_button", None), getattr(self, "employee_audit_button", None), self.__dict__.get("employee_cards_button")):
+        for widget in (getattr(self, "edit_employee_button", None), getattr(self, "employee_audit_button", None), self.__dict__.get("employee_cards_button"), self.__dict__.get("employee_attendance_button")):
             if widget is not None:
                 widget.state(["!disabled" if ready else "disabled"])
         for widget,enabled in ((self.new_button,ready),(self.correct_button,selected),

@@ -65,10 +65,28 @@ class AttendanceQueryRepository:
         return self.conn.execute("SELECT 1 FROM employees WHERE branch_id=? AND employee_id=?",
                                  (branch_id,employee_id)).fetchone() is not None
 
-    def _filtered(self, branch_id, query, as_of, max_seconds):
+    def employee_identity(self, branch_id, employee_id):
+        return self.conn.execute("""SELECT employee_id,employee_code,name AS employee_name,
+                workplace_code,status,deleted_at IS NOT NULL AS deleted
+                FROM employees WHERE branch_id=? AND employee_id=?""",
+                (branch_id,employee_id)).fetchone()
+
+    def record_exists(self, branch_id, record_id):
+        return self.conn.execute("SELECT 1 FROM attendance_records WHERE branch_id=? AND record_id=?",
+                                 (branch_id,record_id)).fetchone() is not None
+
+    def _filtered(self, branch_id, query, as_of, max_seconds, *, related_event_id=None):
         clauses,args = employee_terms(query)
         clauses.insert(0,"r.branch_id=:branch_id")
         args.update(branch_id=branch_id,as_of=as_of,max_seconds=max_seconds)
+        if related_event_id is not None:
+            # Explicit evidence/review references only. No employee/time guess.
+            clauses.append("""(r.check_in_event_id=:related_event_id
+                OR r.check_out_event_id=:related_event_id OR EXISTS(
+                    SELECT 1 FROM attendance_event_reviews er
+                    JOIN attendance_events ev ON ev.event_id=er.event_id AND ev.branch_id=r.branch_id
+                    WHERE er.record_id=r.record_id AND er.event_id=:related_event_id))""")
+            args["related_event_id"] = related_event_id
         for field,op in (("start_date",">="),("end_date","<=")):
             if (value:=getattr(query,field)) is not None:
                 clauses.append(f"r.work_date{op}:{field}")
@@ -147,6 +165,15 @@ class AttendanceQueryRepository:
         rows = self.conn.execute(cte+f"SELECT * FROM filtered ORDER BY {order} LIMIT :limit OFFSET :offset",
                                  args|dict(limit=query.limit,offset=query.offset)).fetchall()
         return rows,summary
+
+    def statistics(self, branch_id, query, as_of, max_seconds):
+        cte,args = self._filtered(branch_id,query,as_of,max_seconds)
+        return self.conn.execute(cte+"SELECT "+statistics_sql()+" FROM filtered",args).fetchone()
+
+    def for_event(self, branch_id, event_id, query, as_of, max_seconds):
+        cte,args = self._filtered(branch_id,query,as_of,max_seconds,related_event_id=event_id)
+        return self.conn.execute(cte+"SELECT * FROM filtered ORDER BY work_date DESC, record_id LIMIT :limit",
+                                 args|dict(limit=query.limit)).fetchall()
 
     def by_employee(self, branch_id, query, as_of, max_seconds):
         cte,args = self._filtered(branch_id,query,as_of,max_seconds)

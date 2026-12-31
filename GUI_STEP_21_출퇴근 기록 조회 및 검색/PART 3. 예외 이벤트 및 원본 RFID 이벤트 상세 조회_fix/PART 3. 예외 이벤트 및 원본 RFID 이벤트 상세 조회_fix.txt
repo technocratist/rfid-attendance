@@ -1,0 +1,156 @@
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+
+ERROR: test_employee_gui_supervisor_rejects_registration_lock (test_admin_card_registration_gui.RegistryTests.test_employee_gui_supervisor_rejects_registration_lock)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\scripts\windows_autostart.py", line 39, in instance_lock
+    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+PermissionError: [Errno 13] Permission denied
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_card_registration_gui.py", line 202, in test_employee_gui_supervisor_rejects_registration_lock
+    lock.acquire()
+    ~~~~~~~~~~~~^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\gui\card_registration.py", line 33, in acquire
+    stack.enter_context(instance_lock(path))
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 530, in enter_context
+    result = _enter(cm)
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\scripts\windows_autostart.py", line 41, in instance_lock
+    raise AlreadyRunning("Cannot acquire exclusive launcher lock") from exc
+scripts.windows_autostart.AlreadyRunning: Cannot acquire exclusive launcher lock
+
+======================================================================
+ERROR: test_real_cli_rejects_registration_lock (test_admin_card_registration_gui.RegistryTests.test_real_cli_rejects_registration_lock)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\scripts\windows_autostart.py", line 39, in instance_lock
+    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+PermissionError: [Errno 13] Permission denied
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_card_registration_gui.py", line 213, in test_real_cli_rejects_registration_lock
+    lock.acquire()
+    ~~~~~~~~~~~~^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\gui\card_registration.py", line 33, in acquire
+    stack.enter_context(instance_lock(path))
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 530, in enter_context
+    result = _enter(cm)
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\scripts\windows_autostart.py", line 41, in instance_lock
+    raise AlreadyRunning("Cannot acquire exclusive launcher lock") from exc
+scripts.windows_autostart.AlreadyRunning: Cannot acquire exclusive launcher lock
+
+======================================================================
+FAIL: test_new_card_draft_hid_cancel_then_lock_released (test_admin_card_employee_integration.RealCardGuiTests.test_new_card_draft_hid_cancel_then_lock_released)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_card_employee_integration.py", line 327, in test_new_card_draft_hid_cancel_then_lock_released
+    self.assertTrue(self.page._choose_employee_card(True))
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_real_form_capture_filter_and_navigation_release (test_admin_card_registration_gui.DesktopCardTests.test_real_form_capture_filter_and_navigation_release)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_card_registration_gui.py", line 328, in test_real_form_capture_filter_and_navigation_release
+    self.assertTrue(self.page.open_new())
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_real_logout_releases_registration (test_admin_card_registration_gui.DesktopCardTests.test_real_logout_releases_registration)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_card_registration_gui.py", line 358, in test_real_logout_releases_registration
+    self.assertTrue(self.page.open_new())
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+----------------------------------------------------------------------
+Ran 910 tests in 816.048s
+
+FAILED (failures=3, errors=2)
+
+
+추가 traceback까지 분석한 결과, FAIL 3건과 ERROR 2건 모두 RFID 카드 등록 시 사용하는 실행 잠금(Lock)과 관련된 문제로 판단됩니다.
+
+STEP 21 PART 3의 출퇴근 기록 조회 기능 자체에서 발생한 오류는 아닙니다.
+1. 실패한 5개 테스트 분석
+테스트	결과	원인
+test_employee_gui_supervisor_rejects_registration_lock	ERROR	실행 잠금 획득 실패
+test_real_cli_rejects_registration_lock	ERROR	실행 잠금 획득 실패
+test_new_card_draft_hid_cancel_then_lock_released	FAIL	직원 등록 중 신규 카드 등록 모드 진입 실패
+test_real_form_capture_filter_and_navigation_release	FAIL	카드 등록 화면 진입 실패
+test_real_logout_releases_registration	FAIL	카드 등록 화면 진입 실패
+
+2. 근본 원인
+
+기존 RegistrationLock은 두 종류의 잠금을 획득하도록 설계되어 있습니다.
+
+잠금	목적
+.runtime/attendance.lock	동일 프로젝트의 직원용 CLI·GUI와 카드 등록 모드 동시 실행 방지
+DB파일명.rfid-launcher.lock	동일 DB를 사용하는 프로그램 간 중복 실행 방지
+
+문제는 테스트 코드에서 임시 SQLite DB를 사용하고 있으면서도, 런타임 잠금은 실제 운영 프로그램과 동일한 경로를 사용했다는 것입니다.
+
+Windows에서는 다음 코드에서 잠금 획득 실패가 발생합니다.
+
+msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+발생한 PermissionError는 기존 예외 처리에 의해 AlreadyRunning으로 변환됩니다.
+
+이후 관리자 GUI는 카드 등록을 차단하고 False를 반환하기 때문에 나머지 3개의 AssertionError도 발생한 것으로 보입니다.
+
+실제 직원용 프로그램의 잠금 점유가 가장 유력하지만, 로그만으로 점유 프로세스 자체를 확정할 수는 없습니다.
+
+
+3. 해결 방식
+운영 프로그램의 잠금 정책은 유지하면서 테스트 환경만 격리하도록 수정했습니다.
+
+핵심 수정 코드는 다음과 같습니다.
+
+root_patch = patch(
+    "app.gui.card_registration.ROOT",
+    self.folder
+)
+
+root_patch.start()
+self.addCleanup(root_patch.stop)
+
+단순히 Mock으로 잠금 획득을 성공시키거나 잠금 검사를 생략하는 방식이 아닙니다. 잠금 경로만 격리한 후 실제 OS 파일 잠금을 그대로 사용하도록 구성했습니다.
+
+4. 수정 패치 다운로드
+RFID_Attendance_Agent/
+├── tests/
+│   ├── test_admin_card_registration_gui.py
+│   └── test_admin_card_employee_integration.py
+└── STEP21_PART3_LOCK_HOTFIX_README.md
+
+변경 대상	변경 여부
+카드 관리 GUI 비즈니스 로직	없음
+직원용 CLI·GUI	없음
+운영 프로그램 실행 잠금 정책	없음
+Repository 및 Service	없음
+DB 스키마 v8	유지
+운영 데이터	변경 없음
+회귀 테스트 코드	수정
+
+// RFID 카드 등록 GUI 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_card_registration_gui.py" -v
+// 직원 및 RFID 카드 연동
+python -m unittest discover -s tests -p "test_admin_card_employee_integration.py" -v
+// 관리자 GUI 전체 통합
+python -m scripts.run_admin_gui_tests --require-gui

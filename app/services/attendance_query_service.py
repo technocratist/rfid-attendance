@@ -9,8 +9,8 @@ from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
 from app.models.employee import WORKPLACES
 from app.models.attendance_query import (
     AttendanceQueryCriteria, AttendanceEventCriteria, AttendanceStatus, STATUS_LABELS,
-    AttendanceStatistics, EmployeeAttendanceStatistics, AttendanceRecordView, AttendanceRecordPage,
-    AttendanceEventView, AttendanceEventPage, AttendanceEventDetail,
+    AttendanceStatistics, EmployeeAttendanceStatistics, AttendanceRecordView, AttendanceRecordPage, AttendanceEmployeeScope,
+    AttendanceEventView, AttendanceEventPage, AttendanceEventDetail, AttendanceEventReviewView,
     AttendanceQueryUnavailable, AttendanceQueryValidationError, AttendanceQueryNotFound,
     AttendanceQueryPermissionDenied,
 )
@@ -94,18 +94,39 @@ class AttendanceQueryService:
 
     @staticmethod
     def _employee(repo,session,employee_id):
-        if employee_id is not None and not repo.employee_exists(session.branch_id,employee_id):
+        if employee_id is None:
+            return None
+        row = repo.employee_identity(session.branch_id,employee_id)
+        if row is None:
             raise AttendanceQueryNotFound()
+        return AttendanceEmployeeScope(row["employee_id"],row["employee_code"],
+            row["employee_name"],row["workplace_code"],row["status"],bool(row["deleted"]))
+
+    def employee_scope(self, employee_id):
+        """Validate exact identity even when the employee has no attendance yet."""
+        with self._scope() as (repo,_events,session):
+            return self._employee(repo,session,validate_id(employee_id,"employee_id"))
 
     def search(self, criteria=AttendanceQueryCriteria()):
         """One snapshot: sorted page and full-filter statistics."""
         with self._scope() as (repo,_events,session):
             query = validate_records(criteria)
-            self._employee(repo,session,query.employee_id)
+            employee = self._employee(repo,session,query.employee_id)
             as_of,maximum = self._clock(repo)
             rows,stats = repo.page(session.branch_id,query,as_of,maximum)
-            return AttendanceRecordPage(tuple(_record(row) for row in rows),_statistics(stats),
-                                        query.limit,query.offset,as_of)
+            filtered = _statistics(stats)
+            lifetime = None
+            if employee is not None:
+                # Same authorized read snapshot and classification clock. No pagination
+                # or date/status/name filters in lifetime; reuse full-filter stats when identical.
+                restricted = (query.keyword or query.employee_name or query.employee_code
+                    or query.workplace_code is not None or query.start_date is not None
+                    or query.end_date is not None or query.status is not None)
+                lifetime = (_statistics(repo.statistics(session.branch_id,
+                    AttendanceQueryCriteria(employee_id=employee.employee_id),as_of,maximum))
+                    if restricted else filtered)
+            return AttendanceRecordPage(tuple(_record(row) for row in rows),filtered,
+                                        query.limit,query.offset,as_of,employee,lifetime)
 
     def statistics_by_employee(self, criteria=AttendanceQueryCriteria()):
         """Group the full filter (ignores pagination), not the visible rows."""
@@ -121,11 +142,13 @@ class AttendanceQueryService:
         with self._scope() as (repo,events,session):
             query = validate_events(criteria)
             self._employee(repo,session,query.employee_id)
+            if query.record_id is not None and not repo.record_exists(session.branch_id,query.record_id):
+                raise AttendanceQueryNotFound()
             rows,total = events.page(session.branch_id,query)
             return AttendanceEventPage(tuple(_event(row) for row in rows),total,query.limit,query.offset)
 
     def event_detail(self,event_id,*,reveal_uid=False):
-        with self._scope() as (_repo,events,session):
+        with self._scope() as (repo,events,session):
             ident = validate_id(event_id,"event_id")
             if type(reveal_uid) is not bool:
                 raise AttendanceQueryValidationError("reveal_uid","UID 조회 조건을 확인하세요.")
@@ -136,7 +159,15 @@ class AttendanceQueryService:
             if row is None:
                 raise AttendanceQueryNotFound()
             linked = events.linked_records(session.branch_id,ident)
+            related_records = ()
+            if linked:
+                as_of,maximum = self._clock(repo)
+                related_records = tuple(_record(r) for r in repo.for_event(
+                    session.branch_id,ident,AttendanceQueryCriteria(limit=100),as_of,maximum))
+            reviews = tuple(AttendanceEventReviewView(r["review_id"],r["record_id"],
+                 r["resolution"],r["created_at"],timestamp_text(r["created_at"]))
+                for r in events.review_history(session.branch_id,ident))
             raw = events.raw_uid(session.branch_id,ident) if reveal_uid else None
             return AttendanceEventDetail(_event(row),linked,reveal_uid,
                 raw["raw_uid"] if raw is not None else None,
-                raw["normalized_uid"] if raw is not None else None)
+                raw["normalized_uid"] if raw is not None else None,related_records,reviews)

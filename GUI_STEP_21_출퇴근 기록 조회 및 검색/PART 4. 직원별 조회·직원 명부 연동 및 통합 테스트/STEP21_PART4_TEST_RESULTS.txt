@@ -1,0 +1,41 @@
+STEP 21 PART 4 — 실제 자동 테스트 결과
+
+전체 프로젝트 unittest discover 결과 (동일 발견 범위를 6개 그룹으로 나누어 실행)
+실행 환경: Linux, Python 3.13.5 / SQLite 3.46.1, Rich 13.9.4
+그룹 | 전체 | 통과 | 실패 | 오류 | Skip | 경과(초)
+1 | 241 | 215 | 0 | 0 | 26 | 73.878
+2 | 235 | 220 | 0 | 0 | 15 | 50.243
+3 | 235 | 211 | 0 | 0 | 24 | 84.005
+4 | 235 | 213 | 0 | 0 | 22 | 153.412
+5 | 236 | 207 | 0 | 0 | 29 | 122.618
+6 | 234 | 204 | 0 | 0 | 30 | 83.518
+합계 | 1416 | 1270 | 0 | 0 | 146
+
+Skip 사유:
+- 1건: Build Windows GUI EXE first
+- 3건: GUI display unavailable
+- 32건: No graphical DISPLAY available
+- 39건: No graphical display
+- 58건: No graphical display: no display name and no $DISPLAY environment variable
+- 1건: No usable graphical display
+- 10건: No usable graphical display (TclError)
+- 1건: Windows PowerShell required
+- 1건: no display name and no $DISPLAY environment variable
+
+별도 실행 (위 전체 회귀 결과에 포함되는 중복 검증, 합산하지 않음)
+실행 환경: Linux, Python 3.12.16 / SQLite 3.55.0
+PART 4 전용: 13건 / 통과 11건 / Skip 2건 / 실패·오류 0건
+PART 1~3 기존 출퇴근 조회 회귀: 63건 / 통과 58건 / Skip 5건 / 실패·오류 0건
+
+참고: 초기 기본 Python 환경에는 프로젝트의 기존 CLI 의존성 Rich가 설치되어 있지 않았으며, 초기 신규 테스트의 fixture 구성 오류도 수정했습니다. 전체 프로젝트 최종 검증은 Rich가 설치된 위 Python 3.13 환경에서 수정된 코드로 수행했습니다.
+실제 Windows GUI, USB RFID 장치 및 배포 EXE 검증은 수행하지 못했습니다. Windows에서 GUI 필수 테스트 및 README의 수동 테스트를 실행해야 합니다.
+SQLite 스키마 v8 유지, DB 변경 없음. 자동 테스트는 임시 DB 사용.
+
+별도 실행 로그 요약:
+new
+Ran 13 tests in 7.284s
+OK (skipped=2)
+
+attendance-prior
+Ran 63 tests in 27.646s
+OK (skipped=5)

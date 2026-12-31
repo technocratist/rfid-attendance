@@ -94,12 +94,18 @@ class AdminApplication(tk.Frame):
                 self._factories["employees"] = partial(
                     self._factories["employees"], card_operation=self.card_operation, lock_factory=lock_factory)
         self._attendance_query_service = None
+        self._pending_attendance_employee = None
         if context is not None and session.role is not None and "attendance" not in overrides:
             from app.services.attendance_query_service import AttendanceQueryService
             self._attendance_query_service = AttendanceQueryService(self.session_access)
             self._factories["attendance"] = partial(
                 self._factories["attendance"], query_loader=self.refresh_attendance,
-                authorize=self._require_access)
+                event_loader=self.refresh_attendance_events, detail_loader=self.refresh_attendance_event_detail,
+                authorize=self._require_access, can_reveal=session.role == SUPER_ADMIN,
+                scope_request=lambda:self._pending_attendance_employee)
+            if self._employee_service is not None:
+                self._factories["employees"] = partial(
+                    self._factories["employees"], attendance_opener=self.open_employee_attendance)
         self._audit_service = None
         if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
             from app.services.admin_audit_query import AdminAuditQueryService
@@ -333,12 +339,44 @@ class AdminApplication(tk.Frame):
                 raise
         return self._load_protected(call)
 
+    def open_employee_attendance(self, employee_id):
+        """Route an authenticated exact employee selection, never a name filter.
+
+        The request is available before the target's on_show, for lazy and cached
+        pages alike. Always clear it on failure or after transition.
+        """
+        from app.models.attendance_query import AttendanceQueryError
+        if self._attendance_query_service is None or self.active_key != "employees":
+            return False
+        try:
+            scope = self._load_protected(lambda:self._attendance_query_service.employee_scope(employee_id))
+        except (AuthError,AttendanceQueryError):
+            return False
+        self._pending_attendance_employee = scope
+        try:
+            return self.show_page("attendance")
+        finally:
+            self._pending_attendance_employee = None
+
     def refresh_attendance(self, criteria):
         """Only authenticated read-side queries for the current session/branch."""
         if self._attendance_query_service is None:
             self._require_access()
             raise SessionRequired("출퇴근 기록 조회 기능에 접근할 수 없습니다.")
         return self._load_protected(lambda: self._attendance_query_service.search(criteria))
+
+    def refresh_attendance_events(self, criteria):
+        if self._attendance_query_service is None:
+            self._require_access()
+            raise SessionRequired("RFID 이벤트 조회 기능에 접근할 수 없습니다.")
+        return self._load_protected(lambda: self._attendance_query_service.events(criteria))
+
+    def refresh_attendance_event_detail(self, event_id, *, reveal_uid=False):
+        if self._attendance_query_service is None:
+            self._require_access()
+            raise SessionRequired("RFID 이벤트 상세 조회 기능에 접근할 수 없습니다.")
+        return self._load_protected(lambda: self._attendance_query_service.event_detail(
+            event_id, reveal_uid=reveal_uid))
 
     def refresh_audit(self, query):
         from app.models.auth import AdminPermissionDenied
