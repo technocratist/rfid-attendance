@@ -371,7 +371,17 @@ class DesktopTests(StateFixture):
             root=tk.Tk()
         except tk.TclError as exc:
             self.skipTest("No graphical display: "+str(exc))
-        self.addCleanup(root.destroy)
+        # AuthController.close() owns root destruction after construction.
+        # Register one cleanup early, so setup failures also release the root.
+        controller = None
+
+        def cleanup_gui():
+            if controller is None:
+                root.destroy()
+            else:
+                controller.close()
+
+        self.addCleanup(cleanup_gui)
         from app.gui.context import AdminContext,AdminSettings
         from app.gui.auth_controller import AuthController
         emp=self.employee();card=self.card();replacement=self.card(OTHER_UID,"002")
@@ -379,7 +389,6 @@ class DesktopTests(StateFixture):
         self.access.auth.logout()
         ctx=AdminContext(AdminSettings(self.db,"BR"),self.access.auth)
         controller=AuthController(root,self.access.auth,context=ctx)
-        self.addCleanup(controller.close)
         root.update();controller.submit_login("owner",PASSWORD);root.update()
         app=controller.app;app.show_page("cards");root.update();page=app.pages["cards"]
         page.table.tree.selection_set(card.card_id);root.update()

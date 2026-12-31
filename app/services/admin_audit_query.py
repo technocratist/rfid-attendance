@@ -16,12 +16,14 @@ from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 from app.infrastructure.system_clock import KST, local_datetime, today_kst
 from app.models.audit import AuditActor
 from app.models.employee import WORKPLACES
+from app.models.rfid_card import CARD_STATUS_LABELS
 from app.models.auth import AdminPermissionDenied, SessionRequired, SUPER_ADMIN
 from app.services.admin_session_access import AdminSessionAccess
 from app.services.audit_service import AuditService
 
 CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관리자 계정",
-              "employees": "직원 관리", "employment_terms": "근로계약 관리"}
+              "employees": "직원 관리", "employment_terms": "근로계약 관리",
+              "rfid_cards": "RFID 카드 관리", "card_assignments": "RFID 카드 할당"}
 EVENTS = {
     "LOGIN_SUCCESS": ("로그인 성공", "success"),
     "LOGIN_FAILED": ("로그인 실패", "failure"),
@@ -35,6 +37,23 @@ EVENTS = {
     "CREATE": ("계정 등록", "success"),
     "UPDATE": ("계정 변경", "warning"),
 }
+CARD_EVENTS = {
+    "RFID_CARD_CREATED": ("카드 신규 등록","success"),
+    "RFID_CARD_UPDATED": ("카드 정보 수정","warning"),
+    "RFID_CARD_ASSIGNED": ("카드 할당","success"),
+    "RFID_CARD_REVOKED": ("카드 회수","ended"),
+    "RFID_CARD_REASSIGNED_RETURN": ("재할당 전 회수","ended"),
+    "RFID_CARD_REASSIGNED": ("카드 재할당","success"),
+    "RFID_CARD_ACTIVATED": ("카드 활성화","success"),
+    "RFID_CARD_DEACTIVATED": ("카드 비활성화","warning"),
+    "RFID_CARD_LOST": ("분실 카드 처리","warning"),
+    "RFID_CARD_DAMAGED": ("파손 카드 처리","warning"),
+    "RFID_CARD_DEFECTIVE": ("불량 카드 처리","warning"),
+    "RFID_CARD_RETIRED": ("카드 폐기","ended"),
+    "RFID_CARD_INCIDENT_RETURN": ("사고 카드 회수","warning"),
+    "RFID_CARD_REPLACEMENT_ASSIGNED": ("대체 카드 할당","success"),
+}
+CARD_TABLES = ("rfid_cards","card_assignments")
 REASONS = {key: value[0] for key, value in EVENTS.items()} | {
     "MANUAL": "수동 로그아웃", "APP_CLOSED": "프로그램 정상 종료",
     "RELOGIN": "다른 로그인으로 교체", "PASSWORD_CHANGED": "비밀번호 변경 후 로그아웃",
@@ -115,7 +134,7 @@ class AuditQuery:
     employee_id: str | None = None
 
     def filters(self):
-        if self.category not in CATEGORIES or (self.action and self.action not in EVENTS):
+        if self.category not in CATEGORIES or (self.action and self.action not in EVENTS and self.action not in CARD_EVENTS):
             raise AuditQueryError("조회할 업무 유형 및 이벤트를 확인하세요.")
         if not isinstance(self.search, str) or len(self.search.strip()) > 100:
             raise AuditQueryError("관리자 검색어는 100자 이내로 입력하세요.")
@@ -133,8 +152,10 @@ class AuditQuery:
             raise AuditQueryError("시작일은 종료일보다 늦을 수 없습니다.")
         def midnight(day):
             return int(datetime.combine(day, datetime.min.time(), KST).timestamp())
-        return dict(target_tables=tuple(key for key in CATEGORIES if key),
-                    target_table=self.category or None, action=self.action or None,
+        return dict(target_tables=CARD_TABLES if self.action in CARD_EVENTS else tuple(key for key in CATEGORIES if key),
+                    target_table=self.category or None,
+                    action=None if self.action in CARD_EVENTS else self.action or None,
+                    **({"reason":self.action} if self.action in CARD_EVENTS else {}),
                     admin_search=self.search.strip() or None,
                     start_at=midnight(first) if first else None,
                     end_at=midnight(last + timedelta(days=1)) if last else None,
@@ -337,6 +358,34 @@ def _term_snapshot(raw):
     return " / ".join(fields) or "—"
 
 
+def _card_snapshot(raw, accounts):
+    """Allowlist enums, typed times and UUIDs. Never render raw UID, sticker or free text."""
+    obj=_object(raw)
+    fields=[]
+    status=obj.get("status")
+    if isinstance(status,str) and status in CARD_STATUS_LABELS:
+        fields.append("카드 상태: "+CARD_STATUS_LABELS[status])
+    for key,title in (("card_id","카드 ID"),("employee_id","직원 ID")):
+        if key in obj:
+            fields.append(title+": "+_id(obj[key]))
+    for key,title in (("assigned_at","할당 시각"),("returned_at","회수 시각")):
+        if key in obj:
+            fields.append(title+": "+_time(obj[key]))
+    for key,title in (("assigned_by","할당 관리자"),("returned_by","회수 관리자")):
+        if key in obj:
+            fields.append(title+": "+(_identity(obj[key],accounts) if isinstance(obj[key],str) else "—"))
+    changed=obj.get("_changed_fields")
+    labels={"card_number":"관리 번호 (값 비공개)","uid":"UID (값 비공개)",
+            "status":"카드 상태","card_id":"카드 ID","employee_id":"직원 ID",
+            "assigned_at":"할당 시각","returned_at":"회수 시각","assigned_by":"할당 관리자",
+            "returned_by":"회수 관리자","return_reason":"회수 사유 (원문 비공개)"}
+    if isinstance(changed,list):
+        values=[v for k,v in labels.items() if k in changed]
+        if values:
+            fields.append("변경 항목: "+", ".join(values))
+    return " / ".join(fields) or "—"
+
+
 def _project(log, accounts):
     actor = "SYSTEM (시스템)" if log.actor_type == "SYSTEM" else _identity(log.admin_id, accounts)
     event, status = EVENTS.get(log.action, ("기타 이벤트", "warning"))
@@ -357,6 +406,12 @@ def _project(log, accounts):
         reason = TERM_REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
         if reason in ("근로계약 갱신", "근로계약 조건 변경"):
             event = reason
+    elif log.target_table in CARD_TABLES:
+        target_id = _id(log.target_id)
+        target = ("카드 " if log.target_table=="rfid_cards" else "할당 ") + (
+            target_id[:8]+"…" if target_id!="—" else "(ID 비공개)")
+        event,status=CARD_EVENTS.get(log.reason,("기타 카드 이벤트","warning"))
+        reason=CARD_EVENTS[log.reason][0] if log.reason in CARD_EVENTS else "등록되지 않은 사유 (원문 비공개)"
     else:
         target = _identity(log.target_id, accounts)
         reason = REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
@@ -385,6 +440,10 @@ def _project(log, accounts):
     elif log.target_table == "employment_terms":
         detail.extend(("변경 전: " + _term_snapshot(log.before_json),
                        "변경 후: " + _term_snapshot(log.after_json)))
+    elif log.target_table in CARD_TABLES:
+        detail.extend(("변경 전: "+_card_snapshot(log.before_json,accounts),
+                       "변경 후: "+_card_snapshot(log.after_json,accounts),
+                       "카드 UID·관리 번호 및 직접 입력 사유는 비공개입니다."))
     else:
         detail.extend(("변경 전: " + _account_snapshot(log.before_json),
                        "변경 후: " + _account_snapshot(log.after_json)))
@@ -427,7 +486,17 @@ class AdminAuditQueryService:
                     logs = audit.list_logs(**filters)
                     ids = [row.admin_id for row in logs]
                     ids.extend(row.target_id for row in logs if row.target_table in ("admin_auth", "admin_users"))
-                    names = audit.repo.account_labels(ids)
+                    for row in logs:
+                        if row.target_table in CARD_TABLES:
+                            for raw in (row.before_json,row.after_json):
+                                obj=_object(raw)
+                                ids.extend(value for key in ("assigned_by","returned_by")
+                                           if (value:=obj.get(key)) and isinstance(value,str)
+                                           and len(value)<=128)
+                    names={}
+                    ids=list(dict.fromkeys(ids))
+                    for i in range(0,len(ids),500):
+                        names.update(audit.repo.account_labels(ids[i:i+500]))
                     rows = tuple(_project(row, names) for row in logs[:PAGE_SIZE])
                 finally:
                     conn.rollback()

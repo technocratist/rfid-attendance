@@ -10,6 +10,7 @@ from app.gui.employment_term_policy import (
 )
 from app.models.contract_schedule import clock_label
 from app.models.employee import WORKPLACES
+from app.models.rfid_card import CARD_STATUS_LABELS
 
 STATUSES = {"ACTIVE": "재직", "INACTIVE": "휴직 / 비활성", "RESIGNED": "퇴직"}
 EMPTY = "—"
@@ -27,6 +28,9 @@ COLUMNS = (
     _column("position", "직책", 110),
     _column("workplace", "소속 지점", 205, 120),
     _column("status", "재직 상태", 115),
+    _column("card_number", "카드 관리 번호", 125),
+    _column("card_uid", "카드 UID (마스킹)", 145),
+    _column("card_status", "카드 상태", 120),
     _column("wage", "계약 시급", 115, 85, "e"),
     _column("contract_status", "계약 적용 상태", 135, 95),
     _column("contract_start", "계약 시작일", 125, 95, "center"),
@@ -67,5 +71,7 @@ def row_values(item, *, contract_available=True):
         employee.employee_code, employee.name, employee.phone or EMPTY,
         employee.position or EMPTY, WORKPLACES.get(employee.workplace_code, "미지정"),
         STATUSES.get(employee.status, "확인 필요"),
+        *((item.card.card_number, item.card.masked_uid, CARD_STATUS_LABELS.get(item.card.status,"확인 필요"))
+          if item.card else (EMPTY, EMPTY, "미할당")),
         *contract, employee.hired_on, employee.resigned_on or EMPTY,
     )

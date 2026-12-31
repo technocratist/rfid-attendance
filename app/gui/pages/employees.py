@@ -6,7 +6,7 @@ import tkinter as tk
 
 from app.gui.components import label, button, entry, combobox, panel
 from app.gui.components.date_picker import DatePicker, MAX_DATE
-from app.gui.components.dialogs import confirm_save, confirm_delete
+from app.gui.components.dialogs import confirm_save, confirm_delete, _exists
 from app.gui.components.table import DataTable
 from app.gui.employee_roster import COLUMNS, STATUSES, row_values
 from app.gui.components.widgets import set_invalid
@@ -15,6 +15,8 @@ from app.gui.pages.placeholder import PlaceholderPage
 from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS, NOTE_INK
 from app.infrastructure.system_clock import today_kst
 from app.models.auth import AuthError
+from app.models.rfid_card import RfidCardError, RfidCard, mask_uid
+from scripts.windows_autostart import AlreadyRunning
 from app.models.employee_roster import EmployeeRosterItem
 from app.models.employment_term import EmploymentTermError
 from app.models.employee import EmployeeInput, EmployeeError, EmployeeValidationError, EmployeeConflict, EMPLOYEE_POSITIONS, WORKPLACES
@@ -32,9 +34,10 @@ POSITION_FILTERS = {"전체": None, **{p: p for p in EMPLOYEE_POSITIONS},
 
 class EmployeeForm(tk.Frame):
     """One ephemeral form; no persistence or session ownership."""
-    def __init__(self, parent, theme, *, branch, employee, save, cancel, before_calendar):
+    def __init__(self, parent, theme, *, branch, employee, save, cancel, before_calendar, choose_card=None):
         super().__init__(parent, bg=WHITE, highlightthickness=1, highlightbackground="#DCE3ED")
         self.employee = employee
+        self.card_choice = None
         self.saving = False
         self.pickers = []
         self.fields = {}
@@ -83,20 +86,44 @@ class EmployeeForm(tk.Frame):
         field("hired_on", "입사일 *", data.hired_on, 2, 2, kind="date")
         field("status", "재직 상태", STATUSES.get(data.status, data.status), 3, 0, kind="status")
         field("resigned_on", "퇴직일", data.resigned_on, 3, 2, kind="date")
+        if employee is None and choose_card is not None:
+            card_panel=panel(self)
+            card_panel.grid(row=2,column=0,sticky="ew",padx=14,pady=(8,3))
+            label(card_panel,theme,"RFID 카드 (선택 사항)",font="section",bg=WHITE).pack(anchor="w",padx=10,pady=(8,3))
+            self.card_summary=label(card_panel,theme,"미할당 · 직원 정보만 저장할 수 있습니다.",bg=WHITE,fg=MUTED)
+            self.card_summary.pack(anchor="w",padx=10)
+            card_actions=tk.Frame(card_panel,bg=WHITE)
+            card_actions.pack(fill="x",padx=10,pady=6)
+            for title,command in (("미할당 카드 선택",lambda:choose_card(False)),
+                                  ("신규 카드 읽기",lambda:choose_card(True)),
+                                  ("선택 해제",lambda:self.set_card_choice(None))):
+                widget=button(card_actions,title,command,variant="secondary")
+                widget.pack(side="left",padx=(0,6))
+                widget.bind("<Return>",lambda _e:"break")
+                widget.bind("<KP_Enter>",lambda _e:"break")
         self.note = label(self, theme, "", font="small", bg=WHITE, fg=NOTE_INK, wraplength=440)
-        self.note.grid(row=2, column=0, sticky="ew", padx=14, pady=(3, 2))
+        self.note.grid(row=3, column=0, sticky="ew", padx=14, pady=(3, 2))
         self.note.bind("<Configure>", lambda e: self.note.configure(wraplength=max(100, e.width-2)))
         self.fields["status"].bind("<<ComboboxSelected>>", lambda _e: self._status_hint())
         self._status_hint()
         self.error = label(self, theme, "", font="small", fg=DANGER, bg=WHITE, wraplength=440)
-        self.error.grid(row=3, column=0, sticky="ew", padx=14, pady=(2, 3))
+        self.error.grid(row=4, column=0, sticky="ew", padx=14, pady=(2, 3))
         self.error.bind("<Configure>", lambda e: self.error.configure(wraplength=max(100, e.width-2)))
         actions = tk.Frame(self, bg=WHITE)
-        actions.grid(row=4, column=0, sticky="ew", padx=14, pady=(3, 12))
+        actions.grid(row=5, column=0, sticky="ew", padx=14, pady=(3, 12))
         self.save_button = button(actions, "저장", save)
         self.save_button.pack(side="right")
         self.cancel_button = button(actions, "취소", cancel, variant="secondary")
         self.cancel_button.pack(side="right", padx=(0, 8))
+
+    def set_card_choice(self,choice):
+        self.card_choice=choice
+        if hasattr(self,"card_summary"):
+            text="미할당 · 직원 정보만 저장할 수 있습니다." if choice is None else (
+                f"{choice.card_number} · {mask_uid(choice.uid)} · "+
+                ("기존 카드 선택" if isinstance(choice,RfidCard) else "신규 카드 정보 입력")+
+                " (직원 저장 시 함께 처리)")
+            self.card_summary.configure(text=text)
 
     def _status_hint(self):
         status = STATUS_CODES.get(self.values["status"].get())
@@ -129,6 +156,7 @@ class EmployeeForm(tk.Frame):
     def destroy(self):
         self.close_calendars()
         self.employee = None
+        self.card_choice = None
         for var in self.values.values():
             var.set("")
         super().destroy()
@@ -136,9 +164,11 @@ class EmployeeForm(tk.Frame):
 
 class EmployeesPage(PlaceholderPage):
     def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None, term_operation=None,
-                 audit_loader=None, authorize_audit=None):
+                 audit_loader=None, authorize_audit=None, card_operation=None, lock_factory=None):
         self.operation = operation
         self.authorize = authorize
+        self.card_operation,self.lock_factory=card_operation,lock_factory
+        self.card_dialog=None
         self.term_operation = term_operation
         self.terms_view = None
         self.audit_view = None
@@ -294,6 +324,7 @@ class EmployeesPage(PlaceholderPage):
         self._branch = None
         self.branch_label.configure(text="")
         self._reset_controls()
+        self._close_card_dialog()
         self._close_audit()
         self._close_terms()
         self._close_form()
@@ -408,13 +439,89 @@ class EmployeesPage(PlaceholderPage):
             return False
         self.form = EmployeeForm(self, self.theme, branch=self._branch,
                                  employee=employee, save=self.save, cancel=self.cancel,
-                                 before_calendar=self._before_calendar)
+                                 before_calendar=self._before_calendar,
+                                 **({"choose_card":self._choose_employee_card} if employee is None and self.__dict__.get("card_operation") is not None else {}))
         self.list_panel.grid_remove()
         if from_detail:
             self.terms_view.grid_remove()
         self.form.grid(row=0, column=0, sticky="new")
         self.form.fields["employee_code"].focus_set()
         return True
+
+    def _close_card_dialog(self):
+        dialog=self.__dict__.get("card_dialog")
+        self.card_dialog=None
+        if _exists(dialog):
+            dialog.destroy()
+
+    def _choose_employee_card(self,new):
+        form=self.form
+        if not self._live() or form is None or form.employee is not None or form.saving or self.card_dialog is not None:
+            return False
+        from app.gui.card_history import CardChoiceDialog, NewCardDraftDialog
+        lock=None
+        try:
+            self.authorize()
+            form.close_calendars()
+            if new:
+                if self.lock_factory is None:
+                    return False
+                lock=self.lock_factory()
+                lock.acquire()
+                dialog=NewCardDraftDialog(form,self.theme,branch=self._branch,authorize=self.authorize)
+            else:
+                dialog=CardChoiceDialog(form,self.theme,operation=self.card_operation,authorize=self.authorize)
+            self.card_dialog=dialog
+            choice=dialog.show()
+            if choice is not None and self._live() and self.form is form:
+                self.authorize()
+                form.set_card_choice(choice)
+                form.set_error()
+                return True
+        except AlreadyRunning:
+            if self.form is form:
+                form.set_error("직원용 CLI/GUI를 정상 종료한 후 신규 카드를 읽으세요.")
+        except AuthError:
+            self._auth_failed()
+        except RfidCardError as exc:
+            if self.form is form:
+                form.set_error(str(exc))
+        except Exception:
+            if self.form is form:
+                form.set_error("카드 선택을 시작할 수 없습니다. DB 및 잠금 상태를 확인하세요.")
+        finally:
+            self._close_card_dialog()
+            if lock is not None:
+                lock.close()
+        return False
+
+    def _open_employee_cards(self):
+        view=self.terms_view
+        if (not self._live() or view is None or view.form is not None or self.form is not None
+                or self.audit_view is not None or self.card_dialog is not None):
+            return False
+        try:
+            self.authorize()
+            employee=self.operation("get",view.employee_id)
+            from app.gui.card_history import CardHistoryDialog
+            dialog=CardHistoryDialog(self,self.theme,operation=self.card_operation,authorize=self.authorize,
+                                     employee=employee,branch=self._branch,lock_factory=self.lock_factory)
+            self.card_dialog=dialog
+            dialog.show()
+            if self._live() and self.terms_view is view:
+                view.refresh()
+            return True
+        except AuthError:
+            self._auth_failed()
+        except (EmployeeError,RfidCardError) as exc:
+            if self.terms_view is view:
+                view._message(str(exc),DANGER)
+        except Exception:
+            if self.terms_view is view:
+                view._message("직원 카드 정보를 열 수 없습니다.",DANGER)
+        finally:
+            self._close_card_dialog()
+        return False
 
     def open_new(self):
         return self._open_form(None)
@@ -459,7 +566,8 @@ class EmployeesPage(PlaceholderPage):
                                     on_back=self._return_from_terms,
                                     on_auth_failed=self._auth_failed,
                                     detail=detail, on_edit=self._edit_from_detail if detail else None,
-                                    on_audit=self._open_employee_audit if detail and self.audit_loader is not None else None)
+                                    on_audit=self._open_employee_audit if detail and self.audit_loader is not None else None,
+                                    **({"on_cards":self._open_employee_cards} if detail and self.__dict__.get("card_operation") is not None else {}))
         self.terms_view = view
         self.list_panel.grid_remove()
         view.grid(row=0,column=0,sticky="nsew")
@@ -592,6 +700,7 @@ class EmployeesPage(PlaceholderPage):
         return True
 
     def _close_form(self):
+        self._close_card_dialog()
         form, self.form = self.form, None
         if form is not None:
             form.destroy()
@@ -632,6 +741,9 @@ class EmployeesPage(PlaceholderPage):
                 prompt += f"\n재직 상태: {STATUSES[employee.status]} → {STATUSES[data.status]}"
                 if data.status != "ACTIVE":
                     prompt += "\nRFID 출퇴근이 즉시 제한됩니다."
+            choice=form.__dict__.get("card_choice") if employee is None else None
+            if choice is not None:
+                prompt+="\n선택한 RFID 카드도 함께 할당합니다. 실패 시 직원 등록도 취소됩니다."
             if not confirm_save(form, self.theme, prompt):
                 return False
             # The confirmation dialog runs a local wait loop. Logout, timeout,
@@ -640,7 +752,7 @@ class EmployeesPage(PlaceholderPage):
                 return False
             self.authorize()
             if employee is None:
-                result = self.operation("register", data)
+                result = self.operation("register", data, **({"card":choice} if choice is not None else {}))
             else:
                 result = self.operation("update", employee.employee_id, data,
                                         expected_revision=employee.revision)
@@ -656,7 +768,7 @@ class EmployeesPage(PlaceholderPage):
             if self.form is form:
                 form.set_error(str(exc) + " 취소 후 다시 선택하세요.")
             return False
-        except EmployeeError as exc:
+        except (EmployeeError,RfidCardError) as exc:
             if self.form is form:
                 form.set_error(str(exc))
             return False
@@ -699,6 +811,7 @@ class EmployeesPage(PlaceholderPage):
         self._visible = False
         self._delete_pending = None
         if self.operation is not None:
+            self._close_card_dialog()
             self._close_audit()
             self._close_terms()
             self._close_form()

@@ -1,4 +1,5 @@
 """Card state and incident/replacement forms; all writes go through Service."""
+from app.models.rfid_card import mask_uid
 from dataclasses import dataclass
 import tkinter as tk
 from app.gui.components import button, entry, label, panel, combobox
@@ -219,7 +220,7 @@ class CardStateForm(tk.Frame):
         if self._closed:
             return False
         self._items={x.card.card_id:x.card for x in result.items if x.card.card_id!=self.info.target.card.card_id}
-        self.table.set_rows((c.card_id,(c.card_number,c.uid)) for c in self._items.values())
+        self.table.set_rows((c.card_id,(c.card_number,mask_uid(c.uid))) for c in self._items.values())
         self._offset,self._total,self._applied=result.offset,result.total,keyword
         self.count_label.configure(text=f"검색 결과 {result.total}장 · {result.offset//LIMIT+1} 페이지")
         self.error.configure(text="")

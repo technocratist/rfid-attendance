@@ -627,7 +627,7 @@ class EmploymentTermForm(tk.Frame):
 class EmploymentTermsPanel(tk.Frame):
     """A disposable detail view inside Employee management, not a new route."""
     def __init__(self, parent, theme, *, employee_id, operation, authorize, on_back, on_auth_failed,
-                 detail=False, on_edit=None, on_audit=None):
+                 detail=False, on_edit=None, on_audit=None, on_cards=None):
         super().__init__(parent,bg=BG)
         self.theme, self.employee_id = theme, employee_id
         self.operation, self.authorize = operation, authorize
@@ -659,6 +659,10 @@ class EmploymentTermsPanel(tk.Frame):
             if on_audit is not None:
                 self.employee_audit_button = button(heading, "직원 감사 로그", on_audit, variant="secondary")
                 self.employee_audit_button.grid(row=0,column=3,padx=(0,10),pady=8)
+
+        if detail and on_cards is not None:
+            self.employee_cards_button=button(heading,"RFID 카드 관리",on_cards,variant="secondary")
+            self.employee_cards_button.grid(row=0,column=4,padx=(0,10),pady=8)
 
         summary=panel(self.list_panel)
         summary.grid(row=1,column=0,sticky="ew",pady=(8,5))
@@ -713,7 +717,7 @@ class EmploymentTermsPanel(tk.Frame):
         selected=bool(ready and self._selected())
         extended=bool(ready and self._overview.supports_conditions)
         self.change_button.configure(text="계약 변경·갱신" if extended else "시급 변경")
-        for widget in (getattr(self, "edit_employee_button", None), getattr(self, "employee_audit_button", None)):
+        for widget in (getattr(self, "edit_employee_button", None), getattr(self, "employee_audit_button", None), self.__dict__.get("employee_cards_button")):
             if widget is not None:
                 widget.state(["!disabled" if ready else "disabled"])
         for widget,enabled in ((self.new_button,ready),(self.correct_button,selected),

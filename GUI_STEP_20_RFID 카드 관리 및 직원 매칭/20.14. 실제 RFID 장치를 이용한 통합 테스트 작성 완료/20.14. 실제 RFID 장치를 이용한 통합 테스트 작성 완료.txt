@@ -1,0 +1,116 @@
+STEP 20.14. 실제 RFID 장치를 이용한 통합 테스트 작성 완료
+STEP 20.11~20.13까지 개발된 RFID 카드 관리 기능을 기반으로 카드 등록부터 출퇴근 처리, 회수, 재할당, 사고 처리, 대체 카드 지급까지 검증하는 통합 테스트를 작성했습니다.
+
+1. 주요 개발 내용
+개발 항목	구현 내용	상태
+테스트 환경 생성	독립적인 SQLite v8 테스트 DB 및 설정 파일 생성	완료
+RFID UID 검증	실제 카드 UID 및 선행 0 보존 검증	완료
+카드 등록·할당	등록, 중복 등록, 중복 할당 검증	완료
+카드 회수·재할당	기존 할당 종료 및 새로운 할당 이력 검증	완료
+출퇴근 처리	직원용 CLI AUTO 및 GUI 명시적 출퇴근 Service 검증	완료
+카드 상태 관리	비활성·분실·파손·불량 카드 차단 검증	완료
+대체 카드 지급	기존 직원에게 대체 카드 할당 검증	완료
+동시 실행 제한	카드 등록 모드와 출퇴근 프로그램 간 실행 잠금 검증	완료
+데이터 롤백	트랜잭션 중 감사 로그 저장 실패 시 롤백 검증	완료
+기존 기록 보존	재할당 전후 출퇴근 기록 비교	완료
+감사 로그	이벤트 유형, 처리 관리자, 조회 권한 검증	완료
+DB 무결성	integrity_check, foreign_key_check 검증	완료
+Windows EXE 검증	빌드 및 수동 테스트 절차 작성	현장 테스트 필요
+실제 RFID 장치 검증	25개 하드웨어 테스트 절차 작성	현장 테스트 필요
+
+2. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── scripts/
+│   └── card_hardware_integration_test.py       # 신규
+├── tests/
+│   └── test_admin_card_hardware_acceptance.py  # 신규
+├── STEP20_14_README.md
+└── STEP20_14_TEST_RESULTS.txt
+
+DB 변경 사항
+이번 STEP에서 추가적인 DB 스키마 변경은 없습니다.
+- SQLite v8 유지
+- 기존 Service 및 Repository 유지
+- 기존 관리자 GUI 유지
+- 기존 직원용 CLI·GUI 로직 유지
+- 운영 DB 변경 없음
+
+STEP 20.8~20.10에서 작성한 v7 → v8 마이그레이션 기능을 그대로 사용합니다.
+
+// 20.14 전용 테스트
+python -m unittest discover -s tests -p "test_admin_card_hardware_acceptance.py" -v
+// 관리자 GUI 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+// 전체 프로젝트 회귀 테스트
+python -m unittest discover -s tests -v
+// 트랜잭션 롤백 단독 테스트
+python -m scripts.card_hardware_integration_test rollback-test
+ROLLBACK_OK: separate disposable v8 DB
+
+5. Windows 직원용 CLI·GUI EXE 재빌드
+// 기존 GUI 자동 실행 비활성화
+.\windows\manage_gui_exe.ps1 -Action Status
+.\windows\manage_gui_exe.ps1 -Action Disable
+
+// 기존 EXE 배포 폴더 보존
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+
+if (Test-Path .\cli_dist) {
+    Rename-Item .\cli_dist "cli_dist_old_$stamp"
+}
+
+if (Test-Path .\gui_dist) {
+    Rename-Item .\gui_dist "gui_dist_old_$stamp"
+}
+
+// 신규 EXE 빌드
+.\windows\build_cli.ps1
+.\windows\build_gui.ps1
+
+// 신규 CLI v8 DB 호환성 검사
+.\cli_dist\cli.exe --config "$cfg" --check
+// 신규 GUI v8 DB 호환성 검사
+$p = Start-Process -FilePath ".\gui_dist\attendance_gui.exe" -ArgumentList ('--config="{0}" --check' -f $cfg) -Wait -PassThru
+
+$p.ExitCode
+
+// 관리자 GUI
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+// 직원용 CLI
+.\cli_dist\cli.exe --config "$cfg"
+// 직원용 GUI
+Start-Process -FilePath ".\gui_dist\attendance_gui.exe" -ArgumentList ('--config="{0}"' -f $cfg)
+// 직원 GUI 자동 실행 재활성화
+.\windows\manage_gui_exe.ps1 -Action Enable
+.\windows\manage_gui_exe.ps1 -Action Start -ConfirmReady
+
+7. 실제 RFID 통합 테스트 시나리오
+번호	테스트 항목	기대 결과
+01	실제 카드 A 등록	정상 등록
+02	선행 0 포함 UID 확인	UID 보존
+03	카드 A 중복 등록	등록 차단
+04	카드 A 직원 할당 및 카드 B 미할당 등록	정상 처리
+05	카드 A 출근	출근 완료
+06	카드 A 퇴근	퇴근 완료
+07	미등록 카드 C 태그	출퇴근 차단
+08	미할당 카드 B 태그	출퇴근 차단
+09	카드 A 중복 할당	차단
+10	동일 직원에게 두 번째 카드 할당	차단
+11	카드 A 회수	기존 할당 종료
+12	회수된 카드 A 태그	출퇴근 차단
+13	카드 A 재할당 및 출퇴근	새 직원 근태 생성
+14	이전 직원 출퇴근 기록 확인	기존 기록 보존
+15	카드 A 비활성화 후 태그	출퇴근 차단
+16	카드 A 재활성화 및 CLI 태그	정상 출퇴근
+17	카드 A 분실 처리 후 태그	사용 차단
+18	카드 C 파손·카드 D 불량 처리 및 태그	사용 차단
+19	카드 B를 대체 카드로 지급	정상 출퇴근
+20	퇴직 직원 카드 할당	차단
+21	카드 등록 모드 및 실행 잠금 검사	출퇴근 기록 생성 방지
+22	등록 모드 종료 후 출퇴근	정상 처리 복원
+23	트랜잭션 실패 유도	데이터 롤백
+24	카드 업무 감사 로그 조회	정상 조회
+25	프로그램 종료 및 재실행	기존 데이터 유지
+정상 출근과 퇴근 사이에는 최소 4초 이상의 간격을 두십시오.
+
+git commit -m "test(rfid): add isolated v8 card lifecycle and hardware acceptance checks"

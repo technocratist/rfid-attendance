@@ -87,7 +87,7 @@ class EmployeeService:
             ordered = order_items(items, sort_by, descending)[offset:offset + limit]
             return EmployeePage(tuple(i.employee for i in ordered), page.total, limit, offset)
 
-    def register(self, data):
+    def register(self, data, *, card=None):
         with self._scope(write=True) as (repo, session):
             data = normalize_employee(data)
             branch = session.branch_id
@@ -102,6 +102,9 @@ class EmployeeService:
             # Fixed reasons, never copy arbitrary employee input into audit text.
             with audit.track("employees", employee_id, "CREATE", "직원 신규 등록"):
                 result = repo.insert(branch, employee_id, data)
+            if card is not None:
+                from app.services.rfid_card_service import RfidCardService
+                RfidCardService(self._access)._enroll_card_in_scope(repo.conn,session,repo,result,card)
             return result
 
     def update(self, employee_id, data, *, expected_revision):

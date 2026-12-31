@@ -1,0 +1,191 @@
+STEP 20.11~20.13. RFID 카드·직원 관리·감사 로그 통합 개발 완료
+기존 STEP 20.8~20.10을 기반으로 카드 할당 이력 조회, 직원 관리 화면과 RFID 카드 매칭, 관리자 감사 로그 연동 기능을 구현했습니다.
+
+1. 주요 개발 내용
+STEP	개발 항목	상태
+20.11	카드별 할당 및 회수 이력 조회	완료
+20.11	직원별 카드 사용 이력 조회	완료
+20.11	사용 기간 및 처리 관리자 조회	완료
+20.11	기간별 검색 및 페이지 전환	완료
+20.12	직원 신규 등록 시 기존 카드 선택 및 할당	완료
+20.12	직원 신규 등록 시 신규 RFID 카드 등록	완료
+20.12	직원 상세 화면 카드 할당 및 회수	완료
+20.12	전체 직원 명부 카드 정보 연동	완료
+20.13	RFID 카드 업무 감사 로그 조회	완료
+20.13	세부 이벤트별 감사 로그 필터링	완료
+20.13	카드 UID 마스킹 및 개인정보 노출 제한	완료
+
+2. STEP 20.11. 카드 할당 이력 조회
+카드별 할당 이력
+RFID 카드 관리 → 카드 선택 → 할당 이력
+
+다음과 같은 형태로 특정 카드의 사용 이력을 확인할 수 있습니다.
+
+실제 화면에서는 다음 항목을 제공합니다.
+- 카드 관리 번호 및 마스킹된 UID
+- 카드 UUID 및 할당 UUID
+- 직원 사번 및 이름
+- 할당·회수 날짜와 시각
+- 할당·회수 처리 관리자
+- 신규 할당·재할당·대체 카드 지급 구분
+- 회수 사유
+- 기간별 조회 및 페이지 전환
+기존 감사 로그 화면과 마찬가지로 날짜 선택 달력을 사용하며, 미래 날짜는 비활성화합니다.
+
+과거 할당 직원이 논리적으로 삭제된 경우에도 해당 할당 및 출퇴근 이력은 유지됩니다.
+
+3. STEP 20.12. 직원 관리와 RFID 카드 매칭
+3.1. 직원 신규 등록
+기존 직원 신규 등록 화면에 RFID 카드 선택 영역을 추가했습니다.
+
+직원 등록 시 세 가지 방식으로 처리할 수 있습니다.
+
+등록 방식	처리 내용
+카드 없이 등록	직원 정보만 저장
+기존 카드 선택	직원 등록 및 기존 카드 할당
+신규 카드 읽기	직원 등록, 카드 신규 등록 및 카드 할당
+
+3.2. 트랜잭션 통합
+직원 신규 등록과 카드 할당 과정은 하나의 트랜잭션으로 처리하도록 구성했습니다.
+
+예를 들어 다른 관리자가 먼저 해당 카드를 할당했다면, 신규 직원만 등록되는 불완전한 상태가 발생하지 않도록 전체 작업을 롤백합니다.
+
+신규 카드 UID를 읽는 단계에서는 아직 DB에 저장하지 않으며, 직원 등록 화면에서 최종 저장해야 실제 등록됩니다.
+
+3.3. 기존 직원 상세 화면
+직원 관리 → 직원 상세 → RFID 카드 관리
+
+다음 기능을 사용할 수 있습니다.
+- 현재 할당 카드 조회
+- 미할당 카드 선택 및 지급
+- 신규 카드 등록 및 지급
+- 현재 카드 회수
+- 과거 카드 사용 이력 조회
+
+기존의 미종료 근무 기록 검증, 퇴직 직원 할당 차단, 중복 카드 할당 방지 정책은 그대로 유지합니다.
+
+3.4. 전체 직원 명부 확장
+전체 직원 명부에 다음 열을 추가했습니다.
+사번	이름	카드 관리 번호	카드 UID	카드 상태
+001	박준범	001	****2148	사용 가능
+002	김민수	002	****8606	사용 가능
+003	이지훈	003	****8444	비활성
+004	최지민	—	—	미할당
+
+기존 직원 정보·근로계약 관련 열, 검색, 필터링 및 정렬 기능은 유지합니다.
+
+4. STEP 20.13. 감사 로그 통합
+기존 감사 로그 GUI에 RFID 카드 관리, RFID 카드 할당 업무 유형을 추가했습니다.
+이벤트 코드	표시 내용
+RFID_CARD_CREATED	카드 신규 등록
+RFID_CARD_UPDATED	카드 정보 수정
+RFID_CARD_ASSIGNED	카드 할당
+RFID_CARD_REVOKED	카드 회수
+RFID_CARD_REASSIGNED_RETURN	재할당 전 기존 카드 회수
+RFID_CARD_REASSIGNED	카드 재할당
+RFID_CARD_ACTIVATED	카드 활성화
+RFID_CARD_DEACTIVATED	카드 비활성화
+RFID_CARD_LOST	분실 카드 처리
+RFID_CARD_DAMAGED	파손 카드 처리
+RFID_CARD_DEFECTIVE	불량 카드 처리
+RFID_CARD_RETIRED	카드 폐기
+RFID_CARD_INCIDENT_RETURN	사고 카드 회수
+RFID_CARD_REPLACEMENT_ASSIGNED	대체 카드 지급
+
+관리자 권한 구분
+기능	최고 관리자	일반 관리자
+카드 등록	O	O
+카드 할당 및 회수	O	O
+카드 상태 변경	O	O
+카드 할당 이력 조회	O	O
+직원별 카드 사용 이력 조회	O	O
+관리자 감사 로그 조회	O	X
+
+기존 STEP 18에서 구축한 관리자 권한 정책을 유지합니다.
+
+UID 마스킹 정책
+표시 위치	UID 표시 예시
+신규 카드 등록 입력창	0009062148
+전체 카드 명부	****2148
+전체 직원 명부	****2148
+카드 할당 이력	****2148
+감사 로그	비공개
+SQLite DB 원본	0009062148
+
+RFID 출퇴근 처리에 필요한 실제 UID는 변경하지 않습니다.
+
+또한 기존 DB에 과거 이름이나 카드 관리 번호의 스냅샷이 없으므로, 할당 이력의 이름과 관리 번호는 현재 저장된 정보 기준으로 표시하도록 설계했습니다.
+
+5. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── models/
+│   │   ├── rfid_card.py
+│   │   └── employee_roster.py
+│   ├── repositories/
+│   │   ├── assignment_repository.py
+│   │   └── audit_repository.py
+│   ├── services/
+│   │   ├── rfid_card_service.py
+│   │   ├── employee_service.py
+│   │   ├── employment_term_service.py
+│   │   ├── employee_roster_order.py
+│   │   └── admin_audit_query.py
+│   └── gui/
+│       ├── application.py
+│       ├── card_history.py               # 신규
+│       ├── card_assignment.py
+│       ├── card_state.py
+│       ├── employee_roster.py
+│       └── pages/
+│           ├── cards.py
+│           ├── employees.py
+│           ├── employment_terms.py
+│           └── audit.py
+├── tests/
+│   ├── test_admin_card_employee_integration.py  # 신규
+│   ├── test_admin_card_registration_gui.py
+│   ├── test_admin_employee_roster.py
+│   └── test_admin_audit_view.py
+├── STEP20_11_13_README.md
+└── STEP20_11_13_TEST_RESULTS.txt
+
+6. DB 변경 사항
+추가 스키마 변경은 없습니다. SQLite v8을 유지합니다.
+
+테이블	활용 내용
+employees	직원 기본 정보
+rfid_cards	카드 정보 및 상태
+card_assignments	현재 및 과거 할당 정보
+rfid_card_incidents	분실·파손·불량 및 대체 지급
+admin_users	처리 관리자 식별
+audit_logs	업무 변경 이력
+
+- 추가 패키지 설치 불필요
+- 기존 운영 및 테스트 DB 파일 변경 없음
+- 직원용 CLI·GUI EXE 재배포 보류
+- 기존 출퇴근 Service 로직 유지
+
+// 단일
+python -m unittest discover -s tests -p "test_admin_card_employee_integration.py" -v
+// 카드 관리 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_card*.py" -v
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+번호	테스트 항목	기대 결과
+01	신규 직원 등록 시 기존 카드 선택	직원 등록 및 카드 할당
+02	신규 직원 등록 시 새로운 RFID 카드 태그	직원·카드·할당 동시 저장
+03	신규 카드 선택 후 직원 등록 취소	DB 변경 없음
+04	전체 직원 명부 확인	카드 정보 정상 표시
+05	직원 상세 화면에서 카드 회수	정상 회수
+06	회수 카드의 할당 이력 조회	기존 사용자 및 회수 사유 표시
+07	다른 직원에게 동일 카드 재할당	신규 할당 이력 생성
+08	카드별·직원별 기간 조회	기간 필터 정상 적용
+09	최고 관리자 감사 로그 조회	카드 업무 이벤트 표시
+10	일반 관리자 감사 로그 접근	접근 차단
+11	UID 표시 확인	관리 화면에서 마스킹
+12	신규 카드 입력 중 로그아웃	입력 취소 및 실행 잠금 해제
+
+git commit -m "feat(rfid): integrate card assignment history, employee enrollment and audit views"

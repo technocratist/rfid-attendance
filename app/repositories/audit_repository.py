@@ -30,7 +30,7 @@ def spec(pk, fields, private="", join="", scope="t.branch_id"):
 # be compared to report which fields changed, never persisted as values.
 TARGETS = {
     "employees": spec("employee_id", "employee_code hired_on resigned_on status", "name phone"),
-    "rfid_cards": spec("card_id", "card_number status", "uid"),
+    "rfid_cards": spec("card_id", "status", "uid card_number"),
     "card_assignments": spec("assignment_id", "card_id employee_id assigned_at returned_at assigned_by returned_by", "return_reason"),
     "attendance_records": spec("record_id", "employee_id work_date check_in_at check_out_at check_in_event_id check_out_event_id status confirmed_at confirmed_by revision", "review_reason"),
     "attendance_event_reviews": spec("review_id", "event_id record_id admin_id resolution", "reason",
@@ -156,7 +156,7 @@ class AuditRepository:
 
     def list(self, branch_id, *, target_table=None, target_id=None, action=None,
              admin_id=None, actor_type=None, start_at=None, end_at=None, limit=100, offset=0,
-             target_tables=None, admin_search=None, employee_id=None):
+             target_tables=None, admin_search=None, employee_id=None, reason=None):
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("limit must be 1..500")
         if type(offset) is not int or offset < 0:
@@ -169,7 +169,7 @@ class AuditRepository:
         params = [branch_id]
         for column, op, value in (
             ("target_table","=",target_table),("target_id","=",target_id),
-            ("action","=",action),("admin_id","=",admin_id),("actor_type","=",actor_type),
+            ("action","=",action),("reason","=",reason),("admin_id","=",admin_id),("actor_type","=",actor_type),
             ("created_at",">=",start_at),("created_at","<",end_at),
         ):
             if value is not None:
@@ -192,8 +192,11 @@ class AuditRepository:
                     SELECT 1 FROM employment_terms t JOIN employees e
                       ON e.employee_id=t.employee_id
                     WHERE t.term_id=audit_logs.target_id AND e.employee_id=?
-                      AND e.branch_id=audit_logs.branch_id)))""")
-            params.extend((employee_id, employee_id))
+                      AND e.branch_id=audit_logs.branch_id)) OR
+                (target_table='card_assignments' AND EXISTS (
+                    SELECT 1 FROM card_assignments a WHERE a.assignment_id=audit_logs.target_id
+                    AND a.branch_id=audit_logs.branch_id AND a.employee_id=?)))""")
+            params.extend((employee_id, employee_id, employee_id))
         if admin_search is not None:
             if not isinstance(admin_search, str) or not 1 <= len(admin_search) <= 100:
                 raise ValueError("Invalid administrator search")

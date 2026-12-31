@@ -1,0 +1,82 @@
+20.11~20.13 테스트 중 문제 발생.
+
+// 카드 관리 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_card*.py" -v
+실패
+
+ERROR: test_actual_state_incident_and_replacement_forms (test_admin_card_state_integrity.DesktopTests.test_actual_state_incident_and_replacement_forms)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Python\Lib\tkinter\__init__.py", line 2535, in destroy
+    self.tk.call('destroy', self._w)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: can't invoke "destroy" command: application has been destroyed
+
+----------------------------------------------------------------------
+Ran 72 tests in 75.630s
+
+FAILED (errors=1)
+
+
+
+원인을 확인했습니다. RFID 카드 관리 비즈니스 로직이 아니라, 테스트 코드의 Tkinter 종료 처리 오류입니다.
+
+1. 오류 원인
+대상 파일: tests/test_admin_card_state_integrity.py
+
+대상 메서드: DesktopTests.test_actual_state_incident_and_replacement_forms
+
+기존 코드에서는 다음 두 가지 종료 처리가 중복 등록되어 있습니다.
+
+self.addCleanup(root.destroy)
+self.addCleanup(controller.close)
+
+그런데 AuthController.close() 내부에도 이미 root.destroy()가 존재합니다.
+def close(self):
+    self.auth.logout()
+    self._destroy_views()
+    self.root.destroy()
+
+unittest는 등록된 Cleanup 콜백을 역순(LIFO)으로 실행하므로 다음과 같은 문제가 발생합니다.
+
+테스트 본문 실행 완료
+↓
+controller.close()
+로그아웃 · GUI 정리 · root.destroy()
+Tkinter 정상 종료
+↓
+root.destroy()
+이미 종료된 Tkinter 애플리케이션에 재차 종료 요청
+TclError 발생
+
+따라서 카드 상태 변경, 사고 처리, 대체 카드 할당 기능 자체의 실패를 나타내는 오류는 아닙니다.
+
+2. 수정 패치
+test_admin_card_state_integrity.py
+
+수정 사항
+GUI 종료 처리를 하나의 Cleanup 함수로 통합했습니다.
+
+controller = None
+
+def cleanup_gui():
+    if controller is None:
+        root.destroy()
+    else:
+        controller.close()
+
+self.addCleanup(cleanup_gui)
+
+
+- Controller 초기화 실패 시에도 Tkinter 리소스 정리
+- Controller 초기화 성공 시 controller.close()를 통한 정상 종료
+- root.destroy() 중복 호출 방지
+- 기존 테스트의 검증 조건 유지
+- 오류를 강제로 무시하는 예외 처리 미적용
+
+// 문제 발생 테스트 클래스 검증
+python -m unittest discover -s tests -p "test_admin_card_state_integrity.py" -v
+// 카드 관리 전체 회귀
+python -m unittest discover -s tests -p "test_admin_card_state_integrity.py" -v
+// 관리자 GUI 전체 회귀 테스트
+python -m scripts.run_admin_gui_tests --require-gui

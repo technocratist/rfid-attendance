@@ -1,0 +1,32 @@
+STEP 20.11–20.13 검증 결과
+환경: Linux / Python 3.12.16 / SQLite 3.55.0
+Windows 실제 Tkinter 화면, USB HID 카드 리더기는 이 환경에 없음.
+
+실행 결과 (전용 테스트는 카드 GUI 회귀 72개에도 포함됨):
+test_admin_card_employee_integration.py 전용: 14개 / 성공 12 / Skip 2 / 오류 0 / 실패 0
+test_admin_card*.py: 72개 / 성공 65 / Skip 7 / 오류 0 / 실패 0
+test_admin_rfid_card_core.py: 20개 / 성공 20 / Skip 0 / 오류 0 / 실패 0
+test_admin_employee_gui.py: 16개 / 성공 10 / Skip 6 / 오류 0 / 실패 0
+test_admin_employee_roster.py: 15개 / 성공 13 / Skip 2 / 오류 0 / 실패 0
+test_admin_audit_view.py: 22개 / 성공 17 / Skip 5 / 오류 0 / 실패 0
+test_admin_employee_roster_navigation.py: 13개 / 성공 11 / Skip 2 / 오류 0 / 실패 0
+test_admin_employee_contract_integration.py: 9개 / 성공 7 / Skip 2 / 오류 0 / 실패 0
+test_audit_service.py: 23개 / 성공 23 / Skip 0 / 오류 0 / 실패 0
+중복 제외 관련 테스트 합계: 190개 / 성공 166 / Skip 24 / 오류 0 / 실패 0
+
+전체 프로젝트 테스트:
+초기 전체 회귀 실행에서 신규 사고 테스트에 카드 객체 대신 card_id를 전달해야 하는
+테스트 코드의 인자 오류가 발견되었습니다. 해당 fixture를 수정한 뒤 전용 14개 및 카드
+회귀 72개를 재실행하여 모두 성공/환경에 따른 Skip을 확인했습니다.
+전체 단일 실행은 최종 수정 상태로 끝까지 재실행하지 않았으므로 전체 통과로 기록하지 않습니다.
+Windows에서 아래 전체 및 GUI 통합 테스트를 실행하여 최종 검증하십시오.
+
+python -m unittest discover -s tests -p "test_admin_card_employee_integration.py" -v
+python -m scripts.run_admin_gui_tests --require-gui
+python -m unittest discover -s tests -v
+
+python -m compileall -q app tests: 성공
+SQLite FK/integrity tests: 성공
+운영용/개발용 사용자 DB 파일 변경: 없음
+스키마 변경: 없음 (v8 유지)
+Windows EXE 빌드 및 실제 RFID 리더기 수동 검증: 미실시, STEP 20.14에서 진행.

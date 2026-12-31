@@ -89,6 +89,82 @@ class CardAssignmentRepository(AssignmentRepository):
             (*params,limit,offset))
         return CardAssignmentPage(tuple(self._record(row) for row in rows),total,limit,offset)
 
+    def current_summaries(self, branch_id, employee_ids):
+        """Bulk current-card summaries in the same employee roster snapshot."""
+        from app.models.rfid_card import EmployeeCardSummary, mask_uid
+        if not employee_ids:
+            return {}
+        rows = self.conn.execute("""SELECT a.employee_id,c.card_id,c.card_number,c.uid,c.status
+            FROM card_assignments a JOIN rfid_cards c ON c.branch_id=a.branch_id AND c.card_id=a.card_id
+            WHERE a.branch_id=? AND a.returned_at IS NULL AND a.employee_id IN ("""
+            + ",".join("?" for _ in employee_ids)+")", (branch_id,*employee_ids))
+        return {r["employee_id"]:EmployeeCardSummary(r["card_id"],r["card_number"],mask_uid(r["uid"]),r["status"])
+                for r in rows}
+
+    def history_details(self, branch_id, *, card_id=None, employee_id=None,
+                        start_at=None, end_at=None, limit=100, offset=0):
+        """Usage-period overlap query, including deleted employees/accounts."""
+        from app.models.rfid_card import CardHistoryItem, CardHistoryPage, EmployeeCardSummary, mask_uid
+        from dataclasses import replace
+        import re
+        if type(limit) is not int or not 1<=limit<=500 or type(offset) is not int or not 0<=offset<=2**31-1:
+            raise ValueError("Invalid pagination")
+        if any(v is not None and type(v) is not int for v in (start_at,end_at)) or (
+                start_at is not None and end_at is not None and start_at>=end_at):
+            raise ValueError("Invalid history period")
+        if card_id is None and employee_id is None:
+            raise ValueError("History scope required")
+        where = ["a.branch_id=?"]
+        args = [branch_id]
+        for key,value in (("card_id",card_id),("employee_id",employee_id)):
+            if value is not None:
+                where.append("a."+key+"=?")
+                args.append(value)
+        if start_at is not None:
+            where.append("(a.returned_at IS NULL OR a.returned_at>=?)")
+            args.append(start_at)
+        if end_at is not None:
+            where.append("a.assigned_at<?")
+            args.append(end_at)
+        predicate = " WHERE "+" AND ".join(where)
+        total = self.conn.execute("SELECT count(*) FROM card_assignments a"+predicate,args).fetchone()[0]
+        rows = self.conn.execute("""SELECT a.*,c.uid,c.card_number,c.status AS card_status,
+            e.employee_code,e.name,e.deleted_at AS employee_deleted,
+            aa.username AS assign_username,aa.display_name AS assign_name,aa.deleted_at AS assign_deleted,
+            ra.username AS return_username,ra.display_name AS return_name,ra.deleted_at AS return_deleted,
+            (SELECT l.reason FROM audit_logs l WHERE l.branch_id=a.branch_id
+              AND l.target_table='card_assignments' AND l.target_id=a.assignment_id
+              AND l.action='ASSIGN' ORDER BY l.created_at,l.audit_id LIMIT 1) AS event
+            FROM card_assignments a
+            JOIN rfid_cards c ON c.branch_id=a.branch_id AND c.card_id=a.card_id
+            JOIN employees e ON e.branch_id=a.branch_id AND e.employee_id=a.employee_id
+            LEFT JOIN admin_users aa ON aa.admin_id=a.assigned_by
+            LEFT JOIN admin_users ra ON ra.admin_id=a.returned_by"""
+            +predicate+" ORDER BY a.assigned_at DESC,a.assignment_id LIMIT ? OFFSET ?",
+            (*args,limit,offset))
+        def clean(value):
+            return "".join(c if c.isprintable() else " " for c in (value or ""))[:500]
+        def actor(row,prefix):
+            if not row[prefix+"_username"]:
+                return "—" if prefix=="return" and row["returned_by"] is None else "계정 정보 없음"
+            return clean(row[prefix+"_name"])+" ("+clean(row[prefix+"_username"])+")"+(
+                " [삭제됨]" if row[prefix+"_deleted"] is not None else "")
+        result=[]
+        for row in rows:
+            assignment=CardAssignment(**{k:row[k] for k in CardAssignment.__dataclass_fields__})
+            reason=clean(assignment.return_reason)
+            # No complete physical UID in history, including legacy free-text reasons.
+            if row["uid"]:
+                reason=re.sub(re.escape(row["uid"]),mask_uid(row["uid"]),reason,flags=re.IGNORECASE)
+            reason=re.sub(r"(?<![0-9])[0-9]{10,}(?![0-9])","[번호 비공개]",reason)
+            assignment=replace(assignment,return_reason=reason if assignment.return_reason is not None else None)
+            card=EmployeeCardSummary(row["card_id"],clean(row["card_number"]),mask_uid(row["uid"]),row["card_status"])
+            event=row["event"] if row["event"] in ("RFID_CARD_ASSIGNED","RFID_CARD_REASSIGNED","RFID_CARD_REPLACEMENT_ASSIGNED") else None
+            result.append(CardHistoryItem(assignment,card,clean(row["employee_code"]),
+                clean(row["name"])+(" [삭제됨]" if row["employee_deleted"] is not None else ""),
+                actor(row,"assign"),actor(row,"return"),event))
+        return CardHistoryPage(tuple(result),total,limit,offset)
+
     def employee_candidates(self, branch_id, *, keyword="", limit=50, offset=0, today):
         """One snapshot, paginated lookup including the current card and open shift.
 

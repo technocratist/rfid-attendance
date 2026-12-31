@@ -168,3 +168,38 @@ class CardAssignmentError(RfidCardError):
 
 class RfidCardUnavailable(RfidCardError):
     pass
+
+
+def mask_uid(uid):
+    """Do not expose a complete short UID or its leading characters."""
+    if not isinstance(uid, str) or not uid:
+        return "—"
+    uid = uid.strip()
+    return "****" + uid[-4:] if len(uid) > 4 else "****"
+
+
+@dataclass(frozen=True)
+class EmployeeCardSummary:
+    card_id: str
+    card_number: str
+    masked_uid: str
+    status: str
+
+
+@dataclass(frozen=True)
+class CardHistoryItem:
+    assignment: CardAssignment
+    card: EmployeeCardSummary
+    employee_code: str
+    employee_name: str = field(repr=False)
+    assigned_by_label: str
+    returned_by_label: str
+    assignment_event: str | None
+
+
+@dataclass(frozen=True)
+class CardHistoryPage:
+    items: tuple[CardHistoryItem, ...]
+    total: int
+    limit: int
+    offset: int

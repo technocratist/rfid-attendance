@@ -3,7 +3,7 @@ import tkinter as tk
 
 from app.gui.components import button, label, entry, combobox, panel
 from app.gui.components.table import DataTable, TableColumn
-from app.gui.components.dialogs import confirm_save
+from app.gui.components.dialogs import confirm_save, _exists
 from app.gui.card_registration import RegistrationCapture
 from app.gui.card_assignment import CardAssignmentForm, MODES, check_action
 from app.gui.card_state import CardStateForm, MODES as STATE_MODES
@@ -12,7 +12,7 @@ from app.gui.pages.placeholder import PlaceholderPage
 from app.gui.styles import BG, WHITE, MUTED, SUCCESS, DANGER, NOTE_INK
 from app.models.auth import AuthError
 from app.models.employee import WORKPLACES
-from app.models.rfid_card import RfidCardInput, RfidCardError, RfidCardConflict, CARD_STATUS_LABELS, LIVE_CARD_STATUSES, INCIDENT_STATUSES, CardStateError
+from app.models.rfid_card import RfidCardInput, mask_uid, RfidCardError, RfidCardConflict, CARD_STATUS_LABELS, LIVE_CARD_STATUSES, INCIDENT_STATUSES, CardStateError
 from app.services.rfid_card_policy import registration
 from scripts.windows_autostart import AlreadyRunning
 
@@ -38,7 +38,7 @@ COLUMNS = (
 
 def row_values(item):
     card = item.card
-    return (card.uid, card.card_number, item.employee_name or "—",
+    return (mask_uid(card.uid), card.card_number, item.employee_name or "—",
             item.employee_code or "—", WORKPLACES.get(item.workplace_code,item.workplace_code or "—"),
             STATUS.get(card.status,card.status), "할당 완료" if item.assignment else "미할당",
             DISPLAY.get(item.display_status,item.display_status))
@@ -134,6 +134,7 @@ class CardsPage(PlaceholderPage):
     def __init__(self,parent,theme,spec,navigate,*,operation=None,authorize=None,lock_factory=None):
         self.operation,self.authorize,self.lock_factory = operation,authorize,lock_factory
         self.form = self._lock = self._branch = None
+        self.history_dialog=None
         self._visible = False
         self._offset = self._total = 0
         self._criteria = {}
@@ -169,7 +170,8 @@ class CardsPage(PlaceholderPage):
         self.state_button=button(state_actions,"활성화 / 비활성화",lambda:self.open_state("state"),variant="secondary")
         self.incident_button=button(state_actions,"분실·파손·불량",lambda:self.open_state("incident"),variant="secondary")
         self.replacement_button=button(state_actions,"대체 카드 지급",lambda:self.open_state("replacement"),variant="secondary")
-        for widget in (self.state_button,self.incident_button,self.replacement_button):
+        self.history_button=button(state_actions,"할당 이력",self.open_history,variant="secondary")
+        for widget in (self.state_button,self.incident_button,self.replacement_button,self.history_button):
             widget.pack(side="left",padx=(0,6))
             for key in ("<Return>","<KP_Enter>"):
                 widget.bind(key,lambda _e:"break")
@@ -254,6 +256,8 @@ class CardsPage(PlaceholderPage):
                             (self.reassign_button,enabled and assigned)):
             widget.state(["!disabled" if okay else "disabled"])
 
+        if self.__dict__.get("history_button") is not None:
+            self.history_button.state(["!disabled" if item is not None else "disabled"])
         if self.__dict__.get("state_button") is not None:
             live=item is not None and item.card.status in LIVE_CARD_STATUSES
             incident=item is not None and item.card.status in INCIDENT_STATUSES
@@ -472,6 +476,27 @@ class CardsPage(PlaceholderPage):
             self._message(done+" · 명부 갱신 실패, 새로고침하세요.",NOTE_INK)
         return True
 
+    def open_history(self):
+        if not self._ready() or self.history_dialog is not None:
+            return False
+        item=self._selected_card()
+        if item is None:
+            return False
+        try:
+            self.authorize()
+            from app.gui.card_history import CardHistoryDialog
+            dialog=CardHistoryDialog(self,self.theme,operation=self.operation,authorize=self.authorize,card_id=item.card.card_id)
+            self.history_dialog=dialog
+            dialog.show()
+            return True
+        except AuthError:
+            self._message("관리자 세션을 확인할 수 없습니다.",DANGER)
+        except Exception:
+            self._message("카드 이력을 열 수 없습니다.",DANGER)
+        finally:
+            self.history_dialog=None
+        return False
+
     def open_new(self):
         if not self._ready() or self._branch is None:
             return False
@@ -566,6 +591,10 @@ class CardsPage(PlaceholderPage):
 
     def on_hide(self):
         self._visible=False
+        dialog=self.__dict__.get("history_dialog")
+        self.history_dialog=None
+        if _exists(dialog):
+            dialog.destroy()
         self._close_form()
         if self.operation is not None:
             self._branch=None

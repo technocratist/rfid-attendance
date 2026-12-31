@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from app.models.employee import Employee
+from app.models.rfid_card import EmployeeCardSummary
 from app.models.employment_term import EmploymentTerm
 
 
@@ -10,6 +11,7 @@ class EmployeeRosterItem:
     employee: Employee
     current: EmploymentTerm | None
     review_required: bool = False
+    card: EmployeeCardSummary | None = None
 
 
 @dataclass(frozen=True)

@@ -142,16 +142,19 @@ class EmploymentTermService:
                     offset=offset, all_matches=sort_by is not None):
                 eligible = tuple(e.employee_id for e in page.items if self._eligible_date(e, day))
                 terms, ambiguous = repo.applicable_many(branch, eligible, day)
+                from app.repositories.assignment_repository import CardAssignmentRepository
+                cards = CardAssignmentRepository(repo.conn).current_summaries(
+                    branch, tuple(e.employee_id for e in page.items))
                 for employee in page.items:
                     if employee.employee_id in ambiguous:
-                        items.append(EmployeeRosterItem(employee, None, True))
+                        items.append(EmployeeRosterItem(employee, None, True, cards.get(employee.employee_id)))
                         continue
                     try:
                         term = self._validate_current(employee, terms.get(employee.employee_id))
                     except EmploymentTermUnavailable:
-                        items.append(EmployeeRosterItem(employee, None, True))
+                        items.append(EmployeeRosterItem(employee, None, True, cards.get(employee.employee_id)))
                     else:
-                        items.append(EmployeeRosterItem(employee, term))
+                        items.append(EmployeeRosterItem(employee, term, card=cards.get(employee.employee_id)))
             if sort_by is not None:
                 items = order_items(items, sort_by, descending)[offset:offset + limit]
             return EmployeeRosterPage(day, tuple(items), page.total, limit, offset)

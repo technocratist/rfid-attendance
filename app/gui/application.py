@@ -81,14 +81,18 @@ class AdminApplication(tk.Frame):
                 audit_loader=self.refresh_audit if session.role == SUPER_ADMIN and "audit" not in overrides else None,
                 authorize_audit=self.authorize_audit_detail if session.role == SUPER_ADMIN and "audit" not in overrides else None)
         self._card_service = None
-        if context is not None and session.role is not None and "cards" not in overrides:
+        if context is not None and session.role is not None:
             from app.services.rfid_card_service import RfidCardService
             from app.gui.card_registration import RegistrationLock
             self._card_service = RfidCardService(self.session_access)
-            self._factories["cards"] = partial(
-                self._factories["cards"], operation=self.card_operation,
-                authorize=self._require_access,
-                lock_factory=lambda: RegistrationLock(context.settings.db_path, context.settings.config_path))
+            lock_factory=lambda: RegistrationLock(context.settings.db_path, context.settings.config_path)
+            if "cards" not in overrides:
+                self._factories["cards"] = partial(
+                    self._factories["cards"], operation=self.card_operation,
+                    authorize=self._require_access, lock_factory=lock_factory)
+            if "employees" not in overrides:
+                self._factories["employees"] = partial(
+                    self._factories["employees"], card_operation=self.card_operation, lock_factory=lock_factory)
         self._audit_service = None
         if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
             from app.services.admin_audit_query import AdminAuditQueryService
@@ -311,10 +315,10 @@ class AdminApplication(tk.Frame):
         self._require_access()
         if self._card_service is None or method not in ("branch_info", "search", "register", "assignment_target",
                 "assignment_employees", "assign", "revoke", "reassign", "incident_target",
-                "set_status", "report_incident", "replace_incident"):
+                "set_status", "report_incident", "replace_incident", "history_details", "employee_card_target", "register_and_assign"):
             raise SessionRequired("RFID 카드 관리 기능에 접근할 수 없습니다.")
         call = lambda: getattr(self._card_service, method)(*args, **kwargs)
-        if method in ("register", "assign", "revoke", "reassign", "set_status", "report_incident", "replace_incident"):
+        if method in ("register", "assign", "revoke", "reassign", "set_status", "report_incident", "replace_incident", "register_and_assign"):
             try:
                 return call()
             except AuthError as exc:

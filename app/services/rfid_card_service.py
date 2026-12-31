@@ -189,17 +189,63 @@ class RfidCardService:
                     raise CardAssignmentError("직원을 찾을 수 없습니다.")
             return assignments.history(branch,card_id=card_id,employee_id=employee_id,limit=limit,offset=offset)
 
+    def employee_card_target(self, employee_id):
+        """Current card and assignment, in one authorized snapshot."""
+        with self._scope() as (cards,assignments,employees,session):
+            employee_id=text(employee_id,"employee_id",128)
+            if employees.get(session.branch_id,employee_id) is None:
+                raise CardAssignmentError("직원을 찾을 수 없습니다.")
+            current=assignments.current_for_employee(session.branch_id,employee_id)
+            return self._assignment_target(cards,assignments,employees,session,current.card_id) if current else None
+
+    def history_details(self, *, card_id=None, employee_id=None, start="", end="", limit=50, offset=0):
+        from datetime import date, datetime, timedelta
+        from app.infrastructure.system_clock import KST, today_kst
+        def parse(value):
+            if value == "":
+                return None
+            try:
+                day=date.fromisoformat(value)
+                if day.isoformat()!=value or day.year<1970 or day>today_kst():
+                    raise ValueError
+                return day
+            except (TypeError,ValueError):
+                raise RfidCardValidationError("period","조회 기간은 오늘까지의 YYYY-MM-DD 날짜로 지정하세요.") from None
+        first,last=parse(start),parse(end)
+        if first and last and first>last:
+            raise RfidCardValidationError("period","시작일은 종료일보다 늦을 수 없습니다.")
+        def midnight(day):
+            return int(datetime.combine(day,datetime.min.time(),KST).timestamp())
+        with self._scope() as (cards,assignments,_employees,session):
+            branch=session.branch_id
+            pagination(limit,offset)
+            if card_id is None and employee_id is None:
+                raise CardAssignmentError("카드 또는 직원을 지정하세요.")
+            if card_id is not None:
+                card_id=self._card(cards,branch,card_id).card_id
+            if employee_id is not None:
+                employee_id=text(employee_id,"employee_id",128)
+                if cards.conn.execute("SELECT 1 FROM employees WHERE branch_id=? AND employee_id=?",
+                                      (branch,employee_id)).fetchone() is None:
+                    raise CardAssignmentError("직원을 찾을 수 없습니다.")
+            return assignments.history_details(branch,card_id=card_id,employee_id=employee_id,
+                start_at=midnight(first) if first else None,
+                end_at=midnight(last+timedelta(days=1)) if last else None,limit=limit,offset=offset)
+
+    def _register_in_scope(self,cards,session,data):
+        data=registration(data)
+        branch=session.branch_id
+        if cards.uid_taken(branch,data.uid):
+            raise DuplicateCardUID()
+        if cards.live_number_taken(branch,data.card_number):
+            raise DuplicateCardNumber()
+        card_id=str(uuid4())
+        with self._audit(cards,session).track("rfid_cards",card_id,"CREATE","RFID_CARD_CREATED"):
+            return cards.insert(branch,card_id,data)
+
     def register(self, data):
         with self._scope(write=True) as (cards,_assignments,_employees,session):
-            data=registration(data)
-            branch=session.branch_id
-            if cards.uid_taken(branch,data.uid):
-                raise DuplicateCardUID()
-            if cards.live_number_taken(branch,data.card_number):
-                raise DuplicateCardNumber()
-            card_id=str(uuid4())
-            with self._audit(cards,session).track("rfid_cards",card_id,"CREATE","RFID_CARD_CREATED"):
-                return cards.insert(branch,card_id,data)
+            return self._register_in_scope(cards,session,data)
 
     def update(self, card_id, *, card_number, expected):
         """Edit sticker number, not physical UID or owning branch."""
@@ -269,18 +315,52 @@ class RfidCardService:
             return assignments.insert(session.branch_id,assignment_id,card.card_id,
                                       employee.employee_id,at,session.admin_id)
 
+    def _assign_in_scope(self,cards,assignments,employees,session,card_id,employee_id,
+                         *,expected_card=None,expected_employee_revision=None):
+        branch=session.branch_id
+        card=self._card(cards,branch,card_id)
+        if expected_card is not None:
+            self._expect(card,expected_card)
+        if assignments.current_for_card(branch,card.card_id) is not None:
+            raise CardAssignmentError("이미 직원에게 할당된 카드입니다.")
+        at,today=self._now()
+        employee=self._check_new_assignment(cards,assignments,employees,branch,card,employee_id,at,today,
+                                            expected_employee_revision)
+        return self._insert_assignment(cards,assignments,session,card,employee,at,"RFID_CARD_ASSIGNED")
+
     def assign(self, card_id, employee_id, *, expected_card=None, expected_employee_revision=None):
         with self._scope(write=True) as (cards,assignments,employees,session):
-            branch=session.branch_id
-            card=self._card(cards,branch,card_id)
-            if expected_card is not None:
-                self._expect(card,expected_card)
-            if assignments.current_for_card(branch,card.card_id) is not None:
-                raise CardAssignmentError("이미 직원에게 할당된 카드입니다.")
-            at,today=self._now()
-            employee=self._check_new_assignment(cards,assignments,employees,branch,card,employee_id,at,today,
-                                                expected_employee_revision)
-            return self._insert_assignment(cards,assignments,session,card,employee,at,"RFID_CARD_ASSIGNED")
+            return self._assign_in_scope(cards,assignments,employees,session,card_id,employee_id,
+                expected_card=expected_card,expected_employee_revision=expected_employee_revision)
+
+    def register_and_assign(self, employee_id, data, *, expected_employee_revision):
+        """New physical card plus assignment to an existing employee, atomic."""
+        from app.models.rfid_card import RfidCardInput
+        if not isinstance(data,RfidCardInput):
+            raise RfidCardValidationError("card","신규 카드 정보를 확인하세요.")
+        if type(expected_employee_revision) is not int or expected_employee_revision<1:
+            raise RfidCardValidationError("employee_revision","직원 정보 버전을 확인하세요.")
+        with self._scope(write=True) as (cards,assignments,employees,session):
+            card=self._register_in_scope(cards,session,data)
+            return self._assign_in_scope(cards,assignments,employees,session,card.card_id,employee_id,
+                expected_card=card,expected_employee_revision=expected_employee_revision)
+
+    def _enroll_card_in_scope(self,conn,session,employees,employee,choice):
+        """Called ONLY inside EmployeeService's authorized write transaction."""
+        from app.models.rfid_card import RfidCardInput
+        if not (conn.in_transaction and card_schema_complete(conn) and
+                profile_schema_complete(conn) and supports_attendance_schema(conn)):
+            raise RfidCardUnavailable("RFID 카드 관리 DB 구조를 확인하세요.")
+        cards=RfidCardRepository(conn)
+        assignments=CardAssignmentRepository(conn)
+        if isinstance(choice,RfidCardInput):
+            card=self._register_in_scope(cards,session,choice)
+        elif isinstance(choice,RfidCard):
+            card=choice
+        else:
+            raise RfidCardValidationError("card","카드를 선택하세요.")
+        return self._assign_in_scope(cards,assignments,employees,session,card.card_id,
+            employee.employee_id,expected_card=card,expected_employee_revision=employee.revision)
 
     @staticmethod
     def _return_target(assignments, branch, card, expected_assignment_id):

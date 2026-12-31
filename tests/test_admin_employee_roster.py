@@ -275,14 +275,14 @@ class HeadlessPageTests(RosterFixture):
         self.assertEqual(page._rows, {a.employee_id: a, b.employee_id: b})
         self.assertEqual([iid for iid, _ in page.rendered], [a.employee_id, b.employee_id])
         self.assertEqual(len(page.rendered[0][1]), len(COLUMNS))
-        self.assertEqual(page.rendered[0][1][6], "12,000원")
-        self.assertEqual(page.rendered[1][1][7], "현재 적용 없음")
+        self.assertEqual(page.rendered[0][1][9], "12,000원")
+        self.assertEqual(page.rendered[1][1][10], "현재 적용 없음")
         page.term_operation.assert_called_once_with("roster", keyword="", status=None, limit=50, offset=0)
         self.assertIn("2027-01-15 KST", page.branch_label.configure.call_args.kwargs["text"])
 
     def test_column_keys_width_and_missing_value_projection(self):
         a = self.employee("001")
-        self.assertEqual(len(COLUMNS), 17)
+        self.assertEqual(len(COLUMNS), 20)
         self.assertEqual(len({c.key for c in COLUMNS}), len(COLUMNS))
         self.assertTrue(all(not c.stretch and c.width >= c.minwidth for c in COLUMNS))
         self.assertGreater(sum(c.width for c in COLUMNS), 1900)

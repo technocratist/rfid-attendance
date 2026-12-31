@@ -170,7 +170,7 @@ class RegistryTests(CardFixture):
         # NULL employees sort last in both directions.
         for desc in (False,True):
             self.assertEqual(self.cards.search(sort_by="employee",descending=desc).items[-1].card,three)
-        self.assertEqual(row_values(self.cards.search(keyword=UID).items[0])[:4],(UID,"003","김테스트","001"))
+        self.assertEqual(row_values(self.cards.search(keyword=UID).items[0])[:4],("****"+UID[-4:],"003","김테스트","001"))
 
     def test_sort_filter_invalid_and_authenticated(self):
         for params in ({"sort_by":"uid; DROP TABLE rfid_cards"},{"sort_by":[]},

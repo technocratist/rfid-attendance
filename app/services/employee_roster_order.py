@@ -1,8 +1,9 @@
 """Typed ordering for roster snapshots; never sort formatted currency/time text."""
 from app.models.employee import WORKPLACES
+from app.models.rfid_card import CARD_STATUS_LABELS
 
 SORT_COLUMNS = ("code", "name", "phone", "position", "workplace", "status",
-                "wage", "contract_status", "contract_start", "contract_end",
+                "card_number", "card_uid", "card_status", "wage", "contract_status", "contract_start", "contract_end",
                 "schedule_type", "weekly", "work_hours", "break_hours",
                 "daily", "hired_on", "resigned_on")
 
@@ -17,6 +18,9 @@ def sort_value(item, key):
         "workplace": folded(WORKPLACES.get(e.workplace_code)),
         "status": {"ACTIVE": "재직", "INACTIVE": "휴직", "RESIGNED": "퇴직"}.get(e.status),
         "hired_on": e.hired_on, "resigned_on": e.resigned_on,
+        "card_number": folded(item.card.card_number) if item.card else None,
+        "card_uid": folded(item.card.masked_uid) if item.card else None,
+        "card_status": CARD_STATUS_LABELS.get(item.card.status) if item.card else None,
         "contract_status": "검토 필요" if item.review_required else ("현재 적용" if t else "현재 적용 없음"),
     }
     if key in identity:

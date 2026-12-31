@@ -1,4 +1,5 @@
 """STEP 20.6–20.7: branch-scoped card handoff UI; Service owns all writes."""
+from app.models.rfid_card import mask_uid
 from dataclasses import dataclass
 import tkinter as tk
 
@@ -132,7 +133,7 @@ class CardAssignmentForm(tk.Frame):
         card=target.card
         label(info,theme,f"관리 번호: {card.card_number}  ·  카드 상태: {CARD_STATUS.get(card.status,card.status)}",
               font="section",bg=BG,wraplength=600).grid(row=0,column=0,sticky="ew",padx=10,pady=(8,3))
-        label(info,theme,f"UID: {card.uid}",font="small",bg=BG,wraplength=600).grid(
+        label(info,theme,f"UID: {mask_uid(card.uid)}",font="small",bg=BG,wraplength=600).grid(
             row=1,column=0,sticky="ew",padx=10,pady=(0,3))
         if target.assignment is None:
             holder="현재 지급 직원: 미할당"
