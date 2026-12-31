@@ -1,0 +1,40 @@
+attendance.db 연결 테스트
+
+// 기존 attendance 지점 있니?
+python -c "import sqlite3; c=sqlite3.connect('file:data/attendance.db?mode=ro', uri=True); print(c.execute('SELECT branch_id, branch_code, name FROM branches').fetchall()); c.close()"
+
+// 없으면 등록
+python -c "import sqlite3; c=sqlite3.connect('file:data/attendance.db?mode=rw', uri=True); c.execute('INSERT INTO branches(branch_id, branch_code, name) VALUES (?, ?, ?)', ('branch-001', 'BR', 'Main Branch')); c.commit(); c.close()"
+
+python admin_gui.py --db data/attendance.db --branch-code BR
+
+
+
+
+1. 신규 테스트용 attendance.db 생성
+@'
+import sqlite3
+from pathlib import Path
+from contextlib import closing
+
+db = Path("data/signup_test/attendance.db")
+db.parent.mkdir(parents=True, exist_ok=True)
+db.touch(exist_ok=False)
+
+with closing(sqlite3.connect(db)) as conn:
+    conn.executescript(
+        Path("app/database/schema_v8.sql").read_text(encoding="utf-8")
+    )
+
+    conn.execute(
+        "INSERT INTO branches(branch_id, branch_code, name) VALUES (?, ?, ?)",
+        ("branch-001", "BR", "Test Branch")
+    )
+
+    conn.commit()
+
+    print("DB Version:", conn.execute("PRAGMA user_version").fetchone()[0])
+    print("Admin Count:", conn.execute("SELECT COUNT(*) FROM admin_users").fetchone()[0])
+'@ | python -
+
+python admin_gui.py --db data/signup_test/attendance.db --branch-code BR

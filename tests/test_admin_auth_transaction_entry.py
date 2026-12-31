@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -110,21 +111,90 @@ class AuthEntryTests(DbCase):
                 patch.object(auth_service.time, "sleep") as pause:
             with self.assertRaises(AuthUnavailable) as raised:
                 self.change_branch()
-        self.assertEqual(opens.call_count, 4)
-        self.assertEqual([c.args[0] for c in pause.call_args_list], [0.05, 0.10, 0.20])
-        self.assertIn("auth_db_stage=write_entry", raised.exception.__notes__[0])
+        self.assertEqual(opens.call_count, len(auth_service._AUTH_ENTRY_RETRY_DELAYS) + 1)
+        self.assertEqual([c.args[0] for c in pause.call_args_list],
+                         list(auth_service._AUTH_ENTRY_RETRY_DELAYS))
+        note = raised.exception.__notes__[0]
+        self.assertIn("auth_db_stage=write_entry", note)
+        self.assertIn("phase=open", note)
+        self.assertIn(f"attempts={opens.call_count}", note)
+        self.assertIn("elapsed_ms=", note)
         self.assertNotIn("private fixture", str(raised.exception))
         self.assertEqual(self.query("SELECT name FROM branches"), [("Test",)])
 
-    def test_normal_busy_timeout_does_not_restart_long_wait(self):
+    def test_more_than_three_fast_busy_errors_can_recover(self):
+        errors = [sqlite_error(sqlite3.SQLITE_BUSY)] * 5
         with patch.object(auth_service, "get_connection",
-                          side_effect=sqlite_error(sqlite3.SQLITE_BUSY)) as opens, \
-                patch.object(auth_service.time, "monotonic", side_effect=[0.0, 5.0]), \
+                          side_effect=errors + [get_connection(self.db)]) as opens, \
                 patch.object(auth_service.time, "sleep") as pause:
-            with self.assertRaises(AuthUnavailable):
+            self.change_branch()
+        self.assertEqual(opens.call_count, 6)
+        self.assertEqual(pause.call_count, 5)
+        self.assertEqual(self.query("SELECT name FROM branches"), [("changed",)])
+
+    def test_normal_five_second_busy_wait_can_retry_with_remaining_budget(self):
+        calls = []
+        clock = [0.0]
+        def connect(*args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                clock[0] += 5.0
+                raise sqlite_error(sqlite3.SQLITE_BUSY)
+            return get_connection(*args, **kwargs)
+        def pause(seconds):
+            clock[0] += seconds
+        with patch.object(auth_service, "get_connection", side_effect=connect), \
+                patch.object(auth_service.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(auth_service.time, "sleep", side_effect=pause):
+            with self.auth._db_connection(write=True) as repo:
+                self.assertEqual(repo.conn.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+                repo.conn.execute("UPDATE branches SET name='changed'")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.query("SELECT name FROM branches"), [("changed",)])
+
+    def test_retry_budget_exhausted_does_not_restart(self):
+        clock = [0.0]
+        def connect(*args, **kwargs):
+            clock[0] += 8.0
+            raise sqlite_error(sqlite3.SQLITE_BUSY)
+        with patch.object(auth_service, "get_connection", side_effect=connect) as opens, \
+                patch.object(auth_service.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(auth_service.time, "sleep") as pause:
+            with self.assertRaises(AuthUnavailable) as raised:
                 self.change_branch()
         opens.assert_called_once()
         pause.assert_not_called()
+        self.assertIn("elapsed_ms=8000", raised.exception.__notes__[0])
+        self.assertEqual(self.query("SELECT name FROM branches"), [("Test",)])
+
+    def test_real_writer_releases_after_first_busy_timeout(self):
+        ready = threading.Event()
+        release = threading.Event()
+        with closing(get_connection(self.db)) as writer:
+            # Hold a real write lock until the retry hook signals the owner.
+            writer.execute("BEGIN IMMEDIATE")
+            failure = []
+            def worker():
+                try:
+                    with patch.object(auth_service.time, "sleep", side_effect=retry_pause):
+                        self.change_branch()
+                except BaseException as exc:
+                    failure.append(exc)
+            def retry_pause(_delay):
+                ready.set()
+                if not release.wait(5):
+                    raise RuntimeError("test writer did not release")
+            thread = threading.Thread(target=worker)
+            thread.start()
+            try:
+                self.assertTrue(ready.wait(10), "expected real SQLite contention")
+            finally:
+                writer.rollback()
+                release.set()
+                thread.join(15)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(failure, [])
+        self.assertEqual(self.query("SELECT name FROM branches"), [("changed",)])
 
     def test_read_failure_is_not_retried(self):
         with patch.object(auth_service, "get_connection",

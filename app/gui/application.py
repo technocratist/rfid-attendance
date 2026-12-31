@@ -328,7 +328,7 @@ class AdminApplication(tk.Frame):
         self._require_access()
         if self._card_service is None or method not in ("branch_info", "search", "register", "assignment_target",
                 "assignment_employees", "assign", "revoke", "reassign", "incident_target",
-                "set_status", "report_incident", "replace_incident", "history_details", "employee_card_target", "register_and_assign"):
+                "set_status", "report_incident", "replace_incident", "history_details", "employee_card_target", "register_and_assign", "uid_for_copy"):
             raise SessionRequired("RFID 카드 관리 기능에 접근할 수 없습니다.")
         call = lambda: getattr(self._card_service, method)(*args, **kwargs)
         if method in ("register", "assign", "revoke", "reassign", "set_status", "report_incident", "replace_incident", "register_and_assign"):

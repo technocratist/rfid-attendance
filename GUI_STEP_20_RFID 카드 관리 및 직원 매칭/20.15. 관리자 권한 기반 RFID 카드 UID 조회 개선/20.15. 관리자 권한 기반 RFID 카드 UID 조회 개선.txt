@@ -81,3 +81,97 @@ Service	관리자 권한별 UID 접근 제어
 
 를 기반으로 수정하자!
 
+STEP 20.15. 관리자 권한 기반 RFID 카드 UID 조회 개발 완료
+기존 STEP 20 및 STEP 21 PART 4.1까지의 개발 내용을 유지하면서, 최고 관리자(SUPER_ADMIN)에게 전체 RFID 카드 UID 조회·검색·복사 권한을 부여했습니다.
+
+1. 관리자 권한별 UID 표시
+기능	최고 관리자	일반 관리자
+전체 UID 조회	O	X
+UID 부분 일치 검색	O	X
+UID 전체 일치 검색	O	X
+UID 기준 정렬	O	X
+전체 UID 복사	O	X
+카드 관리 번호 검색	O	O
+직원 이름·사번 검색	O	O
+신규 카드 등록 시 태그한 UID 확인	O	O
+카드 등록·할당·회수·재할당	O	O
+카드 상태 변경	O	O
+직원 명부 및 카드 할당 이력 화면에서는 기존 마스킹 정책을 유지했습니다.
+
+2. 주요 개발 내용
+STEP	세부 개발 항목	상태
+20.15.1	관리자 권한별 UID 조회 정책 적용	완료
+20.15.2	RfidCardService 반환 데이터 접근 제어	완료
+20.15.3	카드 명부 UID 표시 분기	완료
+20.15.4	권한별 UID 검색 및 정렬 제한	완료
+20.15.5	전체 UID 복사 버튼 구현	완료
+20.15.6	세션 및 소속 지점 접근 권한 검증	완료
+20.15.7	기존 감사 로그 마스킹 유지	완료
+20.15.8	기존 카드 관리 기능 호환성 검증	완료
+20.15.9	단위 및 전체 회귀 테스트	완료
+
+3. Service 접근 제어 구조
+단순히 Tkinter에서 UID 표시 여부만 변경하는 것이 아니라, Service 계층에서 반환하는 데이터 자체를 권한에 따라 제한하도록 구현했습니다.
+
+4. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── models/
+│   │   └── rfid_card.py                     # 수정
+│   ├── repositories/
+│   │   └── card_repository.py               # 수정
+│   ├── services/
+│   │   └── rfid_card_service.py             # 수정
+│   └── gui/
+│       ├── application.py                   # 수정
+│       └── pages/
+│           └── cards.py                     # 수정
+├── tests/
+│   └── test_admin_card_uid_permissions.py   # 신규
+├── STEP20_15_README.md
+└── STEP20_15_TEST_RESULTS.txt
+
+DB 변경 사항
+없습니다. 기존 SQLite v8 스키마를 그대로 사용합니다.
+- attendance.db 마이그레이션 불필요
+- attendance_dev_test.db 마이그레이션 불필요
+- 기존 관리자 계정 및 RFID 데이터 유지
+- 직원용 CLI·GUI 변경 없음
+- 직원용 EXE 재빌드 불필요
+- STEP 21 출퇴근 기록 실시간 갱신 기능 유지
+
+7. 보안 설계 참고 사항
+- 일반 관리자의 검색 결과 건수를 이용한 UID 추측을 방지하기 위해 SQL 검색 조건에서도 UID를 제외했습니다. 단, 신규 카드 등록 시 중복 UID 검증은 유지합니다.
+- 전체 UID 복사 시 관리자 권한과 세션을 재검증합니다.
+- 기존 감사 로그에는 원본 UID를 노출하지 않으며, 별도의 UID 조회·복사 감사 이벤트는 추가하지 않았습니다.
+- 최고 관리자가 명시적으로 복사한 UID는 Windows 클립보드 이력에 남을 수 있습니다.
+- UID 마스킹은 애플리케이션 수준의 접근 제어이며, SQLite 파일에 직접 접근하는 사용자를 차단하는 기능은 아닙니다.
+
+// 20.15 단일
+python -m unittest discover -s tests -p "test_admin_card_uid_permissions.py" -v
+// RFID 카드 관리 회귀
+python -m unittest discover -s tests -p "test_admin_*card*.py" -v
+FAIL
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+
+// 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+번호	테스트 항목	기대 결과
+01	최고 관리자로 로그인	정상 로그인
+02	RFID 카드 관리 화면 이동	전체 UID 표시
+03	전체 UID 또는 일부 UID 검색	정상 조회
+04	카드 UID 열 클릭	오름차순·내림차순 정렬
+05	카드 선택 후 UID 복사	원본 UID 복사
+06	일반 관리자로 재로그인	정상 로그인
+07	RFID 카드 관리 화면 이동	UID 마스킹 표시
+08	전체 UID 검색	UID 기준 검색 차단
+09	UID 복사 버튼 확인	비활성화
+10	카드 관리 번호 검색	정상 조회
+11	일반 관리자로 신규 카드 등록	정상 등록, 저장 후 마스킹
+12	카드 할당·회수·재할당	기존 기능 정상 동작
+13	감사 로그 확인	기존 UID 마스킹 정책 유지
+
+git commit -m "feat(rfid): restrict full card UID visibility, search and copy to super admins"
+
+git commit -m "feat(rfid): restrict full card UID visibility, search and copy to super admins; stabilize SQLite write concurrency and regression test isolation"

@@ -3,7 +3,7 @@
 Auth writes are serialized briefly with BEGIN IMMEDIATE so parallel GUI
 instances cannot bypass the failed-attempt counter. No secret in logs.
 """
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import math
 import sqlite3
 import sys
@@ -12,6 +12,7 @@ from threading import local
 from uuid import uuid4
 
 from app.database.connection import get_connection
+from app.database.auth_write_gate import auth_write_gate, AuthWriteGateError
 from app.database.schema_versions import schema_version, supports_attendance_schema, ROLE_SCHEMA_VERSIONS
 from app.infrastructure.password_hasher import (hash_password, verify_password,
                                                  validate_new_password, check_hash_format,
@@ -39,10 +40,13 @@ _MISSING = object()
 _DUMMY_HASH = f"{PREFIX}$" + "00" * SALT_BYTES + "$" + "00" * DIGEST_BYTES
 _INVALID_LOGIN = "아이디 또는 비밀번호가 올바르지 않습니다."
 
-# busy_timeout=5000 already handles ordinary waiting. Retry only fast,
-# transient acquisition failures before any application SQL runs.
-_AUTH_ENTRY_RETRY_DELAYS = (0.05, 0.10, 0.20)
-_AUTH_ENTRY_RETRY_WINDOW = 2.0
+# Keep acquisition retries separate from business SQL. A normal five-second
+# SQLite wait must not consume the entire retry-start budget.
+_AUTH_ENTRY_RETRY_DELAYS = (0.05, 0.10, 0.20, 0.40, 0.80, 1.0, 1.0, 1.0, 1.0, 1.0)
+_AUTH_ENTRY_RETRY_WINDOW = 8.0
+_AUTH_BUSY_TIMEOUT_MS = 5000
+_AUTH_TRUNCATE_RETRY_DELAYS = (0.05, 0.10, 0.20)
+_AUTH_TRUNCATE_RETRY_WINDOW = 2.0
 
 
 class AuthService:
@@ -87,62 +91,101 @@ class AuthService:
                 for session, reason in pending:
                     self._write_session_end(session, reason)
 
-    def _open_write_transaction(self):
-        """Return a fresh connection holding BEGIN IMMEDIATE; never replay SQL."""
-        started = time.monotonic()
+    def _open_write_transaction(self, *, started=None):
+        """Open under the process-local gate; never replay business SQL."""
+        if started is None:
+            started = time.monotonic()
+        gate_wait_ms = int((time.monotonic() - started) * 1000)
         for attempt in range(len(_AUTH_ENTRY_RETRY_DELAYS) + 1):
             conn = None
+            phase = "open"
             try:
                 conn = get_connection(self._db, read_only=False)
+                # The connection factory has its own open-time timeout.
+                # Limit BEGIN's wait to the remaining acquisition budget,
+                # then restore the factory's normal timeout for business SQL.
+                remaining_ms = max(0, int(
+                    (_AUTH_ENTRY_RETRY_WINDOW - (time.monotonic() - started)) * 1000))
+                entry_timeout = min(_AUTH_BUSY_TIMEOUT_MS, remaining_ms)
+                phase = "configure"
+                if entry_timeout != _AUTH_BUSY_TIMEOUT_MS:
+                    conn.execute(f"PRAGMA busy_timeout={entry_timeout}")
+                phase = "begin"
                 conn.execute("BEGIN IMMEDIATE")
+                phase = "restore_timeout"
+                if entry_timeout != _AUTH_BUSY_TIMEOUT_MS:
+                    conn.execute(f"PRAGMA busy_timeout={_AUTH_BUSY_TIMEOUT_MS}")
                 return conn
             except BaseException as exc:
-                # A failed entry has not yielded to any business operation.
-                # Closing releases the handle/lock before a fresh attempt.
+                # No operation has been yielded. Closing also rolls back
+                # a successful BEGIN if restoring the timeout failed.
                 if conn is not None:
                     conn.close()
                 code = getattr(exc, "sqlite_errorcode", None)
-                retryable = isinstance(exc, sqlite3.OperationalError) and (
-                    code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_RECOVERY)
-                    or (conn is not None and sys.platform == "win32"
-                        and code == sqlite3.SQLITE_IOERR_TRUNCATE)
-                )
-                # get_connection already retries Windows TRUNCATE during open.
-                if not retryable or attempt >= len(_AUTH_ENTRY_RETRY_DELAYS):
-                    raise
-                delay = _AUTH_ENTRY_RETRY_DELAYS[attempt]
-                if time.monotonic() - started + delay >= _AUTH_ENTRY_RETRY_WINDOW:
-                    raise  # do not multiply a normal five-second busy timeout
-                time.sleep(delay)
+                delays, window = (), 0.0
+                if isinstance(exc, sqlite3.OperationalError) and phase in ("open", "begin"):
+                    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_RECOVERY):
+                        delays, window = _AUTH_ENTRY_RETRY_DELAYS, _AUTH_ENTRY_RETRY_WINDOW
+                    elif (phase == "begin" and sys.platform == "win32"
+                          and code == sqlite3.SQLITE_IOERR_TRUNCATE):
+                        # The factory already handles TRUNCATE during open.
+                        delays, window = _AUTH_TRUNCATE_RETRY_DELAYS, _AUTH_TRUNCATE_RETRY_WINDOW
+                elapsed = time.monotonic() - started
+                if attempt < len(delays) and elapsed + delays[attempt] < window:
+                    time.sleep(delays[attempt])
+                    # A suspended process may wake after the deadline.
+                    if time.monotonic() - started < window:
+                        continue
+                    elapsed = time.monotonic() - started
+                if isinstance(exc, sqlite3.Error) and type(code) is int:
+                    error = AuthUnavailable("인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.")
+                    error.add_note(f"auth_db_stage=write_entry; sqlite_errorcode={code}; "
+                                   f"phase={phase}; attempts={attempt + 1}; "
+                                   f"elapsed_ms={int(elapsed * 1000)}; gate_wait_ms={gate_wait_ms}")
+                    raise error from None
+                raise
 
     @contextmanager
     def _db_connection(self, *, write=False):
-        stage = "write_entry" if write else "read_open"
+        stage = "write_gate" if write else "read_open"
         try:
-            with closing(self._open_write_transaction() if write
-                         else get_connection(self._db, read_only=True)) as conn:
-                stage = "schema_check"
-                version = schema_version(conn)
-                if not supports_attendance_schema(conn):
-                    raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
-                if self._require_roles and version not in ROLE_SCHEMA_VERSIONS:
-                    raise AuthUnavailable("관리자 권한 DB 마이그레이션(v2)이 필요합니다.")
-                try:
-                    if version in ROLE_SCHEMA_VERSIONS:
-                        counts = conn.execute("""SELECT count(*),
-                            coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0)
-                            FROM admin_users""").fetchone()
-                        if counts[0] and counts[1] != 1:
-                            raise AuthUnavailable("최고 관리자 계정 무결성 오류입니다.")
-                    stage = "operation"
-                    yield AdminRepository(conn)
-                    if write:
-                        stage = "commit"
-                        conn.commit()
-                except BaseException:
-                    if conn.in_transaction:
-                        conn.rollback()
-                    raise
+            started = time.monotonic() if write else None
+            gate = (auth_write_gate(self._db, timeout=_AUTH_ENTRY_RETRY_WINDOW)
+                    if write else nullcontext())
+            # SQLite still owns all durability and cross-process locking.
+            # Serialize same-process writers BEFORE opening a SQLite handle,
+            # and do not let the next writer open until close() has returned.
+            with gate:
+                stage = "write_entry" if write else "read_open"
+                with closing(self._open_write_transaction(started=started) if write
+                             else get_connection(self._db, read_only=True)) as conn:
+                    stage = "schema_check"
+                    version = schema_version(conn)
+                    if not supports_attendance_schema(conn):
+                        raise AuthUnavailable("지원하지 않는 DB 스키마입니다.")
+                    if self._require_roles and version not in ROLE_SCHEMA_VERSIONS:
+                        raise AuthUnavailable("관리자 권한 DB 마이그레이션(v2)이 필요합니다.")
+                    try:
+                        if version in ROLE_SCHEMA_VERSIONS:
+                            counts = conn.execute("""SELECT count(*),
+                                coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0)
+                                FROM admin_users""").fetchone()
+                            if counts[0] and counts[1] != 1:
+                                raise AuthUnavailable("최고 관리자 계정 무결성 오류입니다.")
+                        stage = "operation"
+                        yield AdminRepository(conn)
+                        if write:
+                            stage = "commit"
+                            conn.commit()
+                    except BaseException:
+                        if conn.in_transaction:
+                            conn.rollback()
+                        raise
+        except AuthWriteGateError as exc:
+            error = AuthUnavailable("인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.")
+            error.add_note(f"auth_db_stage=write_gate; reason={exc.reason}; "
+                           f"elapsed_ms={exc.elapsed_ms}")
+            raise error from None
         except AuthError:
             raise
         except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:

@@ -4,6 +4,7 @@ No GUI or HID access, no attendance mutation, no autonomous transaction.
 All mutation+audit pairs are atomic on the issued admin session's connection.
 """
 from contextlib import contextmanager
+from dataclasses import replace
 import sqlite3
 from uuid import uuid4
 
@@ -15,7 +16,7 @@ from app.models.rfid_card import (
     RfidCard, RfidCardNotFound, RfidCardConflict, RfidCardUnavailable,
     CardStateError, CardAssignmentError, DuplicateCardUID, DuplicateCardNumber,
     LIVE_CARD_STATUSES, INCIDENT_STATUSES, AssignmentTarget, RfidCardValidationError,
-    CardIncident, CardIncidentTarget,
+    CardIncident, CardIncidentTarget, RfidCardPermissionDenied, mask_uid,
 )
 from app.repositories.card_repository import RfidCardRepository
 from app.repositories.card_incident_repository import CardIncidentRepository
@@ -57,8 +58,17 @@ class RfidCardService:
         return card
 
     @staticmethod
-    def _expect(card, expected):
-        if not isinstance(expected,RfidCard) or card != expected:
+    def _present(card, session):
+        # The UID is immutable; redact only the returned snapshot, not stored data.
+        return card if session.role == SUPER_ADMIN else replace(card, uid=mask_uid(card.uid))
+
+    @staticmethod
+    def _require_full_uid(session):
+        if session.role != SUPER_ADMIN:
+            raise RfidCardPermissionDenied()
+
+    def _expect(self, card, expected, session):
+        if not isinstance(expected,RfidCard) or self._present(card, session) != expected:
             raise RfidCardConflict()
 
     @staticmethod
@@ -99,10 +109,17 @@ class RfidCardService:
 
     def get(self, card_id):
         with self._scope() as (cards,_assignments,_employees,session):
-            return self._card(cards,session.branch_id,card_id)
+            return self._present(self._card(cards,session.branch_id,card_id),session)
+
+    def uid_for_copy(self, card_id):
+        """Reauthorize immediately before returning the full UID for clipboard use."""
+        with self._scope() as (cards,_assignments,_employees,session):
+            self._require_full_uid(session)
+            return self._card(cards,session.branch_id,card_id).uid
 
     def get_by_uid(self, uid):
         with self._scope() as (cards,_assignments,_employees,session):
+            self._require_full_uid(session)
             card=cards.by_uid(session.branch_id,uid_value(uid))
             if card is None:
                 raise RfidCardNotFound()
@@ -111,7 +128,8 @@ class RfidCardService:
     def get_by_number(self, card_number):
         """Include historical LOST/RETIRED cards sharing a sticker number."""
         with self._scope() as (cards,_assignments,_employees,session):
-            return cards.by_number(session.branch_id,text(card_number,"card_number",64))
+            return tuple(self._present(card,session) for card in cards.by_number(
+                session.branch_id,text(card_number,"card_number",64)))
 
     def search(self, *, keyword="", status=None, assigned=None, workplace=None,
                sort_by="number", descending=False, limit=100, offset=0):
@@ -124,9 +142,14 @@ class RfidCardService:
             if (not isinstance(sort_by,str) or sort_by not in cards.REGISTRY_SORTS
                     or type(descending) is not bool):
                 raise RfidCardValidationError("sort_by", "유효한 정렬 기준을 선택하세요.")
-            return cards.registry(session.branch_id,keyword=keyword,status=status,
+            reveal = session.role == SUPER_ADMIN
+            if sort_by == "uid":
+                self._require_full_uid(session)
+            result = cards.registry(session.branch_id,keyword=keyword,status=status,
                                   assigned=assigned,workplace=workplace,sort_by=sort_by,
-                                  descending=descending,limit=limit,offset=offset)
+                                  descending=descending,limit=limit,offset=offset,include_uid=reveal)
+            return replace(result, uid_visible=reveal, items=tuple(
+                replace(item, card=self._present(item.card, session)) for item in result.items))
 
     def assignment_employees(self, *, keyword="", limit=50, offset=0):
         """Search by name/code within the logged-in branch, with current card."""
@@ -147,12 +170,12 @@ class RfidCardService:
         card=self._card(cards,branch,card_id)
         current=assignments.current_for_card(branch,card.card_id)
         if current is None:
-            return AssignmentTarget(card,None,None,None,None,None,False)
+            return AssignmentTarget(self._present(card,session),None,None,None,None,None,False)
         employee=employees.get(branch,current.employee_id)
         admin=cards.conn.execute("SELECT username,display_name FROM admin_users WHERE admin_id=?",
                                  (current.assigned_by,)).fetchone()
         admin_label=(f"{admin['display_name']} ({admin['username']})" if admin else current.assigned_by)
-        return AssignmentTarget(card,current,
+        return AssignmentTarget(self._present(card,session),current,
             employee.employee_code if employee else None,
             employee.name if employee else None,
             employee.workplace_code if employee else None,
@@ -245,35 +268,35 @@ class RfidCardService:
 
     def register(self, data):
         with self._scope(write=True) as (cards,_assignments,_employees,session):
-            return self._register_in_scope(cards,session,data)
+            return self._present(self._register_in_scope(cards,session,data),session)
 
     def update(self, card_id, *, card_number, expected):
         """Edit sticker number, not physical UID or owning branch."""
         with self._scope(write=True) as (cards,_assignments,_employees,session):
             branch=session.branch_id
             card=self._card(cards,branch,card_id)
-            self._expect(card,expected)
+            self._expect(card,expected,session)
             number=text(card_number,"card_number",64)
             if card.card_number==number:
-                return card
+                return self._present(card,session)
             if card.status in LIVE_CARD_STATUSES and cards.live_number_taken(branch,number,exclude=card.card_id):
                 raise DuplicateCardNumber()
             with self._audit(cards,session).track("rfid_cards",card.card_id,"UPDATE","RFID_CARD_UPDATED"):
-                return cards.update(branch,card.card_id,card_number=number,status=card.status,expected=card)
+                return self._present(cards.update(branch,card.card_id,card_number=number,status=card.status,expected=card),session)
 
     def set_status(self, card_id, status, *, expected, expected_assignment_id=_UNSPECIFIED):
         """Ordinary activation/deactivation; v8 incidents use report_incident."""
         with self._scope(write=True) as (cards,assignments,employees,session):
             branch=session.branch_id
             card=self._card(cards,branch,card_id)
-            self._expect(card,expected)
+            self._expect(card,expected,session)
             status=status_value(status)
             version=schema_version(cards.conn)
             current=assignments.current_for_card(branch,card.card_id)
             if expected_assignment_id is not _UNSPECIFIED and expected_assignment_id!=(current.assignment_id if current else None):
                 raise RfidCardConflict()
             if card.status==status:
-                return card
+                return self._present(card,session)
             if version>=8 and (card.status not in LIVE_CARD_STATUSES or status in INCIDENT_STATUSES):
                 raise CardStateError("분실·파손·불량 카드는 사고 처리 기능을 사용하세요. 사고 처리·폐기된 물리 카드는 복원할 수 없습니다.")
             if version<8 and status in ("DAMAGED","DEFECTIVE"):
@@ -290,7 +313,7 @@ class RfidCardService:
             event={"ENABLED":"RFID_CARD_ACTIVATED","DISABLED":"RFID_CARD_DEACTIVATED",
                    "LOST":"RFID_CARD_LOST","RETIRED":"RFID_CARD_RETIRED"}[status]
             with self._audit(cards,session).track("rfid_cards",card.card_id,"UPDATE",event):
-                return cards.update(branch,card.card_id,card_number=card.card_number,status=status,expected=card)
+                return self._present(cards.update(branch,card.card_id,card_number=card.card_number,status=status,expected=card),session)
 
     def _check_new_assignment(self,cards,assignments,employees,branch,card,employee_id,at,today,
                               expected_employee_revision=None):
@@ -320,7 +343,7 @@ class RfidCardService:
         branch=session.branch_id
         card=self._card(cards,branch,card_id)
         if expected_card is not None:
-            self._expect(card,expected_card)
+            self._expect(card,expected_card,session)
         if assignments.current_for_card(branch,card.card_id) is not None:
             raise CardAssignmentError("이미 직원에게 할당된 카드입니다.")
         at,today=self._now()
@@ -343,7 +366,7 @@ class RfidCardService:
         with self._scope(write=True) as (cards,assignments,employees,session):
             card=self._register_in_scope(cards,session,data)
             return self._assign_in_scope(cards,assignments,employees,session,card.card_id,employee_id,
-                expected_card=card,expected_employee_revision=expected_employee_revision)
+                expected_card=self._present(card,session),expected_employee_revision=expected_employee_revision)
 
     def _enroll_card_in_scope(self,conn,session,employees,employee,choice):
         """Called ONLY inside EmployeeService's authorized write transaction."""
@@ -354,7 +377,7 @@ class RfidCardService:
         cards=RfidCardRepository(conn)
         assignments=CardAssignmentRepository(conn)
         if isinstance(choice,RfidCardInput):
-            card=self._register_in_scope(cards,session,choice)
+            card=self._present(self._register_in_scope(cards,session,choice),session)
         elif isinstance(choice,RfidCard):
             card=choice
         else:
@@ -383,7 +406,7 @@ class RfidCardService:
         with self._scope(write=True) as (cards,assignments,employees,session):
             card=self._card(cards,session.branch_id,card_id)
             if expected_card is not None:
-                self._expect(card,expected_card)
+                self._expect(card,expected_card,session)
             current=self._return_target(assignments,session.branch_id,card,expected_assignment_id)
             reason=text(reason,"reason",500)
             at,_=self._now()
@@ -396,7 +419,7 @@ class RfidCardService:
             branch=session.branch_id
             card=self._card(cards,branch,card_id)
             if expected_card is not None:
-                self._expect(card,expected_card)
+                self._expect(card,expected_card,session)
             current=self._return_target(assignments,branch,card,expected_assignment_id)
             reason=text(reason,"reason",500)
             if current.employee_id==employee_id:
@@ -439,7 +462,7 @@ class RfidCardService:
         if not isinstance(expected_replacement,RfidCard):
             raise RfidCardValidationError("replacement","대체 카드를 선택하세요.")
         replacement=self._card(cards,branch,expected_replacement.card_id)
-        self._expect(replacement,expected_replacement)
+        self._expect(replacement,expected_replacement,session)
         if replacement.card_id==incident.card_id or replacement.status!="ENABLED":
             raise CardStateError("다른 사용 가능 카드만 대체 카드로 지급할 수 있습니다.")
         if assignments.current_for_card(branch,replacement.card_id) is not None:
@@ -468,7 +491,7 @@ class RfidCardService:
             self._require_v8(cards)
             branch=session.branch_id
             card=self._card(cards,branch,card_id)
-            self._expect(card,expected)
+            self._expect(card,expected,session)
             if not isinstance(status,str) or status not in INCIDENT_STATUSES or card.status not in LIVE_CARD_STATUSES:
                 raise CardStateError("사용 가능·비활성 카드만 분실·파손·불량 처리할 수 있습니다.")
             reason=text(reason,"reason",500)
@@ -498,7 +521,7 @@ class RfidCardService:
             self._require_v8(cards)
             branch=session.branch_id
             card=self._card(cards,branch,card_id)
-            self._expect(card,expected)
+            self._expect(card,expected,session)
             incidents=CardIncidentRepository(cards.conn)
             incident=incidents.get(branch,card.card_id)
             if incident is None or incident.incident_id!=expected_incident_id or card.status!=incident.status:

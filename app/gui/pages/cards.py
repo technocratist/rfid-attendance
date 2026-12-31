@@ -36,9 +36,9 @@ COLUMNS = (
 )
 
 
-def row_values(item):
+def row_values(item, *, reveal_uid=False):
     card = item.card
-    return (mask_uid(card.uid), card.card_number, item.employee_name or "—",
+    return (card.uid if reveal_uid else mask_uid(card.uid), card.card_number, item.employee_name or "—",
             item.employee_code or "—", WORKPLACES.get(item.workplace_code,item.workplace_code or "—"),
             STATUS.get(card.status,card.status), "할당 완료" if item.assignment else "미할당",
             DISPLAY.get(item.display_status,item.display_status))
@@ -139,6 +139,7 @@ class CardsPage(PlaceholderPage):
         self._offset = self._total = 0
         self._criteria = {}
         self._items = {}
+        self._uid_visible = False
         if operation is None:
             super().__init__(parent,theme,spec,navigate)
             return
@@ -175,6 +176,10 @@ class CardsPage(PlaceholderPage):
             widget.pack(side="left",padx=(0,6))
             for key in ("<Return>","<KP_Enter>"):
                 widget.bind(key,lambda _e:"break")
+        self.copy_uid_button=button(state_actions,"UID 복사",self.copy_uid,variant="secondary")
+        self.copy_uid_button.pack(side="right")
+        for key in ("<Return>","<KP_Enter>"):
+            self.copy_uid_button.bind(key,lambda _e:"break")
         # A reader's Enter must never initiate an assignment mutation.
         for widget in (self.assign_button,self.revoke_button,self.reassign_button):
             for key in ("<Return>","<KP_Enter>"):
@@ -186,7 +191,8 @@ class CardsPage(PlaceholderPage):
         self.status = tk.StringVar(self,value="전체")
         self.assigned = tk.StringVar(self,value="전체")
         self.workplace = tk.StringVar(self,value="전체")
-        label(filters,theme,"UID · 번호 · 직원",font="small").grid(row=0,column=0,sticky="w",padx=(0,6))
+        self.search_label=label(filters,theme,"번호 · 직원",font="small")
+        self.search_label.grid(row=0,column=0,sticky="w",padx=(0,6))
         self.search_entry = entry(filters,theme,textvariable=self.keyword,width=16)
         self.search_entry.grid(row=0,column=1,sticky="ew",padx=(0,8),pady=4)
         self.search_entry.bind("<Return>",lambda _e: self.refresh())
@@ -256,6 +262,9 @@ class CardsPage(PlaceholderPage):
                             (self.reassign_button,enabled and assigned)):
             widget.state(["!disabled" if okay else "disabled"])
 
+        if self.__dict__.get("copy_uid_button") is not None:
+            allowed=item is not None and self.__dict__.get("_uid_visible",False)
+            self.copy_uid_button.state(["!disabled" if allowed else "disabled"])
         if self.__dict__.get("history_button") is not None:
             self.history_button.state(["!disabled" if item is not None else "disabled"])
         if self.__dict__.get("state_button") is not None:
@@ -265,11 +274,42 @@ class CardsPage(PlaceholderPage):
                                (self.replacement_button,incident)):
                 widget.state(["!disabled" if okay else "disabled"])
 
+    def _set_uid_visible(self, allowed):
+        self._uid_visible = allowed is True
+        if self.__dict__.get("search_label") is not None:
+            self.search_label.configure(text="UID · 번호 · 직원" if self._uid_visible else "번호 · 직원")
+
+    def copy_uid(self):
+        if not self._ready() or not self.__dict__.get("_uid_visible",False):
+            return False
+        item=self._selected_card()
+        if item is None:
+            return False
+        try:
+            uid=self.operation("uid_for_copy",item.card.card_id)
+            # Service rechecks the active session and branch on every copy.
+            if not self._ready():
+                return False
+            self.clipboard_clear()
+            self.clipboard_append(uid)
+        except AuthError:
+            self._message("관리자 세션을 확인할 수 없습니다.",DANGER)
+            return False
+        except RfidCardError as exc:
+            self._message(str(exc),DANGER)
+            return False
+        except Exception:
+            self._message("UID를 복사하지 못했습니다.",DANGER)
+            return False
+        self._message("선택한 카드 UID를 복사했습니다.",SUCCESS)
+        return True
+
     def _load(self,criteria,offset):
         if not self._ready():
             return False
         self._branch = None
         self._items = {}
+        self._set_uid_visible(False)
         self.branch_label.configure(text="")
         self.table.set_rows(())
         self._offset = self._total = 0
@@ -295,7 +335,8 @@ class CardsPage(PlaceholderPage):
         self._criteria = dict(criteria)
         self._offset,self._total = result.offset,result.total
         self._items={item.card.card_id:item for item in result.items}
-        self.table.set_rows((item.card.card_id,row_values(item)) for item in result.items)
+        self._set_uid_visible(getattr(result,"uid_visible",False))
+        self.table.set_rows((item.card.card_id,row_values(item,reveal_uid=self._uid_visible)) for item in result.items)
         for i,item in enumerate(result.items):
             self.table.tree.item(item.card.card_id,tags=("admin_odd" if i%2 else "admin_even",item.display_status))
         self._message(f"검색 결과 {result.total}장 · {result.offset//PAGE_LIMIT+1} / {max(1,(result.total+PAGE_LIMIT-1)//PAGE_LIMIT)} 페이지")
@@ -323,6 +364,9 @@ class CardsPage(PlaceholderPage):
 
     def sort_column(self,key):
         if not self._ready() or key not in {c.key for c in COLUMNS}:
+            return False
+        if key == "uid" and not self.__dict__.get("_uid_visible",False):
+            self._message("UID 정렬은 최고 관리자만 가능합니다.")
             return False
         criteria = dict(self._criteria)
         criteria.update(sort_by=key,descending=not criteria.get("descending",False)
@@ -599,6 +643,7 @@ class CardsPage(PlaceholderPage):
         if self.operation is not None:
             self._branch=None
             self._items={}
+            self._set_uid_visible(False)
             self.table.set_rows(())
             self._offset=self._total=0
             self._buttons()

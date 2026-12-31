@@ -128,23 +128,28 @@ class RfidCardRepository(CardRepository):
     }
 
     def registry(self, branch_id, *, keyword="", status=None, assigned=None, workplace=None,
-                 sort_by="number", descending=False, limit=100, offset=0):
+                 sort_by="number", descending=False, limit=100, offset=0, include_uid=True):
         """Use the existing view, not a separate interpretation of card status."""
         if type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int or not 0 <= offset <= 2**31-1:
             raise ValueError("Invalid pagination")
         if sort_by not in self.REGISTRY_SORTS or type(descending) is not bool:
             raise ValueError("Invalid registry ordering")
+        if type(include_uid) is not bool or (not include_uid and sort_by == "uid"):
+            raise ValueError("Invalid UID lookup policy")
         order = self.REGISTRY_SORTS[sort_by]
         direction = "DESC" if descending else "ASC"
         where = " WHERE v.branch_id=?"
         params = [branch_id]
         if keyword:
             # Literal substring search; '%' and '_' are not wildcard queries.
-            where += """ AND (instr(upper(v.uid),upper(?))>0
-                OR instr(lower(v.card_number),lower(?))>0
+            where += " AND ("
+            if include_uid:
+                where += "instr(upper(v.uid),upper(?))>0 OR "
+                params.append(keyword)
+            where += """instr(lower(v.card_number),lower(?))>0
                 OR instr(lower(coalesce(e.name,'')),lower(?))>0
                 OR instr(lower(coalesce(e.employee_code,'')),lower(?))>0)"""
-            params.extend([keyword]*4)
+            params.extend([keyword]*3)
         if status is not None:
             where += " AND v.card_status=?"
             params.append(status)

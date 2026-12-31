@@ -1,0 +1,40 @@
+STEP 20.15 test results
+Environment: Linux, Python 3.13.5, SQLite 3.46.1; no graphical display.
+The deployment target is Windows and Python 3.13.15 / SQLite 3.50.4 (user environment).
+No production or personal development DB was used in automated tests.
+All test DBs were temporary fixtures.
+
+Dedicated tests:
+python -m unittest discover -s tests -p "test_admin_card_uid_permissions.py" -v
+Ran 7 tests in 10.042s. OK (skipped=1).
+6 passed, 0 failures, 0 errors. Desktop Tk test skipped (no DISPLAY).
+
+RFID card regression:
+python -m unittest discover -s tests -p "test_admin_*card*.py" -v
+Ran 107 tests in 107.693s. OK (skipped=8).
+99 passed, 0 failures, 0 errors, 8 skipped.
+Includes new STEP 20.15 tests.
+
+Full regression:
+All tests discovered under tests/ (same set as unittest discover -s tests -v),
+partitioned by module into six parallel independent unittest invocations.
+Group 0: 244 tests, 23 skipped, exit 0 (146.292s)
+Group 1: 243 tests, 15 skipped, exit 0 (46.894s)
+Group 2: 243 tests, 34 skipped, exit 0 (61.877s)
+Group 3: 238 tests, 20 skipped, exit 0 (240.414s)
+Group 4: 236 tests, 32 skipped, exit 0 (151.070s)
+Group 5: 243 tests, 25 skipped, exit 0 (209.796s)
+TOTAL: 1447 tests, 1298 passed, 0 failures, 0 errors, 149 skipped.
+Skipped tests were not verified in this environment (including display/Windows-specific cases).
+Full discovery was run in module shards, not a single sequential process.
+A separate --require-gui run was not performed because the environment has no graphical display.
+
+Verified: authorized full UID (including leading zeros), normal admin masked results,
+search counts and UID sort denial, direct lookup and copy permission checks,
+expired/deactivated session and branch checks, short UID masking,
+ordinary administrator registration, status changes, reassignment, return,
+incident replacement, employee registration with card, stale conflict handling,
+audit masking, existing attendance and DB regression.
+
+Windows real GUI copy/paste, role switching and physical RFID verification remain
+for the user's desktop acceptance. Follow STEP20_15_README.md.

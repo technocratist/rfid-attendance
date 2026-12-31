@@ -57,6 +57,7 @@ class CardRegistryPage:
     total: int
     limit: int
     offset: int
+    uid_visible: bool = False
 
 
 @dataclass(frozen=True)
@@ -164,6 +165,11 @@ class CardStateError(RfidCardError):
 
 class CardAssignmentError(RfidCardError):
     pass
+
+
+class RfidCardPermissionDenied(RfidCardError):
+    def __init__(self):
+        super().__init__("전체 카드 UID 조회·검색·복사는 최고 관리자만 가능합니다.")
 
 
 class RfidCardUnavailable(RfidCardError):

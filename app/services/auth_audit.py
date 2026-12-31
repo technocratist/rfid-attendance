@@ -8,6 +8,7 @@ from contextlib import closing
 import logging
 
 from app.database.connection import get_connection
+from app.database.auth_write_gate import auth_write_gate
 from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 from app.models.audit import AuditActor
 from app.repositories.audit_repository import AuditRepository
@@ -67,7 +68,10 @@ def record_session_end(db_path, session, reason):
     """
     action = END_REASONS[reason]
     try:
-        with closing(get_connection(db_path, read_only=False)) as conn:
+        # Join the managed writer gate; the caller has already released its
+        # transaction. Bound this best-effort wait separately from DB waiting.
+        with auth_write_gate(db_path, timeout=1.0), \
+                closing(get_connection(db_path, read_only=False)) as conn:
             # Bound additional DB lock wait during logout. The shared opener
             # may still perform its existing Windows connection retry.
             conn.execute("PRAGMA busy_timeout = 1000")

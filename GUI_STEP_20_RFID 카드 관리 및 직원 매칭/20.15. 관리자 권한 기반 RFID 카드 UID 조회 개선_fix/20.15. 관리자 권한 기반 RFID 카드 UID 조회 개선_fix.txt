@@ -1,0 +1,140 @@
+python -m unittest discover -s tests -p "test_admin_*card*.py" -v
+실패.
+
+ERROR: test_concurrent_duplicate_registration_and_assignment (test_admin_card_state_integrity.StateTests.test_concurrent_duplicate_registration_and_assignment)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_card_state_integrity.py", line 292, in test_concurrent_duplicate_registration_and_assignment
+    registered=list(pool.map(register,enumerate(services)))
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 625, in result_iterator
+    yield _result_or_cancel(fs.pop())
+          ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 318, in _result_or_cancel
+    return fut.result(timeout)
+           ~~~~~~~~~~^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 453, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 402, in __get_result
+    raise self._exception
+  File "C:\Python\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_card_state_integrity.py", line 288, in register
+    return svc.register(RfidCardInput("abc" if i else " ABC ",f"00{i}"))
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\rfid_card_service.py", line 270, in register
+    with self._scope(write=True) as (cards,_assignments,_employees,session):
+         ~~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\rfid_card_service.py", line 42, in _scope
+    with self._access.authorized_connection(write=write) as (conn, session):
+         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\auth_service.py", line 676, in authorized_connection
+    with self._connection(write=write) as repo:
+         ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\auth_service.py", line 80, in _connection
+    with self._db_connection(write=write) as repo:
+         ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "C:\Python\Lib\contextlib.py", line 141, in __enter__
+    return next(self.gen)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\app\services\auth_service.py", line 155, in _db_connection
+    raise error from None
+app.models.auth.AuthUnavailable: 인증 DB 처리 실패: 파일, 권한 또는 잠금 상태를 확인하세요.
+auth_db_stage=write_entry; sqlite_errorcode=5
+
+----------------------------------------------------------------------
+Ran 104 tests in 133.481s
+
+FAILED (errors=1)
+
+수정이 필요한 문제입니다. 다행히 이번에는 이전 STEP 21 PART 4 Hotfix에서 추가한 진단 정보를 통해 실패 원인을 이전보다 명확하게 파악할 수 있었습니다.
+
+STEP 20.15에서 구현한 UID 조회 권한 자체의 오류가 아니라, 공통 인증 서비스의 SQLite 쓰기 트랜잭션 진입 과정에서 발생한 동시성 문제입니다.
+
+1. 오류 원인 분석
+auth_db_stage=write_entry
+sqlite_errorcode=5
+
+진단 정보	의미
+write_entry	쓰기 트랜잭션 진입 단계에서 실패
+sqlite_errorcode=5	SQLITE_BUSY — DB 잠금 충돌
+AuthUnavailable	인증 서비스에서 DB 예외를 변환하여 발생
+ThreadPoolExecutor	복수 스레드에서 동시 카드 등록 시도
+
+해당 테스트의 목적은 두 관리자가 동일한 UID의 RFID 카드를 동시에 등록하더라도 하나만 성공하도록 보장하는 것입니다.
+
+스레드 A (UID: ABC 등록 / 쓰기 잠금 획득)
+스레드 B (UID: ABC 등록 / 쓰기 잠금 대기)
+↓
+SQLite v8 (BEGIN IMMEDIATE)
+↓		↓
+정상 등록		SQLITE_BUSY
+
+이번 오류의 발생 가능 구조. 실제 잠금 보유 주체는 추가 진단이 필요합니다.
+
+정상적으로는 두 번째 스레드가 첫 번째 스레드의 트랜잭션 종료를 기다린 후, 중복 여부를 확인하여 DuplicateCardUID 예외를 발생시켜야 합니다.
+
+하지만 이번에는 중복 검증 단계에 도달하기 전에 DB 쓰기 진입이 실패했습니다.
+
+2. 기존 PART 4 Hotfix의 문제점
+기존 auth_service.py를 검토한 결과, 다음과 같이 구현되어 있었습니다.
+
+_AUTH_ENTRY_RETRY_DELAYS = (0.05, 0.10, 0.20)
+_AUTH_ENTRY_RETRY_WINDOW = 2.0
+
+반면 공통 SQLite 연결 설정은 다음과 같습니다.
+
+conn.execute("PRAGMA busy_timeout = 5000")
+
+설정	기존 값
+SQLite 기본 잠금 대기	5초
+인증 서비스 재시도 허용 시간	2초
+최대 재시도 횟수	3회
+재시도 사이의 누적 대기	0.35초
+
+SQLite가 기본 잠금 대기 시간인 5초를 소진하면, 인증 서비스의 2초 재시도 허용 시간을 이미 초과하게 됩니다.
+
+반대로 SQLITE_BUSY가 즉시 반복 발생하는 경우에도 3회라는 재시도 횟수를 빠르게 소진할 수 있습니다.
+
+기존 Hotfix의 재시도 정책에 보완할 부분이 있었습니다. 다만 이번 실행에서 두 경우 중 어느 쪽이 발생했는지는 기존 진단 정보만으로 확정할 수 없습니다
+
+수정 파일
+app/
+└── services/
+    └── auth_service.py
+
+tests/
+├── test_admin_auth_transaction_entry.py
+└── test_admin_card_write_contention.py
+
+README_STEP20_15_SQLITE_BUSY_HOTFIX.md
+
+다음 기능은 기존 구현을 유지했습니다.
+- RFID UID 중복 등록 방지
+- 동일 직원에 대한 카드 중복 할당 방지
+- 관리자 세션 및 권한 검증
+- 최고 관리자 UID 전체 조회 권한
+- 감사 로그 및 트랜잭션 롤백
+- Windows WAL 오류 대응 정책
+- PART 3 카드 등록 잠금 Hotfix
+업무 SQL이나 COMMIT을 재실행하지 않고, 업무 로직이 실행되기 전의 쓰기 트랜잭션 진입만 재시도하도록 수정했습니다.
+
+DB는 그대로 v8을 유지합니다. 마이그레이션은 필요하지 않습니다.
+
+// 인증 DB 트랜잭션 진입 테스트
+python -m unittest discover -s tests -p "test_admin_auth_transaction_entry.py" -v
+// 이번에 실패한 테스트 단독 실행
+python -m unittest discover -s tests -p "test_admin_card_state_integrity.py" -k test_concurrent_duplicate_registration_and_assignment -v
+// RFID 카드 관리 전체 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_*card*.py" -v
+FAIL
+// 관리자 계정 관리 회귀 테스트
+// 공통 인증 서비스를 수정했으므로 이전 STEP 21 기능도 검증해야 합니다.
+python -m unittest discover -s tests -p "test_admin_account_management.py" -v
+// 전체 프로젝트 회귀 테스트
+python -m unittest discover -s tests -v

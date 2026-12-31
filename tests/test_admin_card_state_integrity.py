@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock,patch
+import gc
 import sqlite3
 import unittest
 
@@ -288,6 +289,11 @@ class StateTests(StateFixture):
                 return svc.register(RfidCardInput("abc" if i else " ABC ",f"00{i}"))
             except DuplicateCardUID:
                 return None
+        # Collect unreachable cycles from previous desktop/Tk tests on the
+        # unittest main thread, before starting DB worker threads. Tk variable
+        # finalizers may marshal to their owning thread and stall a worker.
+        # Leave automatic GC enabled and keep the real DB race unchanged.
+        gc.collect()
         with ThreadPoolExecutor(max_workers=2) as pool:
             registered=list(pool.map(register,enumerate(services)))
         self.assertEqual(sum(x is not None for x in registered),1)
@@ -300,6 +306,11 @@ class StateTests(StateFixture):
                 return svc.assign(c.card_id,employee.employee_id)
             except CardAssignmentError:
                 return None
+        # Collect unreachable cycles from previous desktop/Tk tests on the
+        # unittest main thread, before starting DB worker threads. Tk variable
+        # finalizers may marshal to their owning thread and stall a worker.
+        # Leave automatic GC enabled and keep the real DB race unchanged.
+        gc.collect()
         with ThreadPoolExecutor(max_workers=2) as pool:
             assigned=list(pool.map(assign,zip((card,second),services)))
         self.assertEqual(sum(x is not None for x in assigned),1)
@@ -357,6 +368,11 @@ class StateTests(StateFixture):
                     expected_incident_id=incident.incident_id,expected_replacement=replacement)
             except (CardAssignmentError,RfidCardConflict):
                 return None
+        # Collect unreachable cycles from previous desktop/Tk tests on the
+        # unittest main thread, before starting DB worker threads. Tk variable
+        # finalizers may marshal to their owning thread and stall a worker.
+        # Leave automatic GC enabled and keep the real DB race unchanged.
+        gc.collect()
         with ThreadPoolExecutor(max_workers=2) as pool:
             results=list(pool.map(work,zip(services,replacements)))
         self.assertEqual(sum(x is not None for x in results),1)
