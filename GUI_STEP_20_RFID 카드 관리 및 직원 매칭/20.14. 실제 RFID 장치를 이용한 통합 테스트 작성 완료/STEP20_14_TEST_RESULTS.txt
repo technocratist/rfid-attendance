@@ -1,0 +1,61 @@
+STEP 20.14 — RFID card lifecycle / hardware acceptance checks
+Baseline: STEP20.11–20.13 with v8 schema
+Environment: Linux; Python 3.12.16; SQLite 3.55.0; no graphical DISPLAY.
+No physical RFID reader, Windows desktop, Windows EXE build or production DB
+was accessed. The user's Windows Python/SQLite versions differ.
+
+Dedicated suite (final source):
+  python -m unittest discover -s tests -p "test_admin_card_hardware_acceptance.py" -v
+  Ran 8 tests in 8.227s
+  OK — 8 passed, 0 failures, 0 errors, 0 skipped.
+  Includes all 25 ordered checkpoint states on real v8 SQLite and Service,
+  simulated HID frames, duplicate rejection, explicit actions and AUTO,
+  return/reassign, historical attendance invariance, incident/replacement,
+  shared lock, transaction failure after assignment mutation, audit filters,
+  role restrictions, reopen, fixture safety and both source EXE entry
+  v8 preflight paths. Raw storage remains compatible with reader policy.
+
+Standalone rollback probe:
+  python -m scripts.card_hardware_integration_test rollback-test
+  ROLLBACK_OK: separate disposable v8 DB.
+  Abort triggered during audit INSERT; no partial assignment/audit persisted;
+  retry succeeded after removing trigger on temporary DB.
+
+Whole discovered regression coverage:
+  Existing test modules split across 6 independent source directory copies,
+  to avoid shared runtime locks between processes.
+  Shard totals:
+      0: 219 tests, 182 passed, 37 skips
+      1: 220 tests, 190 passed, 30 skips
+      2: 218 tests, 186 passed, 32 skips
+      3: 218 tests, 201 passed, 17 skips
+      4: 225 tests, 217 passed, 7 skips, 1 failure
+      5: 224 tests, 208 passed, 16 skips
+  Separate import check: test_rich_cli_output, 1 discovery/import error.
+  Total: 1325 discovered test entries, 1184 passed, 139 skips,
+         1 failure, 1 import error.
+  A test module import error is counted as one unittest loader entry; its
+  individual tests were not executed. The whole suite cannot be declared PASS.
+  The final small audit target/action validation addition was rechecked by
+  the final dedicated suite above. No production files were modified.
+
+Known environment limitations:
+  FAIL test_packaged_cli.DeploymentTests.test_self_test_works_without_config_or_external_db
+       CLI_CONFIG_ERROR (ModuleNotFoundError), exit 11 vs expected 0.
+       Confirmed the same failure on unmodified STEP20.11–20.13 baseline.
+  ERROR test_rich_cli_output
+       ModuleNotFoundError: No module named 'rich'.
+  The existing requirements-step16.1.txt pins rich==13.9.4. Rich is absent
+  in this environment. Do not alter the CLI implementation to hide the
+  missing dependency. If needed, install the existing requirement in the
+  Windows project venv, then rerun full tests.
+  139 skipped mostly desktop GUI/display and platform-specific tests.
+  The redundant serial test run was not used as a completed test result;
+  the six independently completed module shards are the regression evidence.
+
+Windows acceptance pending:
+  - Actual USB HID reader and four physical RFID cards, 25 manual steps.
+  - Windows CLI/GUI EXE build, external v8 config --check, actual startup.
+  - Desktop admin GUI audit filters, no unexpected writes during registration.
+  - Full Windows suite, reboot / autostart / existing DB migration.
+  Follow STEP20_14_README.md.

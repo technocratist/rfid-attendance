@@ -68,21 +68,25 @@ if (Test-Path .\gui_dist) {
 .\windows\build_gui.ps1
 
 // 신규 CLI v8 DB 호환성 검사
-.\cli_dist\cli.exe --config "$cfg" --check
+.\cli_dist\cli.exe --config .\cli_config.json --check
+STARTUP_CHECK_OK mode=HID (no attendance recorded)
 // 신규 GUI v8 DB 호환성 검사
-$p = Start-Process -FilePath ".\gui_dist\attendance_gui.exe" -ArgumentList ('--config="{0}" --check' -f $cfg) -Wait -PassThru
+.\gui_dist\attendance_gui.exe --config .\cli_config.json --check
+
+$p = Start-Process -FilePath ".\gui_dist\attendance_gui.exe" -ArgumentList '--config .\cli_config.json --check' -Wait -PassThru
 
 $p.ExitCode
 
-// 관리자 GUI
-python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
-// 직원용 CLI
-.\cli_dist\cli.exe --config "$cfg"
-// 직원용 GUI
-Start-Process -FilePath ".\gui_dist\attendance_gui.exe" -ArgumentList ('--config="{0}"' -f $cfg)
+// 직원용 CLI 실행
+.\cli_dist\cli.exe --config .\cli_config.json
+// 직원용 GUI 실행
+.\gui_dist\attendance_gui.exe --config .\cli_config.json
 // 직원 GUI 자동 실행 재활성화
 .\windows\manage_gui_exe.ps1 -Action Enable
 .\windows\manage_gui_exe.ps1 -Action Start -ConfirmReady
+
+// 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
 
 7. 실제 RFID 통합 테스트 시나리오
 번호	테스트 항목	기대 결과

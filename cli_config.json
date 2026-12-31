@@ -1,6 +1,6 @@
 {
-  "db_path": "data/attendance_hardware_test.db",
-  "branch_code": "TEST-BR-001",
+  "db_path": "data/attendance_dev_test.db",
+  "branch_code": "BR",
   "device_code": "TEST-DEV-001",
   "mode": "HID",
   "log_dir": "logs",
