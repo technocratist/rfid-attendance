@@ -1,11 +1,15 @@
 """STEP 21 PART 2 — read-only attendance table and period search."""
 import tkinter as tk
+from dataclasses import replace
 
 from app.gui.attendance_table import (
     COLUMNS, COLORS, PAGE_SIZE, PERIOD_LABELS, PERIOD_CODES, PRESET_MODES,
     WORKPLACE_FILTERS, STATUS_FILTERS, SORTABLE, period_bounds, shift_period,
     choose_anchor, criteria_from_fields, sorted_criteria, page_criteria,
     fetch_page, page_text, row_values, summary_values, scope_caption, lifetime_text,
+)
+from app.gui.attendance_live_refresh import (
+    AttendanceLiveRefresh, live_status, start_live, stop_live, popup_open, replace_live_rows,
 )
 from app.gui.components import label, button, entry, combobox, panel
 from app.gui.components.date_picker import DatePicker
@@ -38,6 +42,7 @@ class AttendancePage(PlaceholderPage):
         self._page = None
         self._rows = {}
         self._query = AttendanceQueryCriteria(limit=PAGE_SIZE)
+        self._live_criteria = None
         if query_loader is None:
             super().__init__(parent, theme, spec, navigate)
             return
@@ -49,6 +54,7 @@ class AttendancePage(PlaceholderPage):
 
         current = self.today()
         self._period = period_bounds("day", current, current)
+        self._last_day = current
         self.mode = tk.StringVar(self, PERIOD_LABELS["day"])
         self.start = tk.StringVar(self, self._period.start_text)
         self.end = tk.StringVar(self, self._period.end_text)
@@ -77,47 +83,43 @@ class AttendancePage(PlaceholderPage):
         self.today_button = button(periods, "오늘", self.go_today, variant="secondary", width=5)
         self.today_button.pack(side="left")
 
-        date_row = tk.Frame(filters, bg=WHITE)
-        date_row.grid(row=1, column=0, sticky="ew", padx=8, pady=3)
-        date_row.columnconfigure(1, weight=1, uniform="dates")
-        date_row.columnconfigure(3, weight=1, uniform="dates")
-        label(date_row, theme, "근무일", bg=WHITE, font="small").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.start_picker = DatePicker(date_row, theme, self.start, title="조회 시작일",
-                                       before_open=self._open_calendar, max_date=self.today, today=self.today)
-        self.end_picker = DatePicker(date_row, theme, self.end, title="조회 종료일",
-                                     before_open=self._open_calendar, max_date=self.today, today=self.today)
-        self.start_picker.grid(row=0, column=1, sticky="ew")
-        label(date_row, theme, "~", bg=WHITE).grid(row=0, column=2, padx=5)
-        self.end_picker.grid(row=0, column=3, sticky="ew")
-        label(date_row, theme, "공란: 제한 없음", bg=WHITE, fg=MUTED, font="small").grid(
-            row=0, column=4, padx=(6, 0), sticky="w")
-
+        # All date and filter controls share the SAME grid columns. The
+        # DatePicker plus its arrow occupies the same cell as the lower input.
         fields = tk.Frame(filters, bg=WHITE)
-        fields.grid(row=2, column=0, sticky="ew", padx=8)
+        fields.grid(row=1, column=0, sticky="ew", padx=8)
         for col in (1, 3):
             fields.columnconfigure(col, weight=1, uniform="filter")
         def place(caption, widget, row, col):
             label(fields, theme, caption, bg=WHITE, font="small").grid(
                 row=row, column=col, sticky="w", pady=3, padx=(0 if col==0 else 8, 5))
             widget.grid(row=row, column=col+1, pady=3, sticky="ew")
+        self.start_picker = DatePicker(fields, theme, self.start, title="조회 시작일",
+                                       before_open=self._open_calendar, max_date=self.today, today=self.today)
+        self.end_picker = DatePicker(fields, theme, self.end, title="조회 종료일",
+                                     before_open=self._open_calendar, max_date=self.today, today=self.today)
+        place("근무일", self.start_picker, 0, 0)
+        delimiter = label(fields, theme, "~", bg=WHITE, font="small")
+        delimiter.configure(anchor="center")
+        delimiter.grid(row=0, column=2, sticky="ew", padx=(8, 5), pady=3)
+        self.end_picker.grid(row=0, column=3, pady=3, sticky="ew")
         self.name_entry = entry(fields, theme, textvariable=self.name, width=11)
         self.code_entry = entry(fields, theme, textvariable=self.code, width=9)
         self.workplace_box = combobox(fields, theme, values=WORKPLACE_FILTERS,
                                       textvariable=self.workplace, width=17)
         self.status_box = combobox(fields, theme, values=STATUS_FILTERS,
                                    textvariable=self.status, width=12)
-        place("이름", self.name_entry, 0, 0)
-        place("사번", self.code_entry, 0, 2)
-        place("소속 지점", self.workplace_box, 1, 0)
-        place("근태 상태", self.status_box, 1, 2)
+        place("이름", self.name_entry, 1, 0)
+        place("사번", self.code_entry, 1, 2)
+        place("소속 지점", self.workplace_box, 2, 0)
+        place("근태 상태", self.status_box, 2, 2)
         self.name_entry.bind("<Return>", self._enter_search)
         self.code_entry.bind("<Return>", self._enter_search)
         self.workplace_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
         self.status_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
 
         actions = tk.Frame(filters, bg=WHITE)
-        actions.grid(row=3, column=0, sticky="ew", padx=8, pady=(3, 7))
-        self.filter_note = label(actions, theme, "이름·사번 부분 일치 · KST 근무일 기준",
+        actions.grid(row=2, column=0, sticky="ew", padx=8, pady=(3, 7))
+        self.filter_note = label(actions, theme, "이름·사번 부분 일치 · KST 근무일 기준 · 날짜 공란: 제한 없음",
                                  bg=WHITE, fg=MUTED, font="small")
         self.filter_note.pack(side="left", fill="x", expand=True)
         self.reset_button = button(actions, "초기화", self.reset, variant="secondary")
@@ -156,6 +158,8 @@ class AttendancePage(PlaceholderPage):
         self.prev_button.pack(side="right", padx=(0, 4))
         self.page_label = label(bar, theme, "", font="small", fg=MUTED)
         self.page_label.pack(side="right", padx=6)
+        self.live_label = label(bar, theme, "", font="small", fg=MUTED)
+        self.live_label.pack(side="right", padx=6)
 
         self.table = DataTable(self, COLUMNS, height=6)
         # Avoid using the aggregate column widths as the window's min size;
@@ -209,6 +213,7 @@ class AttendancePage(PlaceholderPage):
             var.trace_add("write", self._date_changed)
         self._clear_results()
         self._period_buttons()
+        self._live_timer = AttendanceLiveRefresh(self, self._auto_refresh)
 
     def _enter_search(self, _event):
         self.refresh()
@@ -251,6 +256,8 @@ class AttendancePage(PlaceholderPage):
         if not self._dirty:
             self._clear_results()
         self._dirty = True
+        self._live_criteria = None
+        live_status(self, "editing")
         self._set_result("검색 조건 변경 · 조회 버튼으로 적용")
 
     def _filter_changed(self, *_args):
@@ -353,6 +360,7 @@ class AttendancePage(PlaceholderPage):
         try:
             self.authorize()
         except AuthError:
+            stop_live(self)
             self._close_calendars()
             self._clear_results()
             self._set_result("관리자 세션을 확인할 수 없습니다.", error=True)
@@ -380,7 +388,8 @@ class AttendancePage(PlaceholderPage):
         self._close_calendars()
         self._invalid()
         if self._period is not None:
-            self._set_period(self._period.mode, self._period.anchor)
+            self._roll_period()
+        self._last_day = self.today()
         try:
             scope = self.__dict__.get("_employee_scope")
             criteria = criteria_from_fields(
@@ -391,6 +400,8 @@ class AttendancePage(PlaceholderPage):
                 sort_by=self._query.sort_by, descending=self._query.descending,
                 limit=PAGE_SIZE, today=self.today())
         except AttendanceQueryValidationError as exc:
+            self._live_criteria = None
+            live_status(self, "editing")
             self._clear_results()
             self._dirty = True
             self._invalid(exc.field)
@@ -398,16 +409,64 @@ class AttendancePage(PlaceholderPage):
             return False
         return self._load(criteria)
 
-    def _load(self, criteria):
+    def _roll_period(self):
+        """Keep a current preset current across midnight; leave historical dates alone."""
+        current = self.today()
+        previous = self.__dict__.get("_last_day", current)
+        self._last_day = current
+        if self._period is None:
+            return False
+        old = self._period
+        anchor = current if current != previous and old.start <= previous <= old.end else old.anchor
+        target = period_bounds(old.mode, anchor, current)
+        if target == old:
+            return False
+        self._set_period(target.mode, target.anchor)
+        return True
+
+    def _auto_refresh(self):
         if not self._visible:
             return False
-        self._clear_results()
-        self._dirty = True
+        criteria = self.__dict__.get("_live_criteria")
+        if criteria is None:
+            return False
+        if popup_open(self):
+            try:
+                self.authorize()
+            except AuthError as exc:
+                self._close_calendars()
+                self._clear_results()
+                self._dirty = True
+                stop_live(self)
+                self._set_result(str(exc), error=True)
+                return False
+            live_status(self, "popup")
+            return False
+        if self._roll_period():
+            criteria = replace(criteria, start_date=self.start.get(), end_date=self.end.get(), offset=0)
+        return self._load(criteria, automatic=True)
+
+    def _load(self, criteria, *, automatic=False):
+        if not self._visible:
+            return False
+        old_page = self._page
+        self._live_criteria = criteria
+        if not automatic:
+            self._clear_results()
+            self._dirty = True
         try:
             applied, page = fetch_page(self.query_loader, criteria)
         except (AuthError, AttendanceQueryError) as exc:
+            self._clear_results()
+            self._dirty = True
             self._invalid(getattr(exc, "field", None))
             self._set_result(str(exc), error=True)
+            if isinstance(exc, AuthError):
+                stop_live(self)
+            else:
+                live_status(self, "error")
+            return False
+        if not self._visible:
             return False
         scope = self.__dict__.get("_employee_scope")
         if scope is not None:
@@ -415,6 +474,9 @@ class AttendancePage(PlaceholderPage):
             if (applied.employee_id != scope.employee_id or page.employee is None
                     or page.employee.employee_id != scope.employee_id or page.lifetime_statistics is None
                     or any(row.employee_id != scope.employee_id for row in page.items)):
+                self._clear_results()
+                self._dirty = True
+                stop_live(self)
                 self._set_result("직원 고정 조회 결과를 확인할 수 없습니다.", error=True)
                 return False
             self._employee_scope = page.employee
@@ -423,26 +485,36 @@ class AttendancePage(PlaceholderPage):
                 self.lifetime_label.configure(text=lifetime_text(page.lifetime_statistics))
                 self.lifetime_label.grid()
         self._query, self._page = applied, page
+        self._live_criteria = applied
         self._rows = {row.record_id: row for row in page.items}
-        self.table.set_rows((row.record_id, row_values(row)) for row in page.items)
-        for row in page.items:
-            self.table.tree.item(row.record_id, tags=(str(row.status),))
+        rows_changed = old_page is None or old_page.items != page.items or old_page.offset != page.offset
+        if automatic and rows_changed:
+            replace_live_rows(self.table, ((row.record_id, row_values(row)) for row in page.items),
+                              ((row.record_id, str(row.status)) for row in page.items))
+        elif not automatic:
+            self.table.set_rows((row.record_id, row_values(row)) for row in page.items)
+            for row in page.items:
+                self.table.tree.item(row.record_id, tags=(str(row.status),))
         values = summary_values(page.statistics)
         for key, widget in self.metrics.items():
             widget.configure(text=values[key])
         self.totals_label.configure(text=values["totals"])
         self.status_totals.configure(text=values["statuses"])
         self.confirmed_totals.configure(text=values["confirmed"])
-        self._headings()
+        if not automatic:
+            self._headings()
         self._dirty = False
         self._set_result(page_text(page))
         pages = max(1, (page.total + applied.limit - 1)//applied.limit)
         self.page_label.configure(text=f"{applied.offset//applied.limit+1}/{pages}")
         self.prev_button.state(["!disabled" if applied.offset > 0 and page.total > 0 else "disabled"])
         self.next_button.state(["!disabled" if applied.offset + applied.limit < page.total else "disabled"])
-        self.table.tree.yview_moveto(0)
+        if not automatic:
+            self.table.tree.yview_moveto(0)
         if self.__dict__.get("event_panel") is not None:
             self._related_selection()
+        start_live(self)
+        live_status(self, "ok")
         return True
 
     def turn_page(self, direction):
@@ -523,6 +595,7 @@ class AttendancePage(PlaceholderPage):
         self._active_tab="records"
         self._visible=True
         self._tab_states()
+        start_live(self)
         return self.refresh()
 
     def _apply_employee_scope(self, scope):
@@ -553,7 +626,7 @@ class AttendancePage(PlaceholderPage):
             self._syncing = False
         for widget in (self.name_entry,self.code_entry,self.workplace_box):
             widget.state(["disabled" if scope else "!disabled"])
-        self.filter_note.configure(text="직원 UUID 고정 · KST 근무일 기준" if scope else "이름·사번 부분 일치 · KST 근무일 기준")
+        self.filter_note.configure(text="직원 UUID 고정 · KST 근무일 기준 · 날짜 공란: 제한 없음" if scope else "이름·사번 부분 일치 · KST 근무일 기준 · 날짜 공란: 제한 없음")
         self._query = AttendanceQueryCriteria(limit=PAGE_SIZE,employee_id=scope.employee_id if scope else None)
         self._headings()
         self._set_period("all" if scope else "day",self.today())
@@ -569,6 +642,7 @@ class AttendancePage(PlaceholderPage):
             return False
         self._apply_employee_scope(None)
         self._visible = True
+        start_live(self)
         return self.refresh()
 
     def on_show(self):
@@ -581,10 +655,12 @@ class AttendancePage(PlaceholderPage):
             if self.__dict__.get("event_panel") is not None and self._active_tab=="events":
                 return self.event_panel.on_show()
             self._visible = True
+            start_live(self)
             return self.refresh()
 
     def _hide_records(self):
         self._visible = False
+        stop_live(self)
         if self.query_loader is not None:
             self._close_calendars()
             self._clear_results()

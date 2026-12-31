@@ -1,0 +1,103 @@
+STEP 21 PART 4.1. 출퇴근 기록 UI 정렬 및 실시간 자동 갱신
+
+1. 주요 개발 내용
+개발 항목	구현 내용	상태
+근무일 입력 정렬	이름·사번 입력란과 좌우 정렬 통일	완료
+날짜 입력 너비	시작일·종료일 동일 너비 적용	완료
+반응형 레이아웃	창 크기 변경 시 정렬 유지	완료
+실시간 출퇴근 조회	2초 간격 자동 갱신	완료
+RFID 이벤트 조회	2초 간격 자동 갱신	완료
+근태 통계 갱신	근무시간·근무일수·미퇴근 인원 갱신	완료
+조회 상태 유지	검색·필터·정렬·직원 고정 유지	완료
+타이머 관리	화면 전환·로그아웃 시 자동 갱신 중지	완료
+
+2. 근무일 입력 박스 정렬 개선
+기존에는 근무일 입력란과 이름·사번·소속 지점 입력란이 서로 다른 Tkinter Frame과 Grid로 구성되어 있어 정렬 기준이 일치하지 않았습니다.
+
+이번에는 동일한 Grid 열을 공유하도록 수정했습니다.
+
+RFID 이벤트 화면에도 동일한 정렬 개선을 적용했습니다.
+
+3. 실시간 자동 갱신 기능
+SQLite 기반의 현재 시스템에서는 Polling 방식을 채택했습니다.
+
+직원용 RFID CLI / GUI (카드 태그 및 출퇴근 처리)
+↓
+SQLite DB (출퇴근 기록 트랜잭션 COMMIT)
+↓ 2초 간격 조회
+관리자 GUI (출퇴근 기록 및 근태 통계 자동 갱신)
+
+별도의 웹 서버나 WebSocket을 도입하지 않고도 직원용 프로그램과 관리자 프로그램이 동일한 SQLite DB를 참조하면 자동으로 출퇴근 기록을 확인할 수 있습니다.
+
+자동 갱신 동작 정책
+상황	동작
+직원 출근 태그	출근 기록 및 미퇴근 상태 자동 표시
+직원 퇴근 태그	퇴근 시각 및 근무시간 자동 갱신
+신규 RFID 이벤트 발생	이벤트 목록 자동 갱신
+DB 기록 변경 없음	테이블 재생성 방지
+직원 고정 조회 중	선택된 직원 조건 유지
+테이블 정렬 중	정렬 조건 유지
+스크롤 및 행 선택	가능한 범위에서 현재 위치 유지
+달력·RFID 상세 팝업 열림	화면 갱신 일시 중지
+팝업 종료	자동 갱신 재개
+다른 메뉴 이동	자동 갱신 중지
+출퇴근 기록 화면 재진입	자동 갱신 재개
+세션 만료·로그아웃	자동 갱신 중지
+자정 경과	현재 기간 조회 시 새 날짜 반영
+
+자동 갱신에는 Tkinter의 after()를 사용했습니다.
+
+새로운 출퇴근 기록은 정상적인 환경에서 약 2초 이내에 조회되며, 실제 반영 시간에는 DB 조회 및 GUI 처리 시간이 추가될 수 있습니다.
+
+조회 / 새로고침 버튼은 기존처럼 유지합니다. 새로운 검색 조건을 직접 입력했을 때 적용하는 용도로도 사용할 수 있습니다.
+
+또한 자동 갱신을 관리자 활동으로 간주하지 않으므로 기존 15분 자동 로그아웃 정책도 유지됩니다.
+
+4. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   └── gui/
+│       ├── attendance_live_refresh.py   # 신규
+│       └── pages/
+│           ├── attendance.py           # 수정
+│           └── attendance_events.py    # 수정
+├── tests/
+│   └── test_admin_attendance_live_refresh.py
+├── STEP21_PART4_LIVE_REFRESH_README.md
+└── STEP21_PART4_LIVE_REFRESH_TEST_RESULTS.txt
+
+DB 및 기존 프로그램 영향
+항목	변경 여부
+SQLite v8 스키마	변경 없음
+attendance.db	변경 없음
+attendance_dev_test.db	변경 없음
+AttendanceService	변경 없음
+Repository	변경 없음
+WAL 설정	변경 없음
+관리자 인증 Hotfix	기존 상태 유지
+직원용 CLI·GUI EXE 재빌드	불필요
+추가 패키지 설치	불필요
+
+// 단일
+python -m unittest discover -s tests -p "test_admin_attendance_live_refresh.py" -v
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+// 전체 프로젝트 회귀
+python -m unittest discover -s tests -v
+
+// 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+직원용 출퇴근 CLI 또는 GUI도 동일한 attendance_dev_test.db를 참조하도록 실행합니다.
+번호	테스트 항목	기대 결과
+01	출퇴근 기록 화면 진입	근무일 박스 정렬 정상
+02	창 최대화 및 크기 조정	정렬 유지
+03	직원 출근 태그	자동으로 출근 기록 표시
+04	직원 퇴근 태그	자동으로 퇴근 및 근무시간 표시
+05	직원별 고정 조회	해당 직원의 기록만 자동 갱신
+06	RFID 이벤트 탭 조회	신규 이벤트 자동 반영
+07	행 선택 후 자동 갱신	기존 선택 상태 유지
+08	다른 메뉴로 이동 후 복귀	자동 갱신 정상 재개
+09	관리자 로그아웃	자동 갱신 중지
+10	관리자 세션 만료	자동 로그아웃 정상 동작
+
+git commit -m "feat(admin): align attendance date filters and auto-refresh live attendance records"

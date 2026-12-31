@@ -1,0 +1,35 @@
+STEP 21 PART 4.1 — 근무일 입력 정렬 및 자동 갱신 테스트 결과
+
+Linux / Python 3.13.5 / SQLite 3.46.1 / Rich 13.9.4
+기준: STEP 21 PART 4 + 인증 트랜잭션 진입 hotfix + 본 패치
+전체 unittest 발견 범위를 6개 그룹으로 분할 실행.
+
+그룹 | 전체 | 통과 | 실패 | 오류 | Skip | 경과(초)
+1 | 244 | 221 | 0 | 0 | 23 | 126.788
+2 | 243 | 229 | 0 | 0 | 14 | 100.466
+3 | 238 | 204 | 0 | 0 | 34 | 82.766
+4 | 236 | 216 | 0 | 0 | 20 | 220.446
+5 | 236 | 204 | 0 | 0 | 32 | 106.473
+6 | 243 | 218 | 0 | 0 | 25 | 113.072
+합계 | 1440 | 1292 | 0 | 0 | 148
+
+Skip 사유:
+- 1건: Build Windows GUI EXE first
+- 3건: GUI display unavailable
+- 32건: No graphical DISPLAY available
+- 39건: No graphical display
+- 60건: No graphical display: no display name and no $DISPLAY environment variable
+- 1건: No usable graphical display
+- 10건: No usable graphical display (TclError)
+- 1건: Windows PowerShell required
+- 1건: no display name and no $DISPLAY environment variable
+
+별도 전용 테스트 (전체 회귀에 포함, 합산하지 않음):
+15건 / 통과 13건 / Skip 2건 / 실패·오류 0건
+GUI 없는 환경에서 실행 가능한 테스트 전부 통과.
+실제 출퇴근 Service의 CHECK_IN/CHECK_OUT을 별도 SQLite 연결로 수행하고 자동 갱신 결과, 조회 상태, 통계 확인.
+실제 Tk 타이머 및 날짜 입력 열 위치/너비 검증은 그래픽 디스플레이가 필요하여 Skip.
+실제 Windows GUI, 물리 USB RFID, 직원용 EXE 재실행은 수행할 수 없었습니다.
+이전 관리자 동시 비활성화 회귀 테스트도 통과.
+초기 전용 테스트 1건은 예제 RFID 이벤트의 날짜가 조회 날짜와 불일치하여 실패. 테스트 fixture 날짜 정정 후 전용/전체 회귀 재실행 통과.
+SQLite 스키마 v8 유지. 실제 사용자 DB 직접 변경 없음.
