@@ -1,0 +1,188 @@
+STEP 20.1 ~ 20.2. RFID 카드 Repository 및 Service 개발
+
+기존 STEP 19.20까지 개발된 직원 관리 시스템과 SQLite v7 스키마를 기반으로 RFID 카드 관리의 핵심 기능을 구현했습니다.
+
+이번 단계에서는 GUI 및 실제 RFID 리더기를 사용하지 않고도 Python 코드만으로 카드 등록·조회·수정·할당·회수·재할당이 가능하도록 구성했습니다.
+
+1. 주요 개발 내용
+STEP	개발 항목	구현 내용	상태
+20.1	RfidCardRepository	카드 등록·조회·수정·상태 관리	완료
+20.1	CardAssignmentRepository	현재 할당 조회·회수·과거 할당 이력 조회	완료
+20.1	기존 DB 구조 검증	테이블·인덱스·트리거·VIEW 검증	완료
+20.2	RfidCardService	카드 관리 비즈니스 로직	완료
+20.2	UID 유효성 검증	선행 0 보존·중복 UID 등록 방지	완료
+20.2	직원 상태 검증	휴직·퇴직·삭제 직원 할당 차단	완료
+20.2	카드 중복 할당 방지	카드별·직원별 활성 할당 최대 1건	완료
+20.2	트랜잭션 관리	할당·회수·재할당·감사 로그 원자적 처리	완료
+20.2	관리자 세션 검증	인증 상태 및 작업 지점 제한	완료
+20.2	단위 및 연동 테스트	정상·예외·동시성·롤백 테스트	완료
+
+2. 전체 시스템 구조
+관리자 GUI (STEP 20.3 이후 연동 예정)
+↓
+RfidCardService (UID 검증 · 권한 검증 · 상태 관리 · 트랜잭션)
+↓
+RfidCardRepository (카드 정보 관리)
+CardAssignmentRepository (카드 할당 이력 관리)
+EmployeeRepository (기존 직원 정보 검증)
+AuditService (관리자 작업 이력 기록)
+↓
+SQLite v7 (rfid_cards · card_assignments · employees · audit_logs)
+
+기존 직원용 CLI·GUI가 사용하는 CardRepository, AssignmentRepository, AttendanceService의 동작 및 호출 방식은 그대로 유지합니다.
+
+3. DB 구조 검토 및 변경 사항
+DB 마이그레이션은 필요하지 않습니다.
+
+기존 SQLite v7 스키마만으로 이번 단계의 카드 관리 기능을 구현할 수 있습니다.
+
+기존 DB 객체	활용 목적
+rfid_cards	물리적 카드 기본 정보
+card_assignments	직원별 카드 지급·회수 이력
+employees	직원 식별 및 재직 상태 검증
+admin_users	카드 관리 작업 수행자
+audit_logs	카드 관리 변경 이력
+attendance_events	실제 RFID 태그 기록
+attendance_records	기존 직원 출퇴근 기록
+v_card_registry	전체 카드 명부 조회
+
+기존 데이터베이스 제약 조건
+제약 조건	역할
+UNIQUE(branch_id, uid)	동일 지점 내 UID 중복 등록 방지
+uq_card_live_number	사용 중인 카드 관리 번호 중복 방지
+uq_assignment_active_card	동일 카드의 복수 직원 할당 방지
+uq_assignment_active_employee	직원별 복수 카드 할당 방지
+cards_identity_no_update	카드 UID 및 소속 지점 변경 차단
+assignment_identity_no_update	종료된 카드 할당 이력 변경 차단
+assignment_valid_insert	유효하지 않은 할당 및 할당 기간 중복 차단
+
+따라서 운영용 attendance.db 및 개발용 attendance_dev_test.db 모두 기존 v7 상태를 유지하시면 됩니다.
+
+4. 카드 상태 관리
+현재 DB에 이미 정의된 상태값을 사용합니다.
+
+DB 상태값	표시 명칭	신규 할당	출퇴근 처리
+ENABLED	사용 가능	가능	유효한 직원 할당 시 가능
+DISABLED	비활성	불가	불가
+LOST	분실	불가	불가
+RETIRED	폐기	불가	불가
+
+당초 명세의 ACTIVE, INACTIVE는 기존 ENABLED, DISABLED에 대응합니다.
+
+파손(DAMAGED)과 불량(DEFECTIVE) 상태의 독립적인 저장 및 대체 카드 발급 정책은 예정대로 STEP 20.8~20.10에서 다루겠습니다.
+
+5. 카드 재할당 및 기존 기록 보존
+예를 들어 카드 관리 번호 001을 직원 A에게 지급했다가 직원 B에게 재할당하는 경우입니다.
+
+재할당 시 기존 card_assignments 레코드의 직원 정보를 덮어쓰지 않습니다. 이전 할당을 종료하고 신규 할당 레코드를 생성하기 때문에, 과거 직원의 출퇴근 기록은 영향을 받지 않습니다.
+
+만약 새로운 할당이나 감사 로그 저장 과정에서 오류가 발생하면 기존 할당의 종료까지 모두 롤백합니다.
+
+또한 미종료 근무가 있는 직원의 일반적인 카드 회수·재할당·비활성화는 차단하도록 했습니다. 실제 분실 상황의 긴급 사용 차단과 예외 처리 정책은 후속 단계에서 별도로 개발할 필요가 있습니다.
+
+6. 주요 Service API
+
+메서드	역할
+register()	신규 RFID 카드 등록
+get()	카드 UUID 기반 조회
+get_by_uid()	물리적 UID 기반 조회
+get_by_number()	카드 관리 번호 기반 조회
+search()	전체 카드 조회·검색·필터링
+update()	카드 관리 번호 수정
+set_status()	카드 상태 변경
+assign()	직원에게 카드 할당
+current_assignment()	카드의 현재 할당 조회
+current_for_employee()	직원의 현재 카드 조회
+revoke()	카드 회수
+reassign()	카드 재할당
+history()	카드별·직원별 할당 이력 조회
+
+카드 관리는 기존 관리자 인증 세션을 통하여 수행하며, 카드 관리 Service에서 처리 관리자 ID와 작업 지점을 자동으로 확인합니다.
+
+// Python 기반 카드 관리 데모
+// 이 명령어는 기존 DB를 사용하지 않습니다.
+// 별도의 임시 SQLite v7 DB와 가상 관리자·직원·카드를 사용하고, 테스트가 종료되면 임시 DB를 제거합니다.
+python -m scripts.demo_rfid_card_core
+
+REGISTER: 001 UID=0009062148 status=ENABLED
+ASSIGN: 001 / [할당 UUID]
+UPDATE: 009
+REASSIGN: 002 / [신규 할당 UUID]
+REVOKE: no active assignment: True
+REGISTRY: 1 card(s) / AVAILABLE
+HISTORY: 2 assignment(s)
+DEMO_OK: temporary test DB removed; existing project DB files were not used.
+
+9. 프로젝트 구조
+RFID_Attendance_Agent/
+├── app/
+│   ├── database/
+│   │   └── schema_versions.py            # 수정
+│   ├── models/
+│   │   └── rfid_card.py                   # 신규
+│   ├── repositories/
+│   │   ├── card_repository.py            # 확장
+│   │   └── assignment_repository.py      # 확장
+│   └── services/
+│       ├── rfid_card_policy.py           # 신규
+│       └── rfid_card_service.py          # 신규
+├── scripts/
+│   └── demo_rfid_card_core.py            # 신규
+├── tests/
+│   └── test_admin_rfid_card_core.py      # 신규
+├── STEP20_01_02_README.md
+└── STEP20_01_02_TEST_RESULTS.txt
+
+- DB 마이그레이션 불필요
+- 기존 DB 데이터 변경 없음
+- 추가 패키지 설치 불필요
+- 기존 직원용 CLI·GUI 유지
+
+
+// 20.1~20.2 단일 테스트
+python -m unittest discover -s tests -p "test_admin_rfid_card_core.py" -v
+// 관리자 프로그램 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+
+-----FAIL
+
+ERROR: test_concurrent_assignments_must_have_one_winner (test_admin_rfid_card_core.ServiceTests.test_concurrent_assignments_must_have_one_winner)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_rfid_card_core.py", line 375, in test_concurrent_assignments_must_have_one_winner
+    outcomes=list(executor.map(work,(a.employee_id,b.employee_id)))
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 625, in result_iterator
+    yield _result_or_cancel(fs.pop())
+          ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 318, in _result_or_cancel
+    return fut.result(timeout)
+           ~~~~~~~~~~^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 460, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 402, in __get_result
+    raise self._exception
+  File "C:\Python\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_rfid_card_core.py", line 369, in work
+    barrier.wait(timeout=10)
+    ~~~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\Python\Lib\threading.py", line 730, in wait
+    self._wait(timeout)
+    ~~~~~~~~~~^^^^^^^^^
+  File "C:\Python\Lib\threading.py", line 768, in _wait
+    raise BrokenBarrierError
+threading.BrokenBarrierError
+
+----------------------------------------------------------------------
+Ran 770 tests in 674.722s
+
+FAILED (errors=1)
+
+
+
+
+// 전체 프로젝트
+python -m unittest discover -s tests -v
+
+git commit -m "feat(rfid): add authenticated card repositories and assignment service"

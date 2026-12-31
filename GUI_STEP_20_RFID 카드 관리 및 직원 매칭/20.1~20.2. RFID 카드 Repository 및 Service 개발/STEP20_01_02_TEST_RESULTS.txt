@@ -1,0 +1,81 @@
+STEP 20.1~20.2 RFID 카드 Repository 및 Service 테스트 결과
+실행일: 2026-12-30 (KST)
+환경: Linux / Python 3.12.16 / SQLite 3.55.0 / Rich 13.9.4
+기존 설치 Rich 13.9.4 사용을 위해 PYTHONPATH=/usr/lib/python3/dist-packages 설정.
+실제 화면 디스플레이, Windows EXE 및 물리 RFID 장치 없음.
+기준: STEP 19.20 패치까지 재구성된 소스 트리.
+기존 STEP19.20 테스트 ZIP 내 파일 일치 및 기존 스키마 SQL 변경 없음 확인.
+
+범위                                   전체   성공   실패/오류   Skip
+STEP 20.1~20.2 전용                      20     20        0         0
+관리자 GUI 관련 (전체 결과에서 집계)        770    651        0       119
+전체 회귀 테스트                        1260   1128        0       132
+
+전체 테스트 시간: 376.446초. OK (skipped=132)
+관리자 GUI 범위는 scripts.run_admin_gui_tests의 발견 패턴과 같은 모듈을
+전체 프로젝트 테스트 결과에서 집계한 것으로 별도 Windows --require-gui 실행은 아님.
+추가 수동 호환성 확인: SQLite schema v4/v5/v6 임시 DB에서 등록 및 조회/명부 smoke test 통과.
+실제 DB를 사용하지 않는 전체 카드 관리 데모: 통과.
+물리 RFID 장치는 사용하지 않았으며 기존 AttendanceService에 가상 HID 입력으로 검증.
+사용자의 운영 DB/개발 DB는 열거나 수정하지 않음.
+
+[Skip 사유]
+46: skipped 'No graphical display: no display name and no $DISPLAY environment variable'
+37: skipped 'No graphical display'
+32: skipped 'No graphical DISPLAY available'
+3: skipped 'GUI display unavailable'
+1: skipped 'no display name and no $DISPLAY environment variable'
+10: skipped 'No usable graphical display (TclError)'
+1: skipped 'No usable graphical display'
+1: skipped 'Build Windows GUI EXE first'
+1: skipped 'Windows PowerShell required'
+
+[STEP 20.1/2 단일 테스트]
+test_existing_db_unique_and_immutable_history_guards (test_admin_rfid_card_core.RepositoryTests.test_existing_db_unique_and_immutable_history_guards) ... ok
+test_existing_schema_and_transaction_owned_insert_update_return (test_admin_rfid_card_core.RepositoryTests.test_existing_schema_and_transaction_owned_insert_update_return) ... ok
+test_missing_guard_rejects_admin_operations (test_admin_rfid_card_core.RepositoryTests.test_missing_guard_rejects_admin_operations) ... ok
+test_assign_revoke_reassign_history_and_attendance_preserved (test_admin_rfid_card_core.ServiceTests.test_assign_revoke_reassign_history_and_attendance_preserved) ... ok
+test_audit_actor_fixed_events_no_uid_or_free_text (test_admin_rfid_card_core.ServiceTests.test_audit_actor_fixed_events_no_uid_or_free_text) ... ok
+test_branch_isolation_and_session_expiry (test_admin_rfid_card_core.ServiceTests.test_branch_isolation_and_session_expiry) ... ok
+test_clock_rollback_cannot_break_history (test_admin_rfid_card_core.ServiceTests.test_clock_rollback_cannot_break_history) ... ok
+test_concurrent_assignments_must_have_one_winner (test_admin_rfid_card_core.ServiceTests.test_concurrent_assignments_must_have_one_winner) ... ok
+test_deleted_employee_history_stays_visible (test_admin_rfid_card_core.ServiceTests.test_deleted_employee_history_stays_visible) ... ok
+test_duplicate_assignments_employee_state_and_stale_revoke (test_admin_rfid_card_core.ServiceTests.test_duplicate_assignments_employee_state_and_stale_revoke) ... ok
+test_invalid_queries_and_reason_leave_state_unchanged (test_admin_rfid_card_core.ServiceTests.test_invalid_queries_and_reason_leave_state_unchanged) ... ok
+test_legacy_noncanonical_uid_not_double_registered (test_admin_rfid_card_core.ServiceTests.test_legacy_noncanonical_uid_not_double_registered) ... ok
+test_open_attendance_blocks_return_reassign_and_disable (test_admin_rfid_card_core.ServiceTests.test_open_attendance_blocks_return_reassign_and_disable) ... ok
+test_reassignment_second_audit_failure_rolls_back_everything (test_admin_rfid_card_core.ServiceTests.test_reassignment_second_audit_failure_rolls_back_everything) ... ok
+test_register_lookup_update_noop_and_duplicate (test_admin_rfid_card_core.ServiceTests.test_register_lookup_update_noop_and_duplicate) ... ok
+test_registration_audit_failure_rolls_back (test_admin_rfid_card_core.ServiceTests.test_registration_audit_failure_rolls_back) ... ok
+test_registry_filters_and_history_pagination (test_admin_rfid_card_core.ServiceTests.test_registry_filters_and_history_pagination) ... ok
+test_status_disable_restore_and_lost_number_reuse (test_admin_rfid_card_core.ServiceTests.test_status_disable_restore_and_lost_number_reuse) ... ok
+test_invalid_uids (test_admin_rfid_card_core.UIDTests.test_invalid_uids) ... ok
+test_reader_parity_and_leading_zeros (test_admin_rfid_card_core.UIDTests.test_reader_parity_and_leading_zeros) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 13.564s
+
+OK
+
+[실제 DB 무변경 데모]
+REGISTER: 001 UID=0009062148 status=ENABLED
+ASSIGN: 001 / 6a90db26-a4f0-40eb-9705-acdf441b5854
+UPDATE: 009
+REASSIGN: 002 / 7376244b-a768-41a5-a064-2d05f251228e
+REVOKE: no active assignment: True
+REGISTRY: 1 card(s) / AVAILABLE
+HISTORY: 2 assignment(s)
+DEMO_OK: temporary test DB removed; existing project DB files were not used.
+
+[전체 회귀 테스트 최종 표시]
+----------------------------------------------------------------------
+Ran 1260 tests in 376.446s
+
+OK (skipped=132)
+MIGRATION_CHECK_OK schema=2 employees=0 (no migration)
+MIGRATION_OK schema=3 employees=0
+PRE_MIGRATION_BACKUP=/tmp/rfid-step19-sltzeo5q/fixture.pre_v3_20261230T120413_37d869e2.db
+ALREADY_MIGRATED schema=3 employees=0
+RECOVERY_CHECK_OK: 무결성 및 단말 검사 완료. 이전 태그는 자동 재입력하지 않습니다.
+GUI 비정상 종료 · 1초 후 재실행 (버튼 선택 초기화)
+STARTUP_CHECK_OK mode=HID (no attendance recorded)

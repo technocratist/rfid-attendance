@@ -1,0 +1,241 @@
+// 관리자 프로그램 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+
+-----FAIL
+
+ERROR: test_concurrent_assignments_must_have_one_winner (test_admin_rfid_card_core.ServiceTests.test_concurrent_assignments_must_have_one_winner)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_rfid_card_core.py", line 375, in test_concurrent_assignments_must_have_one_winner
+    outcomes=list(executor.map(work,(a.employee_id,b.employee_id)))
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 625, in result_iterator
+    yield _result_or_cancel(fs.pop())
+          ~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 318, in _result_or_cancel
+    return fut.result(timeout)
+           ~~~~~~~~~~^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 460, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 402, in __get_result
+    raise self._exception
+  File "C:\Python\Lib\concurrent\futures\thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_rfid_card_core.py", line 369, in work
+    barrier.wait(timeout=10)
+    ~~~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\Python\Lib\threading.py", line 730, in wait
+    self._wait(timeout)
+    ~~~~~~~~~~^^^^^^^^^
+  File "C:\Python\Lib\threading.py", line 768, in _wait
+    raise BrokenBarrierError
+threading.BrokenBarrierError
+
+----------------------------------------------------------------------
+Ran 770 tests in 674.722s
+
+FAILED (errors=1)
+
+
+STEP 20. 동시성 테스트 오류 분석
+결론부터 말씀드리면, 수정이 필요한 문제입니다. 다만 현재 오류는 RFID 카드 중복 할당 로직 자체의 결함이라기보다 동시성 테스트 코드의 문제일 가능성이 높습니다.
+
+이번 오류는 AssertionError가 아닙니다.
+
+카드 할당 결과가 기대값과 달라서 실패한 것이 아니라, 테스트가 검증 단계에 정상적으로 도달하지 못하고 예외가 발생한 것입니다.
+
+
+2. 문제가 발생한 소스 코드
+파일: tests/test_admin_rfid_card_core.py
+
+위치: 363~378번째 줄
+
+실제로 작성된 테스트 코드입니다.
+
+def test_concurrent_assignments_must_have_one_winner(self):
+    a = self.employee()
+    b = self.employee("002")
+    c = self.card()
+    barrier = Barrier(2)
+
+    def work(employee_id):
+        auth = self.auth()
+        service = RfidCardService(
+            AdminSessionAccess(
+                auth, auth.login("owner", PASSWORD)
+            )
+        )
+
+        barrier.wait(timeout=10)  # 오류 발생 지점
+
+        try:
+            return service.assign(c.card_id, employee_id)
+        except CardAssignmentError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(
+            executor.map(work, (a.employee_id, b.employee_id))
+        )
+
+    self.assertEqual(sum(x is not None for x in outcomes), 1)
+    self.assertEqual(self.cards.history(card_id=c.card_id).total, 1)
+    self.integrity()
+
+
+3. BrokenBarrierError 발생 원리
+Barrier(2)는 두 스레드가 모두 특정 지점에 도달할 때까지 대기시키는 동기화 객체입니다.
+
+Thread A (직원 A에게 할당)
+→ 관리자 인증 완료
+→ Barrier 도착
+
+Thread B (직원 B에게 할당)
+→ 관리자 인증 지연 또는 실패
+→ Barrier 미도착
+
+↓
+
+Barrier(2) (두 스레드 모두 도착해야 다음 단계로 진행)
+10초 대기 제한 초과 가능
+
+↓
+
+BrokenBarrierError (카드 할당 동시성 검증 중단)
+
+문제는 barrier.wait() 이전에 관리자 로그인 과정이 포함되어 있다는 점입니다.
+
+따라서 한 스레드의 로그인이나 초기화가 지연되거나 예외가 발생하면, 다른 스레드가 10초 동안 기다리다가 오류를 발생시킵니다.
+
+4. 실제 서비스 코드에도 문제가 있는가?
+STEP 20.3~20.5의 app/services/rfid_card_service.py를 확인한 결과, 카드 중복 할당 방지 로직은 이미 구현되어 있습니다.
+
+def assign(self, card_id, employee_id):
+    with self._scope(write=True) as (
+        cards, assignments, employees, session
+    ):
+        branch = session.branch_id
+        card = self._card(cards, branch, card_id)
+
+        if assignments.current_for_card(
+            branch, card.card_id
+        ) is not None:
+            raise CardAssignmentError(
+                "이미 직원에게 할당된 카드입니다."
+            )
+
+        # 이하 할당 처리
+
+DB 계층에도 다음과 같은 무결성 보호 장치가 마련되어 있습니다.
+
+보호 장치	역할
+Service 중복 검사	이미 할당된 카드의 재할당 차단
+BEGIN IMMEDIATE	SQLite 쓰기 트랜잭션 직렬화
+uq_assignment_active_card	동일 카드의 복수 직원 동시 할당 방지
+uq_assignment_active_employee	동일 직원의 복수 카드 동시 할당 방지
+Transaction Rollback	처리 중 오류 발생 시 변경사항 취소
+
+특히 DB의 부분 고유 인덱스(Partial Unique Index)가 최종적인 데이터 무결성 보호 장치로 작동하도록 설계되어 있습니다.
+
+기존 STEP 20.1~20.2와 STEP 20.3~20.5의 테스트 결과 보고서에서도 해당 동시성 테스트가 통과한 기록을 확인했습니다.
+
+따라서 간헐적으로 실패하는 Flaky Test(비결정적 테스트) 일 가능성이 높습니다.
+
+
+5. 권장 수정 방법
+단순하게 다음처럼 대기 시간을 늘리는 방법도 있습니다.
+barrier.wait(timeout=60)
+
+하지만 이는 근본적인 해결책이 아닙니다.
+
+이번 테스트의 목적은 관리자 로그인의 동시성 검증이 아니라 RFID 카드 할당의 동시성 검증이기 때문입니다.
+
+관리자 인증 과정은 사전에 수행하고, 카드 할당 작업만 병렬 실행하도록 테스트를 수정하는 것이 적절합니다.
+
+
+수정 권장 코드
+tests/test_admin_rfid_card_core.py의 해당 메서드를 다음과 같이 변경합니다.
+
+def test_concurrent_assignments_must_have_one_winner(self):
+    a = self.employee()
+    b = self.employee("002")
+    c = self.card()
+
+    barrier = Barrier(2, timeout=30)
+
+    # 관리자 인증을 사전에 수행
+    def create_service():
+        auth = self.auth()
+        session = auth.login("owner", PASSWORD)
+
+        return RfidCardService(
+            AdminSessionAccess(auth, session)
+        )
+
+    service_a = create_service()
+    service_b = create_service()
+
+    # 카드 할당 작업만 동시 실행
+    def work(service, employee_id):
+        barrier.wait()
+
+        try:
+            return service.assign(c.card_id, employee_id)
+        except CardAssignmentError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        future_a = executor.submit(
+            work, service_a, a.employee_id
+        )
+        future_b = executor.submit(
+            work, service_b, b.employee_id
+        )
+
+        outcomes = [
+            future_a.result(),
+            future_b.result()
+        ]
+
+    self.assertEqual(
+        sum(x is not None for x in outcomes), 1
+    )
+
+    self.assertEqual(
+        self.cards.history(card_id=c.card_id).total, 1
+    )
+
+    self.integrity()
+
+변경 전후 비교
+항목	기존	수정
+관리자 로그인	병렬	사전 순차 처리
+카드 할당	병렬	병렬
+Barrier 대기 제한	10초	30초
+인증 오류 식별	간접적으로 발생 가능	직접 발생
+중복 할당 검증	유지	유지
+DB 무결성 검증	유지	유지
+운영 서비스 코드 변경	없음	없음
+두 스레드에 독립적인 인증 서비스 객체를 제공하면서 불필요한 인증 경쟁을 제거하는 방식입니다.
+
+
+// RFID 코어 전체 테스트
+python -m unittest discover -s tests -p "test_admin_rfid_card_core.py" -v
+// GUI 회귀 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+
+
+7. 최종 판단
+점검 항목	판단
+RFID 리더기 결함	이번 오류와 무관
+GUI 구현 결함	이번 오류와 무관
+카드 중복 할당 로직 결함	현재 증거 없음
+DB 무결성 결함	현재 증거 없음
+동시성 테스트 설계 결함	가능성 높음
+테스트 코드 수정	권장
+운영 코드 수정	현시점에서 불필요
+
+STEP 20.3~20.5를 재개발할 필요는 없어 보입니다. STEP 20.1~20.2에서 작성한 동시성 테스트 메서드 하나를 우선 수정하고 검증하는 것이 적절합니다.
+
+다만 사용자님의 Windows 환경에서 해당 오류를 직접 재현하거나 위 수정안을 실행 검증하지는 않았습니다. 원본 소스 분석에 따른 수정 제안이며, 인증 단계의 정확한 지연 원인은 추가 테스트를 통해 확정해야 합니다.
+

@@ -1,0 +1,117 @@
+"""RFID 카드 지급 관계 조회 Repository."""
+
+import sqlite3
+
+
+class AssignmentRepository:
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def get_active_assignment(
+        self, branch_id: str, card_id: str
+    ) -> sqlite3.Row | None:
+        """종료되지 않은 카드 지급 이력을 조회한다."""
+
+        # returned_at IS NULL: 지급 관계가 종료되지 않음.
+        # 기존 부분 고유 인덱스에 의해 해당 카드의 활성 지급은 최대 1건.
+        # assigned_at이 태그 시각보다 뒤인지 등은 Service에서 판정한다.
+        cursor = self.conn.execute(
+            """
+            SELECT assignment_id, branch_id, card_id, employee_id,
+                   assigned_at, returned_at, assigned_by,
+                   returned_by, return_reason
+            FROM card_assignments
+            WHERE branch_id = ?
+              AND card_id = ?
+              AND returned_at IS NULL
+            """,
+            (branch_id, card_id),
+        )
+        return cursor.fetchone()
+
+    def get_active_assignment_by_employee(
+        self, branch_id: str, employee_id: str
+    ) -> sqlite3.Row | None:
+        """직원에게 현재 지급 관계가 열려 있는 카드 조회."""
+        cursor = self.conn.execute(
+            """
+            SELECT assignment_id, branch_id, card_id, employee_id,
+                   assigned_at, returned_at, assigned_by,
+                   returned_by, return_reason
+            FROM card_assignments
+            WHERE branch_id = ?
+              AND employee_id = ?
+              AND returned_at IS NULL
+            """,
+            (branch_id, employee_id),
+        )
+        return cursor.fetchone()
+
+
+# Legacy AttendanceService methods continue to return sqlite3.Row as before.
+from app.models.rfid_card import CardAssignment, CardAssignmentPage, RfidCardConflict
+
+
+class CardAssignmentRepository(AssignmentRepository):
+    """Historical assignments are append-only except one controlled return."""
+
+    @staticmethod
+    def _record(row):
+        return None if row is None else CardAssignment(**dict(row))
+
+    def get(self, branch_id, assignment_id):
+        return self._record(self.conn.execute("""SELECT assignment_id,branch_id,card_id,employee_id,
+            assigned_at,returned_at,assigned_by,returned_by,return_reason FROM card_assignments
+            WHERE branch_id=? AND assignment_id=?""", (branch_id,assignment_id)).fetchone())
+
+    def current_for_card(self, branch_id, card_id):
+        return self._record(self.get_active_assignment(branch_id,card_id))
+
+    def current_for_employee(self, branch_id, employee_id):
+        return self._record(self.get_active_assignment_by_employee(branch_id,employee_id))
+
+    def history(self, branch_id, *, card_id=None, employee_id=None, limit=100, offset=0):
+        if type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int or not 0 <= offset <= 2**31-1:
+            raise ValueError("Invalid pagination")
+        if card_id is None and employee_id is None:
+            raise ValueError("History requires a card or employee")
+        where = " WHERE branch_id=?"
+        params = [branch_id]
+        for column,value in (("card_id",card_id),("employee_id",employee_id)):
+            if value is not None:
+                where += " AND " + column + "=?"
+                params.append(value)
+        total = self.conn.execute("SELECT count(*) FROM card_assignments"+where,params).fetchone()[0]
+        rows = self.conn.execute("""SELECT assignment_id,branch_id,card_id,employee_id,
+            assigned_at,returned_at,assigned_by,returned_by,return_reason FROM card_assignments""" + where +
+            " ORDER BY assigned_at DESC,returned_at IS NULL DESC,assignment_id LIMIT ? OFFSET ?",
+            (*params,limit,offset))
+        return CardAssignmentPage(tuple(self._record(row) for row in rows),total,limit,offset)
+
+    def latest_return(self, branch_id, card_id, employee_id):
+        return self.conn.execute("""SELECT max(returned_at) FROM card_assignments
+            WHERE branch_id=? AND (card_id=? OR employee_id=?)""",(branch_id,card_id,employee_id)).fetchone()[0]
+
+    def last_tag(self, branch_id, assignment_id):
+        return self.conn.execute("""SELECT max(tagged_at) FROM attendance_events
+            WHERE branch_id=? AND assignment_id=?""",(branch_id,assignment_id)).fetchone()[0]
+
+    def _require_write(self):
+        if not self.conn.in_transaction or self.conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+            raise RuntimeError("Assignment writes require a caller-owned transaction with foreign keys")
+
+    def insert(self, branch_id, assignment_id, card_id, employee_id, assigned_at, admin_id):
+        self._require_write()
+        self.conn.execute("""INSERT INTO card_assignments(assignment_id,branch_id,card_id,
+            employee_id,assigned_at,assigned_by) VALUES(?,?,?,?,?,?)""",
+            (assignment_id,branch_id,card_id,employee_id,assigned_at,admin_id))
+        return self.get(branch_id,assignment_id)
+
+    def close(self, branch_id, assignment_id, returned_at, admin_id, reason):
+        self._require_write()
+        result = self.conn.execute("""UPDATE card_assignments SET returned_at=?,returned_by=?,return_reason=?
+            WHERE branch_id=? AND assignment_id=? AND returned_at IS NULL""",
+            (returned_at,admin_id,reason,branch_id,assignment_id))
+        if result.rowcount != 1:
+            raise RfidCardConflict()
+        return self.get(branch_id,assignment_id)

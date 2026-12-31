@@ -90,3 +90,39 @@ VARIABLE_COLUMNS = frozenset({"term_id","work_date","work_start_minute","work_en
 
 def variable_schema_complete(conn):
     return _complete(conn,"employment_variable_shifts",VARIABLE_COLUMNS,VARIABLE_OBJECTS)
+
+
+CARD_COLUMNS = frozenset({"card_id","branch_id","uid","card_number","status","created_at","updated_at"})
+ASSIGNMENT_COLUMNS = frozenset({"assignment_id","branch_id","card_id","employee_id",
+    "assigned_at","returned_at","assigned_by","returned_by","return_reason"})
+CARD_OBJECTS = frozenset({
+    ("view","v_card_registry"),
+    ("index","uq_card_live_number"),
+    ("index","uq_assignment_active_card"), ("index","uq_assignment_active_employee"),
+    ("trigger","cards_identity_no_update"), ("trigger","assignment_identity_no_update"),
+    ("trigger","assignment_valid_insert"), ("trigger","cards_close_assignment_first"),
+    ("trigger","employee_close_assignment_first"),
+})
+
+
+def card_schema_complete(conn):
+    """Gate admin writes on the existing card/assignment schema and key guards.
+
+    No changes to legacy attendance schema checks or user_version.
+    """
+    if not (_complete(conn,"rfid_cards",CARD_COLUMNS,CARD_OBJECTS)
+            and _complete(conn,"card_assignments",ASSIGNMENT_COLUMNS,frozenset())):
+        return False
+    cards = {r[1]:(r[2],r[4]) for r in conn.execute("PRAGMA index_list(rfid_cards)")}
+    assignments = {r[1]:(r[2],r[4]) for r in conn.execute("PRAGMA index_list(card_assignments)")}
+    # Unique+partial indexes, not merely an object with the expected name.
+    if cards.get("uq_card_live_number") != (1,1) or any(
+            assignments.get(i) != (1,1) for i in ("uq_assignment_active_card","uq_assignment_active_employee")):
+        return False
+    def fields(index):
+        return tuple(r[0] for r in conn.execute("SELECT name FROM pragma_index_info(?) ORDER BY seqno",(index,)))
+    return (fields("uq_card_live_number")==("branch_id","card_number")
+            and fields("uq_assignment_active_card")==("card_id",)
+            and fields("uq_assignment_active_employee")==("employee_id",)
+            and any(unique==(1,0) and fields(index)==("branch_id","uid")
+                    for index,unique in cards.items()))
