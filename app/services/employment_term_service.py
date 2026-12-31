@@ -40,7 +40,7 @@ class EmploymentTermService:
     @contextmanager
     def _scope(self, *, write=False):
         with self._access.authorized_connection(write=write) as (conn, session):
-            if (session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (4, 5, 6, 7)
+            if (session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (4, 5, 6, 7, 8)
                     or not profile_schema_complete(conn)
                     or (schema_version(conn) >= 5 and not conditions_schema_complete(conn))
                     or (schema_version(conn) >= 6 and not schedule_schema_complete(conn))

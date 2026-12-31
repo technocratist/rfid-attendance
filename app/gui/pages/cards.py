@@ -6,16 +6,18 @@ from app.gui.components.table import DataTable, TableColumn
 from app.gui.components.dialogs import confirm_save
 from app.gui.card_registration import RegistrationCapture
 from app.gui.card_assignment import CardAssignmentForm, MODES, check_action
+from app.gui.card_state import CardStateForm, MODES as STATE_MODES
 from app.gui.pages.base import BasePage
 from app.gui.pages.placeholder import PlaceholderPage
 from app.gui.styles import BG, WHITE, MUTED, SUCCESS, DANGER, NOTE_INK
 from app.models.auth import AuthError
 from app.models.employee import WORKPLACES
-from app.models.rfid_card import RfidCardInput, RfidCardError, RfidCardConflict
+from app.models.rfid_card import RfidCardInput, RfidCardError, RfidCardConflict, CARD_STATUS_LABELS, LIVE_CARD_STATUSES, INCIDENT_STATUSES, CardStateError
 from app.services.rfid_card_policy import registration
 from scripts.windows_autostart import AlreadyRunning
 
-STATUS = {"ENABLED":"사용 가능","DISABLED":"비활성","LOST":"분실","RETIRED":"폐기"}
+STATUS = CARD_STATUS_LABELS
+ALL_MODES={**MODES,**STATE_MODES}
 DISPLAY = {"AVAILABLE":"할당 가능","ASSIGNED":"할당 완료","EMPLOYEE_INACTIVE":"직원 비활성", **STATUS}
 STATUS_FILTERS = {"전체":None, **{v:k for k,v in STATUS.items()}}
 ASSIGN_FILTERS = {"전체":None,"할당 완료":True,"미할당":False}
@@ -162,6 +164,15 @@ class CardsPage(PlaceholderPage):
         self.assign_button=button(actions,"할당",lambda:self.open_assignment("assign"))
         for widget in (self.reassign_button,self.revoke_button,self.assign_button):
             widget.pack(side="right",padx=(6,0))
+        state_actions=tk.Frame(toolbar,bg=WHITE)
+        state_actions.grid(row=2,column=0,columnspan=2,sticky="ew",padx=12,pady=(0,8))
+        self.state_button=button(state_actions,"활성화 / 비활성화",lambda:self.open_state("state"),variant="secondary")
+        self.incident_button=button(state_actions,"분실·파손·불량",lambda:self.open_state("incident"),variant="secondary")
+        self.replacement_button=button(state_actions,"대체 카드 지급",lambda:self.open_state("replacement"),variant="secondary")
+        for widget in (self.state_button,self.incident_button,self.replacement_button):
+            widget.pack(side="left",padx=(0,6))
+            for key in ("<Return>","<KP_Enter>"):
+                widget.bind(key,lambda _e:"break")
         # A reader's Enter must never initiate an assignment mutation.
         for widget in (self.assign_button,self.revoke_button,self.reassign_button):
             for key in ("<Return>","<KP_Enter>"):
@@ -198,7 +209,7 @@ class CardsPage(PlaceholderPage):
         for col in COLUMNS:
             self.table.tree.heading(col.key,command=lambda key=col.key:self.sort_column(key))
         for state,color in (("ASSIGNED",SUCCESS),("AVAILABLE",MUTED),("DISABLED",NOTE_INK),
-                            ("LOST",DANGER),("RETIRED",MUTED),("EMPLOYEE_INACTIVE",NOTE_INK)):
+                            ("LOST",DANGER),("DAMAGED",DANGER),("DEFECTIVE",DANGER),("RETIRED",MUTED),("EMPLOYEE_INACTIVE",NOTE_INK)):
             self.table.tree.tag_configure(state,foreground=color)
         bottom = tk.Frame(self.list_panel,bg=BG)
         bottom.grid(row=3,column=0,sticky="ew",pady=(8,0))
@@ -242,6 +253,13 @@ class CardsPage(PlaceholderPage):
                             (self.revoke_button,assigned),
                             (self.reassign_button,enabled and assigned)):
             widget.state(["!disabled" if okay else "disabled"])
+
+        if self.__dict__.get("state_button") is not None:
+            live=item is not None and item.card.status in LIVE_CARD_STATUSES
+            incident=item is not None and item.card.status in INCIDENT_STATUSES
+            for widget,okay in ((self.state_button,live),(self.incident_button,live),
+                               (self.replacement_button,incident)):
+                widget.state(["!disabled" if okay else "disabled"])
 
     def _load(self,criteria,offset):
         if not self._ready():
@@ -356,6 +374,38 @@ class CardsPage(PlaceholderPage):
             self._message("카드 할당 화면을 열 수 없습니다.",DANGER)
         return False
 
+    def open_state(self,mode):
+        if not self._ready() or self._branch is None or mode not in STATE_MODES:
+            return False
+        item=self._selected_card()
+        if item is None:
+            return False
+        try:
+            self.authorize()
+            info=self.operation("incident_target",item.card.card_id)
+            if info.target.card!=item.card or info.target.assignment!=item.assignment:
+                raise RfidCardConflict()
+            if mode=="replacement" and not info.replacement_possible:
+                raise CardStateError("대체 카드 지급 대상이 없거나 이미 처리되었습니다.")
+            if mode!="replacement" and item.card.status not in LIVE_CARD_STATUSES:
+                raise CardStateError("사용 가능·비활성 카드만 상태를 변경할 수 있습니다.")
+            self.form=CardStateForm(self,self.theme,mode=mode,info=info,operation=self.operation,
+                                    save=self.submit_assignment,cancel=self.cancel_assignment)
+            self.list_panel.grid_remove()
+            self.form.grid(row=0,column=0,sticky="nsew")
+            self.form.start()
+            return True
+        except AuthError:
+            self._close_form()
+            self._message("관리자 세션을 확인할 수 없습니다.",DANGER)
+        except RfidCardConflict as exc:
+            self._close_form();self.refresh();self._message(str(exc),DANGER)
+        except RfidCardError as exc:
+            self._close_form();self._message(str(exc),DANGER)
+        except Exception:
+            self._close_form();self._message("카드 상태 관리 화면을 열 수 없습니다.",DANGER)
+        return False
+
     def cancel_assignment(self):
         self._close_form()
         if self._visible:
@@ -379,7 +429,7 @@ class CardsPage(PlaceholderPage):
             return False
         form.set_busy(True)
         try:
-            if not confirm_save(form,self.theme,command.confirmation(),title=f"{MODES[command.mode]} 확인"):
+            if not confirm_save(form,self.theme,command.confirmation(),title=f"{ALL_MODES[command.mode]} 확인"):
                 return False
             # A nested modal event loop can process logout/navigation. Never
             # use a closed form or a session that changed during confirmation.
@@ -409,7 +459,7 @@ class CardsPage(PlaceholderPage):
         self._close_form()
         # The mutation has committed. A subsequent read failure cannot turn
         # success into a failed/duplicate mutation. Keep the current filters.
-        done=f"{MODES[command.mode]} 완료"
+        done=f"{ALL_MODES[command.mode]} 완료"
         if self.refresh():
             if command.target.card.card_id not in self._items:
                 done+=" · 현재 검색 조건에서 카드가 제외되었을 수 있습니다."

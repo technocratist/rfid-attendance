@@ -2,9 +2,9 @@
 from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 LEGACY_SCHEMA_VERSION = 1
 ADMIN_ROLE_SCHEMA_VERSION = 2
-CURRENT_SCHEMA_VERSION = 7
-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4, 5, 6, 7})
-ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4, 5, 6, 7})
+CURRENT_SCHEMA_VERSION = 8
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4, 5, 6, 7, 8})
 ADMIN_ROLE_COLUMNS = frozenset({"role", "deleted_at", "deleted_by"})
 ROLE_OBJECTS = frozenset({
     ("index", "ux_single_super_admin"),
@@ -61,7 +61,8 @@ def supports_attendance_schema(conn):
              and (version < 4 or profile_schema_complete(conn))
              and (version < 5 or conditions_schema_complete(conn))
              and (version < 6 or schedule_schema_complete(conn))
-             and (version < 7 or variable_schema_complete(conn))))
+             and (version < 7 or variable_schema_complete(conn))
+             and (version < 8 or card_state_schema_complete(conn))))
 
 
 CONDITION_COLUMNS = frozenset({"daily_scheduled_seconds", "daily_break_seconds", "conditions_confirmed"})
@@ -126,3 +127,24 @@ def card_schema_complete(conn):
             and fields("uq_assignment_active_employee")==("employee_id",)
             and any(unique==(1,0) and fields(index)==("branch_id","uid")
                     for index,unique in cards.items()))
+
+
+CARD_STATE_COLUMNS=frozenset({"incident_id","branch_id","card_id","assignment_id","status",
+    "reported_at","reported_by","reason","replacement_assignment_id"})
+CARD_STATE_OBJECTS=frozenset({
+    ("table","rfid_card_incidents"),("index","uq_card_canonical_uid"),
+    ("trigger","tr_card_v8_terminal"),("trigger","tr_card_incident_insert"),
+    ("trigger","tr_card_incident_replacement"),("trigger","tr_card_incident_no_delete"),
+})
+
+def card_state_schema_complete(conn):
+    if not (_complete(conn,"rfid_card_incidents",CARD_STATE_COLUMNS,CARD_STATE_OBJECTS)
+            and card_schema_complete(conn)):
+        return False
+    indexes={r[1]:(r[2],r[4]) for r in conn.execute("PRAGMA index_list(rfid_cards)")}
+    sql=conn.execute("SELECT sql FROM sqlite_schema WHERE name='uq_card_canonical_uid'").fetchone()
+    guard=conn.execute("SELECT sql FROM sqlite_schema WHERE name='cards_close_assignment_first'").fetchone()
+    table=conn.execute("SELECT sql FROM sqlite_schema WHERE name='rfid_cards'").fetchone()
+    return (indexes.get("uq_card_canonical_uid")== (1,0)
+            and sql is not None and "upper(trim(uid,char(32)||char(9)||char(13)||char(10)))" in "".join(sql[0].lower().split())
+            and all(token in guard[0] and token in table[0] for token in ("'DAMAGED'","'DEFECTIVE'")))

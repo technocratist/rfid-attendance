@@ -1,8 +1,11 @@
 """STEP 20.1: administrative card data, independent of UI and hardware."""
 from dataclasses import dataclass, field
 
-# Persisted v1-v7 values; do not rename them in the attendance path.
-CARD_STATUSES = frozenset({"ENABLED", "DISABLED", "LOST", "RETIRED"})
+# Persisted ENABLED/DISABLED values are retained for attendance compatibility.
+INCIDENT_STATUSES = frozenset({"LOST", "DAMAGED", "DEFECTIVE"})
+CARD_STATUSES = frozenset({"ENABLED", "DISABLED", "RETIRED"}) | INCIDENT_STATUSES
+CARD_STATUS_LABELS = {"ENABLED":"사용 가능","DISABLED":"비활성","LOST":"분실",
+                      "DAMAGED":"파손","DEFECTIVE":"불량","RETIRED":"폐기"}
 LIVE_CARD_STATUSES = frozenset({"ENABLED", "DISABLED"})
 
 
@@ -100,6 +103,29 @@ class AssignmentTarget:
     workplace_code: str | None
     assigned_by_label: str | None = field(repr=False)
     open_attendance: bool
+
+
+@dataclass(frozen=True)
+class CardIncident:
+    incident_id: str
+    branch_id: str
+    card_id: str
+    assignment_id: str | None
+    status: str
+    reported_at: int
+    reported_by: str
+    reason: str = field(repr=False)
+    replacement_assignment_id: str | None = None
+
+
+@dataclass(frozen=True)
+class CardIncidentTarget:
+    target: AssignmentTarget
+    incident: CardIncident | None
+    employee_code: str | None = field(repr=False)
+    employee_name: str | None = field(repr=False)
+    replacement_possible: bool = False
+
 
 
 class RfidCardError(Exception):

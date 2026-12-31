@@ -310,10 +310,11 @@ class AdminApplication(tk.Frame):
         """Only the authenticated branch-bound card management API."""
         self._require_access()
         if self._card_service is None or method not in ("branch_info", "search", "register", "assignment_target",
-                "assignment_employees", "assign", "revoke", "reassign"):
+                "assignment_employees", "assign", "revoke", "reassign", "incident_target",
+                "set_status", "report_incident", "replace_incident"):
             raise SessionRequired("RFID 카드 관리 기능에 접근할 수 없습니다.")
         call = lambda: getattr(self._card_service, method)(*args, **kwargs)
-        if method in ("register", "assign", "revoke", "reassign"):
+        if method in ("register", "assign", "revoke", "reassign", "set_status", "report_incident", "replace_incident"):
             try:
                 return call()
             except AuthError as exc:

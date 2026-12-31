@@ -114,7 +114,7 @@ class RfidCardRepository(CardRepository):
         if current is None or current != expected:
             raise RfidCardConflict()
         # UID and branch are immutable. The transaction holds the writer lock.
-        result = self.conn.execute("""UPDATE rfid_cards SET card_number=?, status=?, updated_at=unixepoch()
+        result = self.conn.execute("""UPDATE rfid_cards SET card_number=?, status=?, updated_at=max(unixepoch(),updated_at+1)
             WHERE branch_id=? AND card_id=?""", (card_number, status, branch_id, card_id))
         if result.rowcount != 1:
             raise RfidCardConflict()

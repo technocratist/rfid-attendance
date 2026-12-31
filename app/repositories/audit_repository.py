@@ -83,9 +83,9 @@ class AuditRepository:
         if table == "admin_users" and schema_version(self.conn) in ROLE_SCHEMA_VERSIONS:
             rule = spec("admin_id", "is_active role deleted_at deleted_by",
                         "username display_name password_hash", scope="NULL")
-        if table == "employees" and schema_version(self.conn) in (3, 4, 5, 6, 7):
+        if table == "employees" and schema_version(self.conn) in (3, 4, 5, 6, 7, 8):
             rule = spec("employee_id", "hired_on resigned_on status", "employee_code name phone position")
-            if schema_version(self.conn) in (4, 5, 6, 7):
+            if schema_version(self.conn) in (4, 5, 6, 7, 8):
                 rule = spec("employee_id", "hired_on resigned_on status workplace_code deleted_at deleted_by",
                             "employee_code name phone position")
         if table == "employment_terms" and schema_version(self.conn) >= 5:

@@ -1,0 +1,210 @@
+STEP 20.8~20.10. 카드 상태 관리 및 데이터 무결성 검증
+
+기존 STEP 20.6~20.7의 카드 할당·회수·재할당 기능을 확장하여 카드 활성화, 비활성화, 분실·파손·불량 처리 및 대체 카드 지급 기능을 구현했습니다.
+
+이번 단계에서는 카드 상태 구분 및 사고 처리 이력 관리를 위해 SQLite 스키마를 v7에서 v8로 확장합니다.
+
+1. 주요 개발 내용
+STEP	개발 항목	구현 내용
+20.8	카드 활성화	비활성 카드의 정상 사용 복원
+20.8	카드 비활성화	기존 직원 할당 유지 및 출퇴근 차단
+20.9	분실 카드 처리	기존 할당 종료 및 사용 차단
+20.9	파손 카드 처리	파손 상태 등록 및 사용 차단
+20.9	불량 카드 처리	불량 상태 등록 및 사용 차단
+20.9	대체 카드 지급	기존 직원에게 새로운 카드 지급
+20.10	중복 UID 방지	대소문자·공백 정규화를 포함한 중복 검증
+20.10	중복 할당 방지	카드별·직원별 유효 할당 최대 1건
+20.10	트랜잭션 검증	저장 실패 시 작업 전체 롤백
+20.10	데이터 보존	과거 카드 할당 및 출퇴근 기록 유지
+
+2. 카드 상태 모델
+기존 출퇴근 Service와의 호환성을 위해 기존 DB의 ENABLED, DISABLED 명칭은 변경하지 않았습니다.
+
+DB 상태값	GUI 표시	출퇴근 가능 여부
+ENABLED	사용 가능	유효한 직원 할당 시 가능
+DISABLED	비활성	불가능
+LOST	분실	불가능
+DAMAGED	파손	불가능
+DEFECTIVE	불량	불가능
+RETIRED	폐기	불가능
+
+DAMAGED, DEFECTIVE가 신규 상태이며, 기존 RETIRED는 과거 폐기 카드 보존을 위해 유지합니다.
+
+2.1 카드 상태 전이
+운영 정책: 비활성 카드는 재활성화할 수 있지만, 분실·파손·불량 처리된 물리 카드는 재활성화하지 않고 대체 카드를 발급하도록 구성했습니다. 분실 카드를 나중에 발견하더라도 기존 카드가 실수로 다시 사용되는 것을 방지하기 위한 정책입니다.
+
+3. RFID 카드 관리 GUI 개선
+기존 RFID 카드 관리 화면에 다음 세 가지 작업 버튼을 추가했습니다.
+
+기존 카드 검색·필터링·정렬 기능에서도 분실, 파손, 불량 상태를 조회할 수 있습니다.
+
+4. 분실·파손·불량 및 대체 카드 처리
+사고 처리 시 다음 정보를 저장합니다.
+
+- 기존 카드 및 할당 UUID
+- 사고 유형
+- 처리 사유
+- 처리 관리자
+- 처리 시각
+- 대체 카드 할당 UUID
+
+대체 카드는 두 가지 방식으로 지급할 수 있습니다.
+
+처리 방식	설명
+즉시 대체	분실 처리와 동시에 기존에 등록된 미할당 카드를 지급
+추후 대체	분실 처리 후 신규 카드를 등록하고 나중에 지급
+
+기존 카드 관리 번호도 재사용할 수 있습니다. 예를 들어 001번 카드가 분실되면 다른 물리적 UID를 가진 새 카드에 001번을 부여할 수 있습니다.
+
+4.1 근무 도중 카드 분실 시 처리
+평상시에는 미종료 근무가 있는 직원의 카드 회수·재할당을 차단합니다. 다만 분실·파손·불량 사고 처리에서는 예외적으로 같은 직원에게 대체 카드를 지급할 수 있도록 구현했습니다.
+
+09:00 — 기존 카드 001 출근
+출근 기록 생성
+OPEN
+
+13:00 — 카드 분실 처리
+기존 카드 사용 차단 및 할당 종료
+LOST
+
+13:10 — 대체 카드 006 지급
+기존 직원에게 신규 할당
+ASSIGNED
+
+18:00 — 대체 카드 006 퇴근
+기존 09:00 출근 기록에 연결
+근무 완료
+
+출근 기록을 삭제하거나 새로운 출근 기록을 생성하지 않습니다. 기존 근무 기록에 대체 카드의 퇴근 이벤트를 연결합니다.
+
+5. 데이터베이스 변경 사항
+5.1 SQLite v8 마이그레이션
+
+테이블 및 객체	변경 내용
+rfid_cards	DAMAGED, DEFECTIVE 상태 추가
+rfid_card_incidents	신규 — 카드 사고 및 대체 지급 이력
+card_assignments	기존 구조 유지
+attendance_records	변경 없음
+attendance_events	변경 없음
+audit_logs	기존 구조 재사용
+uq_card_canonical_uid	신규 — 정규화 UID 중복 방지
+카드 상태 관련 Trigger	사고 상태 및 이력 무결성 검증 강화
+
+마이그레이션 과정에서 기존 카드의 데이터와 UUID는 변경하지 않습니다. 자동으로 독립적인 v7 백업 DB를 먼저 생성하고, 마이그레이션 후 무결성 검사와 외래키 검사를 수행합니다.
+
+5.2 중복 방지 정책
+검증 항목	처리 방식
+동일 지점의 동일 UID	등록 차단
+UID 대소문자·공백 차이	정규화 후 중복 검사
+카드 선행 0	그대로 보존
+동일 카드의 복수 직원 지급	DB 부분 고유 인덱스로 차단
+동일 직원의 유효 카드 복수 지급	DB 부분 고유 인덱스로 차단
+회수되지 않은 비활성 카드	기존 지급 관계로 간주
+동일 사고의 대체 카드 중복 지급	Service 및 DB 제약조건으로 차단
+UID 중복 검사의 범위는 기존 설계와 동일하게 지점 단위입니다.
+
+9. 주요 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── database/
+│   │   ├── schema_v8.sql                 # 신규
+│   │   ├── card_state_schema.py          # 신규
+│   │   ├── card_state_migration.py       # 신규
+│   │   └── schema_versions.py            # 수정
+│   ├── models/
+│   │   └── rfid_card.py                  # 수정
+│   ├── repositories/
+│   │   ├── card_repository.py            # 수정
+│   │   └── card_incident_repository.py   # 신규
+│   ├── services/
+│   │   └── rfid_card_service.py          # 수정
+│   ├── gui/
+│   │   ├── card_state.py                 # 신규
+│   │   ├── card_assignment.py            # 수정
+│   │   ├── application.py                # 수정
+│   │   └── pages/
+│   │       └── cards.py                  # 수정
+│   └── cli/
+│       └── error_handler.py              # 수정
+├── scripts/
+│   └── migrate_card_states.py            # 신규
+├── tests/
+│   ├── test_admin_card_state_integrity.py # 신규
+│   └── test_admin_integration.py          # 수정
+├── STEP20_08_10_README.md
+└── STEP20_08_10_TEST_RESULTS.txt
+
+이외에도 관리자 인증, 직원 정보, 근로계약, 대시보드 및 감사 로그 관련 모듈의 스키마 호환성 검사를 v8에 맞춰 수정했습니다.
+
+기존 AttendanceService의 출퇴근 처리 알고리즘 자체는 수정하지 않았습니다. 이미 카드 상태가 ENABLED가 아닐 경우 출퇴근을 차단하도록 구현되어 있으므로 해당 검증을 그대로 활용합니다.
+
+6. 패치 적용 및 DB 업데이트
+// 개발용 DB 사전 검사
+python -m scripts.migrate_card_states --db data/attendance_dev_test.db --check
+// 개발용 DB v8 마이그레이션
+python -m scripts.migrate_card_states --db data/attendance_dev_test.db --apply
+
+
+
+
+// 20.8~20.10
+***python -m unittest discover -s tests -p "test_admin_card_state_integrity.py" -v
+
+ERROR: test_actual_state_incident_and_replacement_forms (test_admin_card_state_integrity.DesktopTests.test_actual_state_incident_and_replacement_forms)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Python\Lib\tkinter\__init__.py", line 2535, in destroy
+    self.tk.call('destroy', self._w)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+_tkinter.TclError: can't invoke "destroy" command: application has been destroyed
+
+----------------------------------------------------------------------
+Ran 21 tests in 26.891s
+
+FAILED (errors=1)
+
+// 기존 RFID 관리 기능 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_rfid_card_core.py" -v
+python -m unittest discover -s tests -p "test_admin_card_registration_gui.py" -v
+python -m unittest discover -s tests -p "test_admin_card_assignment_gui.py" -v
+// 관리자 GUI 통합 테스트
+***python -m scripts.run_admin_gui_tests --require-gui
+
+
+
+
+
+// 관리자 GUI 
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+Windows 수동 테스트
+번호	테스트 항목	기대 결과
+01	할당된 카드 비활성화	기존 할당 유지
+02	비활성 카드 태그	출퇴근 처리 차단
+03	비활성 카드 재활성화	정상 출퇴근 복원
+04	분실 카드 처리	기존 할당 종료
+05	분실 카드 태그	출퇴근 차단
+06	파손 카드 처리 및 태그	출퇴근 차단
+07	불량 카드 처리 및 태그	출퇴근 차단
+08	사고 처리 카드 재활성화 시도	차단
+09	미할당 대체 카드 지급	정상 할당
+10	기존 카드 번호로 새 UID 등록	정상 등록
+11	사고 처리 후 추후 대체 지급	정상 할당
+12	동일 사고 중복 대체 지급	차단
+13	근무 중 분실 후 대체 카드로 퇴근	기존 근무 정상 종료
+14	이미 할당된 대체 카드 선택	차단
+15	동일 UID 중복 등록	차단
+16	UID 대소문자 변경 후 중복 등록	차단
+17	동일 직원에게 카드 중복 지급	차단
+18	변경 확인 취소 또는 세션 만료	DB 변경 없음
+19	프로그램 재실행	상태 및 이력 보존
+20	v8 DB 백업 및 복구	데이터 및 무결성 보존
+
+// 운영 DB v8 업데이트
+python -m scripts.migrate_card_states --db data/attendance.db --check
+python -m scripts.migrate_card_states --db data/attendance.db --apply
+
+// 테스트 임시 DB v8 업데이트
+python -m scripts.migrate_card_states --db data/attendance_test_v4.db --check
+python -m scripts.migrate_card_states --db data/attendance_test_v4.db --apply
+
+git commit -m "feat(rfid): manage card incidents and replacement with schema v8 integrity guards"

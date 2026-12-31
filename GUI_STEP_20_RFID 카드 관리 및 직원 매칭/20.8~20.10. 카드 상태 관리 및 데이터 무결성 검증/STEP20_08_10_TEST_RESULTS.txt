@@ -1,0 +1,51 @@
+STEP 20.8-20.10 — Card state management / incident replacement / integrity
+Test date: 2026-12-31 (KST)
+Environment: Linux, Python 3.12.16, SQLite 3.55.0
+Baseline: STEP 20.6-20.7 plus new patch. No operational DB files were changed.
+
+1. compileall: PASS (app, scripts, new tests).
+2. Initial dedicated suite: 20 tests, 19 passed, 1 desktop skip, 0 failures/errors.
+   Additional v8 backup and restore test: 1 passed.
+   Final complete dedicated suite was also executed as part of full regression.
+3. Full regression:
+   python -m unittest discover -s tests -v
+   Ran 1318 tests in 408.880s
+   OK (skipped=137)
+   1181 passed; 0 failures/errors; 137 skips; exit code 0.
+
+   Subsets of that same run (not separate executions):
+   - STEP 20.8-20.10 card state: 21 total, 20 passed, 1 skipped.
+   - STEP 20.6-20.7 card assignment: 18 total, 16 passed, 2 skipped.
+   - STEP 20.3-20.5 card registration: 19 total, 17 passed, 2 skipped.
+   - Original card core: 20 total, 20 passed, 0 skipped.
+   - Admin GUI runner selection: 828 total, 704 passed, 124 skipped.
+
+4. Additional direct schema parity comparison:
+   Migrated v7->v8 and fresh v8 had identical schema object sets (148).
+   Column and foreign-key parity for rfid_cards, rfid_card_incidents,
+   card_assignments, attendance_records, attendance_events: PASS.
+
+5. New test coverage:
+   - Migration backup, original record preservation, idempotence,
+     normalized UID collision preflight, rollback, v7 guard.
+   - Fresh schema, missing guard rejection, backup and restore.
+   - Normal enable/disable, block every incident status, no resurrection.
+   - Open-shift emergency replacement with original check-in evidence preserved.
+   - Report now, replace later with reused management number.
+   - Audit insert failure causes atomic incident/replacement rollback.
+   - Later replacement failure leaves committed incident unchanged.
+   - Stale selection, required reason, intervening assignment, branch isolation,
+     session expiry, raw SQL constraints, concurrent registration,
+     concurrent assignments and concurrent incident replacement.
+   - GUI command confirmation cancellation and session teardown.
+   - Actual desktop Tk test skipped because no graphical DISPLAY is available.
+
+6. Limitations:
+   Windows/Tkinter actual layout, physical USB HID reader, and packaged Windows
+   EXE were not verified or built here. Run Windows --require-gui and manual
+   tests in README against development DB prior to operation.
+   v8 migration is explicit, not automatically applied to any user DB.
+   Existing v7-only binaries must be rebuilt before running against v8.
+   v8 incident states are terminal; old lost/retired rows are not assigned
+   fabricated incident histories. Ordinary disabled cards remain reversible.
+   The previously observed Tkinter finalizer warning did not occur in this run.

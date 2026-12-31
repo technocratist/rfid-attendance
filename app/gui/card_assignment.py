@@ -9,11 +9,11 @@ from app.infrastructure.system_clock import local_datetime
 from app.models.auth import AuthError
 from app.models.employee import WORKPLACES
 from app.models.rfid_card import (AssignmentTarget, AssignmentEmployee, RfidCardError,
-                                  CardAssignmentError, CardStateError)
+                                  CardAssignmentError, CardStateError, CARD_STATUS_LABELS)
 from app.services.rfid_card_policy import candidate_block_reason, text
 
 MODES = {"assign":"카드 할당", "revoke":"카드 회수", "reassign":"카드 재할당"}
-CARD_STATUS = {"ENABLED":"사용 가능","DISABLED":"비활성","LOST":"분실","RETIRED":"폐기"}
+CARD_STATUS = CARD_STATUS_LABELS
 EMPLOYEE_STATUS = {"ACTIVE":"재직","INACTIVE":"비활성","RESIGNED":"퇴직"}
 PAGE_LIMIT = 50
 EMPLOYEE_COLUMNS = (
