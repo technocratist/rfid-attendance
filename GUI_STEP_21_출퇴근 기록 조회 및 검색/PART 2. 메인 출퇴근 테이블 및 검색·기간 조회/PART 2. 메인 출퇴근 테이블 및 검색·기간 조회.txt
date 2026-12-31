@@ -1,0 +1,165 @@
+STEP 21 PART 2. 메인 출퇴근 테이블 및 검색·기간 조회 개발 완료
+
+PART 1에서 작성한 AttendanceQueryRepository와 AttendanceQueryService를 재사용하여 관리자 GUI의 [출퇴근 기록] 메뉴에 실제 조회 기능을 연결했습니다.
+
+2. 주요 개발 내용
+STEP	개발 항목	상태
+21.3	Treeview 기반 전체 출퇴근 기록 테이블	개발 완료
+21.7-B	근무시간 및 익일 퇴근 표시	개발 완료
+21.9-B	근태 상태별 색상 및 필터	개발 완료
+21.6	이름·사번·근무지·기간별 복합 검색	개발 완료
+21.5	일별·주별·월별 조회 및 통계	개발 완료
+
+3. 출퇴근 기록 GUI 구성
+
+4. 전체 출퇴근 기록 테이블
+4.1. 표시 컬럼
+번호	컬럼	표시 예시
+1	근무일	2026-12-31
+2	이름	김민수
+3	사번	001
+4	근태 상태	출퇴근 완료
+5	출근	09:00:00
+6	퇴근	18:00:00
+7	체류시간	9:00:00
+8	휴게시간	1:00:00
+9	순근무시간	8:00:00
+10	소속 지점	슈퍼스타코인 강남 1호점
+11	근태 확정	미확정
+12	검토 사유	—
+
+4.2. 테이블 조작 기능
+- 가로·세로 스크롤
+- 마우스 드래그로 컬럼 너비 조절
+- 컬럼 헤더 클릭 시 오름차순·내림차순 전환
+- 정렬 방향 화살표 표시
+- 페이지당 100건 조회
+- 전체 검색 결과 건수 표시
+- 이전·다음 페이지 이동
+
+근무시간은 표시 문자열이 아닌 초 단위 원본 숫자로 정렬합니다. 따라서 9시간과 10시간이 문자열 순서 때문에 잘못 정렬되지 않습니다.
+
+정렬은 현재 페이지가 아닌 전체 검색 결과를 기준으로 수행합니다. 검토 사유 컬럼은 표시 전용입니다.
+
+5. 근태 상태별 색상
+상태	표시	집계 대상
+COMPLETED	출퇴근 완료	O
+OPEN	미퇴근	X
+LONG_OPEN	장시간 미퇴근	X
+REVIEW	검토 필요	X
+VOID	무효	X
+
+실제 Treeview에서도 해당 상태에 따라 행 전체의 글자색과 배경색이 변경됩니다.
+
+근태 상태 필터를 통해 장시간 미퇴근 기록이나 검토 필요 기록만 따로 조회할 수 있습니다.
+
+6. 기간 조회 기능
+조회 모드	조회 범위	이전·다음 이동
+일별	해당 근무일	1일
+주별	월요일~일요일	1주
+월별	해당 월 1일~마지막 날	1개월
+직접 지정	시작일~종료일	직접 선택
+전체 기간	모든 근무일	—
+기본 화면 실행 시 오늘 날짜의 출퇴근 기록이 표시되도록 설정했습니다.
+
+달력 기능
+- 날짜 박스 클릭 시 기존 공통 달력 표시
+- 미래 날짜 회색 비활성화
+- 이전 달·다음 달 이동
+- 시작일 및 종료일 각각 선택
+- 시작일이 종료일보다 늦으면 조회 차단
+- 날짜가 공란이면 해당 방향 기간 제한 없음
+
+현재 주 또는 월을 조회하는 경우 종료일을 오늘까지로 제한합니다.
+
+7. 복합 검색 및 통계
+검색 조건
+- 이름 부분 일치
+- 사번 부분 일치
+- 소속 지점
+- 근태 상태
+- 조회 시작일·종료일
+
+모든 검색 조건은 복합 적용됩니다.
+
+통계 표시 항목
+통계	설명
+조회 인원	검색 조건에 해당하는 고유 직원 수
+완료 근무일수	정상 완료된 직원별 고유 근무일 수
+정상 완료	정상적으로 종료된 기록 건수
+총 체류시간	정상 완료 기록의 체류시간 합계
+총 휴게시간	실제 저장된 휴게시간 합계
+총 순근무시간	체류시간에서 휴게시간을 차감한 합계
+미퇴근	미종료 근무 건수
+장시간 미퇴근	기존 기준시간 초과 건수
+검토 필요	관리자 검토 대상 건수
+근태 확정	관리자 확정 완료 건수 및 시간 합계
+
+페이지를 이동해도 전체 검색 결과에 대한 통계는 유지됩니다.
+
+8. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   └── gui/
+│       ├── application.py              # 수정
+│       ├── attendance_table.py          # 신규
+│       └── pages/
+│           └── attendance.py           # 수정
+│
+├── tests/
+│   └── test_admin_attendance_table_gui.py   # 신규
+│
+├── STEP21_PART2_README.md
+└── STEP21_PART2_TEST_RESULTS.txt
+
+기존 파일 2개 수정, 신규 파일 4개 추가입니다.
+
+DB 및 운영 프로그램 변경 사항
+항목	변경 여부
+SQLite v8 스키마	유지
+DB 마이그레이션	불필요
+기존 출퇴근 Service	변경 없음
+PART 1 Repository	변경 없음
+PART 1 조회 Service	변경 없음
+직원용 CLI·GUI 재빌드	불필요
+신규 패키지 설치	불필요
+기존 attendance_dev_test.db를 그대로 이용하면 됩니다.
+
+// PART 2 단일 테스트
+python -m unittest discover -s tests -p "test_admin_attendance_table_gui.py" -v
+// PART 1 조회 Core 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_attendance_query.py" -v
+// 관리자 GUI 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+
+// 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+번호	테스트 항목	기대 결과
+01	출퇴근 기록 메뉴 클릭	당일 출퇴근 기록 표시
+02	이름 검색	부분 일치 결과 표시
+03	사번 검색	해당 직원 기록 표시
+04	소속 지점 선택	지점별 필터링
+05	근태 상태 선택	상태별 필터링
+06	주별·월별 선택	해당 기간 기록 및 통계 표시
+07	이전·다음 기간 이동	조회 기간 변경
+08	달력 클릭	날짜 선택 가능
+09	미래 날짜 선택	비활성화
+10	시작일·종료일 역전	조회 차단
+11	검색 조건 초기화	기본 당일 조회 복귀
+12	순근무시간 헤더 클릭	오름차순·내림차순 정렬
+13	컬럼 경계 드래그	열 너비 조절
+14	자정 교차 근무 조회	익일 퇴근 표기
+15	직원용 GUI에서 카드 태그 후 새로고침	출퇴근 데이터 갱신
+16	로그아웃 및 세션 만료	조회 화면 종료
+
+git commit -m "feat(attendance): integrate searchable attendance table and period statistics" -m "- Implement Treeview-based attendance record table
+- Add employee name, code, workplace and status filters
+- Add daily, weekly, monthly and custom date range queries
+- Integrate calendar picker with future date restrictions
+- Display overnight attendance and working durations
+- Add color-coded attendance status rows
+- Implement global column sorting and pagination
+- Display full-filter attendance statistics
+- Integrate authenticated attendance query service
+- Clear cached attendance data on navigation and logout
+- Add attendance GUI unit and integration tests"
