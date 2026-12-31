@@ -64,6 +64,44 @@ class CardAssignmentPage:
     offset: int
 
 
+@dataclass(frozen=True)
+class AssignmentEmployee:
+    """Minimal employee lookup projection for card assignment; no phone/PII extras."""
+    employee_id: str
+    employee_code: str
+    name: str = field(repr=False)
+    workplace_code: str | None
+    status: str
+    hired_on: str
+    resigned_on: str | None
+    revision: int
+    current_card_id: str | None
+    current_card_number: str | None
+    current_card_status: str | None
+    open_attendance: bool
+
+
+@dataclass(frozen=True)
+class AssignmentEmployeePage:
+    items: tuple[AssignmentEmployee, ...]
+    total: int
+    limit: int
+    offset: int
+    today: str
+
+
+@dataclass(frozen=True)
+class AssignmentTarget:
+    """Fresh, branch-scoped snapshot of the selected card and its current holder."""
+    card: RfidCard
+    assignment: CardAssignment | None
+    employee_code: str | None = field(repr=False)
+    employee_name: str | None = field(repr=False)
+    workplace_code: str | None
+    assigned_by_label: str | None = field(repr=False)
+    open_attendance: bool
+
+
 class RfidCardError(Exception):
     """Safe business error; do not include raw UID, employee info or SQL."""
 

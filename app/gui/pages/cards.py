@@ -1,16 +1,17 @@
-"""STEP 20.3–20.5: RFID registration and branch-scoped card registry."""
+"""STEP 20.3–20.7: branch-scoped card registry, registration and assignment."""
 import tkinter as tk
 
 from app.gui.components import button, label, entry, combobox, panel
 from app.gui.components.table import DataTable, TableColumn
 from app.gui.components.dialogs import confirm_save
 from app.gui.card_registration import RegistrationCapture
+from app.gui.card_assignment import CardAssignmentForm, MODES, check_action
 from app.gui.pages.base import BasePage
 from app.gui.pages.placeholder import PlaceholderPage
 from app.gui.styles import BG, WHITE, MUTED, SUCCESS, DANGER, NOTE_INK
 from app.models.auth import AuthError
 from app.models.employee import WORKPLACES
-from app.models.rfid_card import RfidCardInput, RfidCardError
+from app.models.rfid_card import RfidCardInput, RfidCardError, RfidCardConflict
 from app.services.rfid_card_policy import registration
 from scripts.windows_autostart import AlreadyRunning
 
@@ -134,6 +135,7 @@ class CardsPage(PlaceholderPage):
         self._visible = False
         self._offset = self._total = 0
         self._criteria = {}
+        self._items = {}
         if operation is None:
             super().__init__(parent,theme,spec,navigate)
             return
@@ -151,6 +153,19 @@ class CardsPage(PlaceholderPage):
         self.branch_label.grid(row=0,column=0,sticky="w",padx=12,pady=10)
         self.new_button = button(toolbar,"카드 신규 등록",self.open_new)
         self.new_button.grid(row=0,column=1,sticky="e",padx=12,pady=10)
+        actions=tk.Frame(toolbar,bg=WHITE)
+        actions.grid(row=1,column=0,columnspan=2,sticky="ew",padx=12,pady=(0,8))
+        self.available_button=button(actions,"미할당 카드 조회",self.show_available,variant="secondary")
+        self.available_button.pack(side="left")
+        self.reassign_button=button(actions,"재할당",lambda:self.open_assignment("reassign"),variant="secondary")
+        self.revoke_button=button(actions,"회수",lambda:self.open_assignment("revoke"),variant="secondary")
+        self.assign_button=button(actions,"할당",lambda:self.open_assignment("assign"))
+        for widget in (self.reassign_button,self.revoke_button,self.assign_button):
+            widget.pack(side="right",padx=(6,0))
+        # A reader's Enter must never initiate an assignment mutation.
+        for widget in (self.assign_button,self.revoke_button,self.reassign_button):
+            for key in ("<Return>","<KP_Enter>"):
+                widget.bind(key,lambda _e:"break")
         filters = tk.Frame(self.list_panel,bg=BG)
         filters.grid(row=1,column=0,sticky="ew",pady=8)
         filters.columnconfigure(1,weight=1)
@@ -179,6 +194,7 @@ class CardsPage(PlaceholderPage):
         filter_row.columnconfigure(5,weight=1)
         self.table = DataTable(self.list_panel,COLUMNS,height=12)
         self.table.grid(row=2,column=0,sticky="nsew")
+        self.table.tree.bind("<<TreeviewSelect>>",lambda _e:self._buttons())
         for col in COLUMNS:
             self.table.tree.heading(col.key,command=lambda key=col.key:self.sort_column(key))
         for state,color in (("ASSIGNED",SUCCESS),("AVAILABLE",MUTED),("DISABLED",NOTE_INK),
@@ -201,17 +217,37 @@ class CardsPage(PlaceholderPage):
     def _message(self,text,color=MUTED):
         self.message.configure(text=text,fg=color)
 
+    def _selected_card(self):
+        items=self.__dict__.get("_items",{})
+        if not items:
+            return None
+        selection=self.table.tree.selection()
+        return items.get(selection[0]) if len(selection)==1 else None
+
     def _buttons(self):
         ready = self._ready()
         for widget,enabled in ((self.new_button,ready and self._branch is not None),
                                (self.prev_button,ready and self._offset>0),
                                (self.next_button,ready and self._offset+PAGE_LIMIT<self._total)):
             widget.state(["!disabled" if enabled else "disabled"])
+        # Headless fixture pages from earlier steps do not contain these widgets.
+        available=self.__dict__.get("available_button")
+        if available is None:
+            return
+        item=self._selected_card() if ready and self._branch is not None else None
+        assigned=item is not None and item.assignment is not None
+        enabled=item is not None and item.card.status=="ENABLED"
+        for widget,okay in ((available,ready),
+                            (self.assign_button,enabled and not assigned),
+                            (self.revoke_button,assigned),
+                            (self.reassign_button,enabled and assigned)):
+            widget.state(["!disabled" if okay else "disabled"])
 
     def _load(self,criteria,offset):
         if not self._ready():
             return False
         self._branch = None
+        self._items = {}
         self.branch_label.configure(text="")
         self.table.set_rows(())
         self._offset = self._total = 0
@@ -236,6 +272,7 @@ class CardsPage(PlaceholderPage):
         self.branch_label.configure(text=f"출퇴근 DB 지점: {branch[1]} ({branch[0]})")
         self._criteria = dict(criteria)
         self._offset,self._total = result.offset,result.total
+        self._items={item.card.card_id:item for item in result.items}
         self.table.set_rows((item.card.card_id,row_values(item)) for item in result.items)
         for i,item in enumerate(result.items):
             self.table.tree.item(item.card.card_id,tags=("admin_odd" if i%2 else "admin_even",item.display_status))
@@ -275,6 +312,115 @@ class CardsPage(PlaceholderPage):
         if direction not in (-1,1) or not 0<=offset<self._total:
             return False
         return self._load(self._criteria,offset)
+
+    def show_available(self):
+        if not self._ready():
+            return False
+        self.keyword.set("")
+        self.status.set("사용 가능")
+        self.assigned.set("미할당")
+        self.workplace.set("전체")
+        return self.refresh()
+
+    def open_assignment(self,mode):
+        if not self._ready() or self._branch is None or mode not in MODES:
+            return False
+        item=self._selected_card()
+        if item is None:
+            self._message("작업할 카드를 선택하세요.",DANGER)
+            return False
+        try:
+            self.authorize()
+            target=self.operation("assignment_target",item.card.card_id)
+            if target.card!=item.card or target.assignment!=item.assignment:
+                raise RfidCardConflict()
+            check_action(mode,target)
+            self.form=CardAssignmentForm(self,self.theme,mode=mode,target=target,
+                operation=self.operation,save=self.submit_assignment,cancel=self.cancel_assignment)
+            self.list_panel.grid_remove()
+            self.form.grid(row=0,column=0,sticky="nsew" if mode!="revoke" else "new")
+            self.form.start()
+            return True
+        except AuthError:
+            self._close_form()
+            self._message("관리자 세션을 확인할 수 없습니다.",DANGER)
+        except RfidCardConflict as exc:
+            self._close_form()
+            self.refresh()
+            self._message(str(exc),DANGER)
+        except RfidCardError as exc:
+            self._close_form()
+            self._message(str(exc),DANGER)
+        except Exception:
+            self._close_form()
+            self._message("카드 할당 화면을 열 수 없습니다.",DANGER)
+        return False
+
+    def cancel_assignment(self):
+        self._close_form()
+        if self._visible:
+            self._message("카드 작업이 취소되었습니다.")
+
+    def submit_assignment(self):
+        form=self.form
+        if not self._visible or form is None or self._lock is not None or form.saving:
+            return False
+        try:
+            self.authorize()
+            command=form.request()
+        except AuthError:
+            self.cancel_assignment()
+            return False
+        except RfidCardError as exc:
+            form.error.configure(text=str(exc))
+            return False
+        except Exception:
+            form.error.configure(text="카드 작업 정보를 확인하세요.")
+            return False
+        form.set_busy(True)
+        try:
+            if not confirm_save(form,self.theme,command.confirmation(),title=f"{MODES[command.mode]} 확인"):
+                return False
+            # A nested modal event loop can process logout/navigation. Never
+            # use a closed form or a session that changed during confirmation.
+            if self.form is not form or not self._visible or self._lock is not None:
+                return False
+            self.authorize()
+            command.execute(self.operation)
+        except AuthError:
+            self.cancel_assignment()
+            return False
+        except RfidCardConflict as exc:
+            self._close_form()
+            self.refresh()
+            self._message(str(exc),DANGER)
+            return False
+        except RfidCardError as exc:
+            if self.form is form:
+                form.error.configure(text=str(exc))
+            return False
+        except Exception:
+            if self.form is form:
+                form.error.configure(text="카드 작업을 저장할 수 없습니다. DB 상태를 확인하세요.")
+            return False
+        finally:
+            if self.form is form:
+                form.set_busy(False)
+        self._close_form()
+        # The mutation has committed. A subsequent read failure cannot turn
+        # success into a failed/duplicate mutation. Keep the current filters.
+        done=f"{MODES[command.mode]} 완료"
+        if self.refresh():
+            if command.target.card.card_id not in self._items:
+                done+=" · 현재 검색 조건에서 카드가 제외되었을 수 있습니다."
+            else:
+                self.table.tree.selection_set(command.target.card.card_id)
+                self.table.tree.see(command.target.card.card_id)
+                self._buttons()
+            self._message(done,SUCCESS)
+        else:
+            self._message(done+" · 명부 갱신 실패, 새로고침하세요.",NOTE_INK)
+        return True
 
     def open_new(self):
         if not self._ready() or self._branch is None:
@@ -373,6 +519,7 @@ class CardsPage(PlaceholderPage):
         self._close_form()
         if self.operation is not None:
             self._branch=None
+            self._items={}
             self.table.set_rows(())
             self._offset=self._total=0
             self._buttons()

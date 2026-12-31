@@ -52,3 +52,23 @@ def registry_filters(keyword, status, assigned, limit, offset):
     if assigned is not None and type(assigned) is not bool:
         raise RfidCardValidationError("assigned", "할당 여부를 선택하세요.")
     return text(keyword, "keyword", 128, optional=True)
+
+
+def employment_block_reason(employee, today):
+    """Shared eligibility rule for employee lookup and live assignment."""
+    if (employee.status!="ACTIVE" or employee.hired_on>today
+            or employee.resigned_on is not None and employee.resigned_on<today):
+        return "현재 재직 중인 직원에게만 카드를 할당할 수 있습니다."
+    return None
+
+
+def candidate_block_reason(employee, today):
+    """UI preview only; mutations must check current DB data under write lock."""
+    blocked = employment_block_reason(employee,today)
+    if blocked is not None:
+        return blocked
+    if employee.open_attendance:
+        return "미종료 근무 기록을 먼저 처리하세요."
+    if employee.current_card_id is not None:
+        return "직원에게 이미 회수되지 않은 카드가 있습니다."
+    return None

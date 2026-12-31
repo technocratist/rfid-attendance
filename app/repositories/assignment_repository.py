@@ -49,7 +49,8 @@ class AssignmentRepository:
 
 
 # Legacy AttendanceService methods continue to return sqlite3.Row as before.
-from app.models.rfid_card import CardAssignment, CardAssignmentPage, RfidCardConflict
+from app.models.rfid_card import (CardAssignment, CardAssignmentPage, RfidCardConflict,
+                                  AssignmentEmployee, AssignmentEmployeePage)
 
 
 class CardAssignmentRepository(AssignmentRepository):
@@ -87,6 +88,34 @@ class CardAssignmentRepository(AssignmentRepository):
             " ORDER BY assigned_at DESC,returned_at IS NULL DESC,assignment_id LIMIT ? OFFSET ?",
             (*params,limit,offset))
         return CardAssignmentPage(tuple(self._record(row) for row in rows),total,limit,offset)
+
+    def employee_candidates(self, branch_id, *, keyword="", limit=50, offset=0, today):
+        """One snapshot, paginated lookup including the current card and open shift.
+
+        Includes unavailable non-deleted staff so administrators can see why
+        a choice is blocked; all eligibility is checked again by the Service.
+        """
+        if type(limit) is not int or not 1 <= limit <= 500 or type(offset) is not int or not 0 <= offset <= 2**31-1:
+            raise ValueError("Invalid pagination")
+        where = " WHERE e.branch_id=? AND e.deleted_at IS NULL"
+        params = [branch_id]
+        if keyword:
+            where += " AND (instr(lower(e.employee_code),lower(?))>0 OR instr(lower(e.name),lower(?))>0)"
+            params.extend((keyword,keyword))
+        total = self.conn.execute("SELECT count(*) FROM employees e"+where,params).fetchone()[0]
+        rows = self.conn.execute("""SELECT e.employee_id,e.employee_code,e.name,e.workplace_code,
+            e.status,e.hired_on,e.resigned_on,e.revision,
+            a.card_id AS current_card_id,c.card_number AS current_card_number,c.status AS current_card_status,
+            EXISTS(SELECT 1 FROM attendance_records r WHERE r.branch_id=e.branch_id
+              AND r.employee_id=e.employee_id AND r.check_out_at IS NULL AND r.status<>'VOID') AS open_attendance
+            FROM employees e LEFT JOIN card_assignments a ON a.branch_id=e.branch_id
+              AND a.employee_id=e.employee_id AND a.returned_at IS NULL
+            LEFT JOIN rfid_cards c ON c.branch_id=a.branch_id AND c.card_id=a.card_id"""
+            +where+" ORDER BY e.employee_code COLLATE NOCASE,e.employee_id LIMIT ? OFFSET ?",
+            (*params,limit,offset)).fetchall()
+        items = tuple(AssignmentEmployee(**(dict(row)|{"open_attendance":bool(row["open_attendance"])}))
+                      for row in rows)
+        return AssignmentEmployeePage(items,total,limit,offset,today)
 
     def latest_return(self, branch_id, card_id, employee_id):
         return self.conn.execute("""SELECT max(returned_at) FROM card_assignments

@@ -1,0 +1,125 @@
+STEP 20.6~20.7. RFID 카드 할당·회수·재할당 GUI 개발
+기존 STEP 20.1~20.5의 RFID 카드 관리 기능을 확장하여 관리자 GUI에서 직원별 카드 지급과 회수, 다른 직원으로의 재할당을 수행할 수 있도록 구현했습니다.
+
+1. 주요 개발 내용
+STEP	개발 항목	구현 내용
+20.6	직원 검색	이름·사번 부분 일치 검색
+20.6	직원 선택	Treeview 기반 직원 목록
+20.6	미할당 카드 조회	사용 가능한 미할당 카드 필터링
+20.6	현재 지급 카드 조회	직원별 현재 카드 번호 및 상태 표시
+20.6	카드 할당 GUI	선택한 카드와 직원 매칭
+20.6	할당 정보 저장	할당 시작 시각 및 처리 관리자 기록
+20.7	카드 회수 GUI	기존 할당 종료 및 회수 사유 기록
+20.7	카드 재할당 GUI	기존 할당 종료 후 신규 할당 생성
+20.7	트랜잭션 처리	재할당 중 오류 발생 시 전체 롤백
+20.7	과거 기록 보존	기존 직원 출퇴근 및 카드 할당 이력 보존
+
+2. RFID 카드 관리 화면 개선
+기존 RFID 카드 관리 화면에서 다음 버튼을 제공합니다.
+선택한 카드의 상태에 따라 작업 버튼을 자동으로 활성화하거나 비활성화합니다.
+
+선택한 카드 상태	할당	회수	재할당
+사용 가능·미할당	O	X	X
+사용 가능·할당 완료	X	O	O
+비활성·미할당	X	X	X
+비활성·할당 완료	X	O	X
+카드 미선택	X	X	X
+
+3. 직원별 카드 할당
+카드 명부에서 미할당 카드를 선택한 후 할당 버튼을 클릭하면 직원 선택 화면으로 이동합니다.
+
+할당 제한 조건
+- 이미 카드가 지급된 직원
+- 비활성 또는 퇴직 직원
+- 입사 예정일 이전의 직원
+- 미종료 근무 기록이 존재하는 직원
+- 다른 DB 지점에 소속된 직원
+- 비활성·분실·폐기 상태의 카드
+화면에서 선택을 제한할 뿐만 아니라, 실제 저장 시 Service에서 최신 DB 상태를 다시 검증합니다.
+
+재할당은 기존 카드 할당 레코드의 직원 ID를 덮어쓰는 방식이 아닙니다.
+
+기존 레코드에 회수 시각과 처리 관리자, 사유를 기록하여 종료하고 새로운 할당 레코드를 생성합니다.
+
+예를 들어 카드 001번을 김민수 직원에서 이준호 직원으로 재할당하면 다음과 같이 관리됩니다.
+
+할당 이력	기존 할당	신규 할당
+카드 번호	001	001
+직원	김민수	이준호
+할당 시작	2026-12-01 09:00	2026-12-31 18:00
+할당 종료	2026-12-31 18:00	NULL
+회수 사유	인사이동	NULL
+상태	종료	현재 사용 중
+
+김민수 직원이 과거에 해당 카드로 기록했던 출퇴근 내역은 그대로 유지됩니다.
+
+
+5. DB 변경 사항
+SQLite 스키마 변경 및 마이그레이션은 없습니다. 기존 v7의 card_assignments 테이블을 활용합니다.
+
+컬럼	역할
+assignment_id	할당 이력 고유 UUID
+card_id	RFID 카드 식별자
+employee_id	할당된 직원
+assigned_at	할당 시작 시각
+assigned_by	할당 처리 관리자
+returned_at	회수 시각
+returned_by	회수 처리 관리자
+return_reason	회수 및 재할당 사유
+
+최초 할당은 기존 감사 이벤트 RFID_CARD_ASSIGNED로 기록하고, 회수·재할당 시에는 관리자가 입력한 변경 사유를 기존 할당 레코드에 저장합니다.
+
+기존 정책대로 자유 입력 사유를 공통 감사 로그에 중복 노출하지 않으며, 업무별 이력 상세 조회 및 감사 로그 GUI 통합은 STEP 20.11~20.13에서 확장합니다.
+
+또한 이번 작업은 RFID 리더기 입력을 사용하지 않으므로 STEP 20.3의 카드 등록용 실행 잠금은 적용하지 않습니다. 기존 출퇴근 프로그램과 DB 트랜잭션을 공유할 수 있지만 카드 인계·회수 중에는 해당 카드를 태그하지 않는 것을 권장합니다.
+
+6. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── models/
+│   │   └── rfid_card.py                  # 수정
+│   ├── repositories/
+│   │   └── assignment_repository.py      # 수정
+│   ├── services/
+│   │   ├── rfid_card_policy.py           # 수정
+│   │   └── rfid_card_service.py          # 수정
+│   └── gui/
+│       ├── application.py                # 수정
+│       ├── card_assignment.py            # 신규
+│       └── pages/
+│           └── cards.py                  # 수정
+├── tests/
+│   └── test_admin_card_assignment_gui.py # 신규
+├── STEP20_06_07_README.md
+└── STEP20_06_07_TEST_RESULTS.txt
+직원용 CLI 및 RFID GUI의 출퇴근 처리 로직은 변경하지 않았습니다.
+
+// 20.6~20.7 전용
+python -m unittest discover -s tests -p "test_admin_card_assignment_gui.py" -v
+// 기존 카드 관리 회귀
+python -m unittest discover -s tests -p "test_admin_rfid_card_core.py" -v
+python -m unittest discover -s tests -p "test_admin_card_registration_gui.py" -v
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+
+// 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+번호	테스트 항목	기대 결과
+01	미할당 카드 조회	사용 가능한 미할당 카드만 표시
+02	카드 할당 버튼 클릭	직원 선택 화면 표시
+03	직원 이름 및 사번 검색	검색 조건에 맞는 직원 조회
+04	직원에게 카드 지급	정상 할당 및 관리자 기록
+05	동일 직원에게 두 번째 카드 지급	할당 차단
+06	기존 직원에게 동일 카드 재할당	재할당 차단
+07	출근 중인 직원의 카드 회수	회수 차단
+08	퇴근 완료 후 카드 재할당	정상 처리
+09	재할당 카드로 출퇴근	새로운 직원의 출퇴근 기록 생성
+10	이전 직원 출퇴근 기록 확인	기존 기록 보존
+11	카드 회수 후 재지급	새로운 할당 이력 생성
+12	퇴직·비활성 직원에게 지급	할당 차단
+13	저장 확인에서 취소	DB 변경 없음
+14	작업 도중 로그아웃	미확정 작업 취소
+15	동일 카드 동시 변경 요청	충돌하는 작업 차단
+16	기존 RFID 카드 신규 등록	정상 동작 유지
+
+git commit -m "feat(rfid): add employee card assignment, return and transactional reassignment"

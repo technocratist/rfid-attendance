@@ -1,0 +1,45 @@
+STEP 20.6–20.7 — RFID card assignment / revoke / reassignment
+Test date: 2026-12-31 (KST)
+Environment: Linux, Python 3.12.16, SQLite 3.55.0
+Source: STEP 20.3–20.5 baseline + STEP 20.6–20.7 changes.
+No live attendance.db or attendance_dev_test.db was modified.
+
+1. Source compileall: PASS.
+
+2. Dedicated suite:
+   python -m unittest discover -s tests -p "test_admin_card_assignment_gui.py" -v
+   Ran 18 tests in 13.507s
+   OK (skipped=2)
+   16 passed, 0 failures/errors, 2 skipped (desktop display unavailable).
+
+3. Full project regression:
+   python -m unittest discover -s tests -v
+   Ran 1297 tests in 439.355s
+   OK (skipped=136)
+   1161 passed, 0 failures/errors, 136 skipped.
+
+   Subsets of that same full run (not additional executions):
+   - RFID card core:           20 total, 20 passed,  0 skipped.
+   - RFID card registration:   19 total, 17 passed,  2 skipped.
+   - RFID card assignment:     18 total, 16 passed,  2 skipped.
+   - Admin GUI runner pattern: 807 total, 684 passed, 123 skipped.
+
+   The full run emitted 55 ignored Tkinter Variable.__del__ exceptions
+   ("main thread is not in main loop") during the existing concurrent
+   employment term registration test. The runner finished with exit code 0.
+   Cause was not independently isolated. No unrelated Tkinter/contract code
+   was modified to suppress these warnings.
+
+4. Coverage:
+   Employee search and branch isolation, current card lookup, validation,
+   initial assignment, mandatory return/reassignment reasons, current holder
+   and manager, stale card/employee/assignment snapshots, open attendance
+   guards, concurrent changes, atomic rollback on audit failure, previous
+   attendance and assignment preservation, session expiry / confirmation
+   cancellation, page lifecycle and save-versus-refresh failure handling.
+
+5. Not verified in this environment:
+   Actual Windows desktop layout, physical USB HID reader, and Windows
+   --require-gui acceptance run. Use the existing development DB and manual
+   tests from README; do not use production DB for integration testing.
+   The original v7 schema is retained; no migration/new dependencies.
