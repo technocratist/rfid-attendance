@@ -128,6 +128,8 @@ class StorageTests(QueryFixture):
 
     def setUp(self):
         super().setUp()
+        clock=patch("app.services.schedule_sync_policy.today_kst",return_value=date(2027,1,1))
+        clock.start();self.addCleanup(clock.stop)
         self.employee("e")
         self.employee("f")
         self.write("INSERT INTO branches(branch_id,branch_code,name) VALUES('x','X','X')")
@@ -240,8 +242,12 @@ class StorageTests(QueryFixture):
             conn.commit()
 
     def test_generated_contract_period_and_break_checks(self):
-        svc=EmploymentTermService(self.access)
-        term=svc.register("e",TERM)
+        # Isolate the PART 1 raw repository constraints from PART 2 automatic
+        # contract registration, which now creates future schedule rows.
+        with closing(get_connection(self.db)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            term=EmploymentTermRepository(conn).insert("b","e","raw-term",TERM)
+            conn.commit()
         with closing(get_connection(self.db)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             repo=WorkScheduleRepository(conn)

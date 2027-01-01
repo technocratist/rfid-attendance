@@ -1,0 +1,36 @@
+STEP 22-A PART 2 TEST RESULTS
+
+Environment: Linux, Python 3.13.5, SQLite 3.46.1.
+All tests use isolated fixtures rather than the user's attendance.db or attendance_dev_test.db.
+No graphical display or physical RFID reader was available.
+
+STEP 22-A PART 2 (test_admin_schedule_sync): 23 run, 23 passed, 0 failures/errors, 0 skipped (16.597s).
+
+Regression: six disjoint batches covering 1,470 existing tests.
+Batch 0: 246 run, 219 passed, 27 skipped, OK (173.420s).
+Batch 1: 245 run, 229 passed, 16 skipped, OK (119.514s).
+Batch 2: 245 run, 213 passed, 32 skipped, OK (124.476s).
+Batch 3: 245 run, 221 passed, 24 skipped, OK (245.313s).
+Batch 4: first 244 cases completed (217 passed, 27 skipped); on the last existing test,
+         test_admin_card_write_gate, a headless Tkinter cleanup issue
+         ("main thread is not in main loop" / "Tcl_AsyncDelete") aborted the batch.
+         That last test passed in a standalone fresh process (1 run, 1 passed, 2.025s).
+Batch 5: 244 run, 221 passed, 23 skipped, OK (154.281s).
+Additional standalone card write contention test passed (already counted in batch 3).
+
+Unique test-case outcomes, including the one isolated rerun:
+ Total 1,493; passed 1,344; skipped 149; no reported assertion failures or test errors.
+ NOT a single clean full-discovery result: batch 4 aborted at Tkinter cleanup.
+ Repeat full discovery on Windows; GUI and physical hardware verification remains pending.
+
+PART 1 benchmark rerun in batch 0:
+ 60 employees; 14,400 attendance records and 14,400 review rows.
+ 1,260 month rows; v8 108.002s; v9 0.315s; exact rows/statistics match.
+ v9 <= 2s test passed. Timing depends on environment and concurrent load.
+
+New tests cover registration, read-only previews, idempotence, v6 uniform fixed
+and v9 weekday templates, variable schedules, night shifts, month boundaries,
+unbounded contracts, previously extended future schedules, change/renewal,
+manual/legacy preservation, conflicts, attendance/day review/event review/final
+payroll/substitution locks, resignation and soft deletion, atomic rollback on
+audit failure, stale previews, branch/session access, concurrent RFID and v8.

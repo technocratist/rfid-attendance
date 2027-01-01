@@ -7,6 +7,8 @@ from app.database.schema_versions import EMPLOYEE_SCHEMA_VERSIONS, PROFILE_SCHEM
 from app.database.schema_versions import schema_version, employee_schema_complete, profile_schema_complete
 from app.models.audit import AuditActor
 from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
+from app.models.work_schedule import WorkScheduleError
+from app.services.schedule_sync_policy import ScheduleSyncPolicy
 from app.models.employee import (
     DuplicateEmployeeCode, EmployeeConflict, EmployeeNotFound,
     EmployeeStateError, EmployeeUnavailable, EmployeeValidationError,
@@ -39,6 +41,8 @@ class EmployeeService:
                 raise EmployeeUnavailable("직원 관리 DB 마이그레이션(v4)이 필요합니다.")
             try:
                 yield EmployeeRepository(conn), session
+            except WorkScheduleError as exc:
+                raise EmployeeStateError(str(exc)) from None
             except sqlite3.Error:
                 # Constraint failures / storage failures do not leak SQL or PII.
                 raise EmployeeUnavailable("직원 DB 처리 실패. 데이터와 시스템 상태를 확인하세요.") from None
@@ -140,6 +144,10 @@ class EmployeeService:
                 if ((earliest is not None and data.hired_on > earliest) or
                         (latest is not None and data.resigned_on is not None and data.resigned_on < latest)):
                     raise EmployeeStateError("기존 출퇴근 기록을 제외하는 입사일·퇴직일로 변경할 수 없습니다.")
+            if schema_version(repo.conn)>=9 and (data.hired_on!=before.hired_on or data.resigned_on!=before.resigned_on):
+                sync=ScheduleSyncPolicy(repo.conn,session)
+                plan=sync.retirement_plan(before,hired_on=data.hired_on,resigned_on=data.resigned_on)
+                sync.cancel_phase(plan)
             audit = AuditService(repo.conn, branch, AuditActor.admin(session.admin_id))
             reason = ("직원 재직 상태 변경" if data.status != before.status
                       else "직원 기본 정보 수정")
@@ -164,6 +172,11 @@ class EmployeeService:
                 raise EmployeeStateError("미종료 근무 기록을 먼저 처리하세요.")
             if repo.has_active_assignment(session.branch_id, employee_id):
                 raise EmployeeStateError("삭제 전 RFID 카드 할당을 회수하세요.")
+            if schema_version(repo.conn)>=9:
+                sync=ScheduleSyncPolicy(repo.conn,session)
+                plan=sync.retirement_plan(employee,hired_on=employee.hired_on,
+                                          resigned_on=employee.resigned_on,deleting=True)
+                sync.cancel_phase(plan)
             audit = AuditService(repo.conn, session.branch_id, AuditActor.admin(session.admin_id))
             with audit.track("employees", employee_id, "UPDATE", "직원 논리적 삭제"):
                 repo.soft_delete(session.branch_id, employee_id,

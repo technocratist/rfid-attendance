@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import replace
 import sqlite3
-from uuid import uuid4
+from uuid import uuid4, UUID
 
 from app.database.schema_versions import PROFILE_SCHEMA_VERSIONS, work_schedule_schema_complete
 from app.database.schema_versions import schema_version, profile_schema_complete, conditions_schema_complete, CONDITION_COLUMNS, SCHEDULE_COLUMNS, schedule_schema_complete, variable_schema_complete
@@ -10,6 +10,9 @@ from app.infrastructure.system_clock import today_kst
 from app.models.audit import AuditActor
 from app.models.employee_roster import EmployeeRosterItem, EmployeeRosterPage
 from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
+from app.models.work_schedule import WorkScheduleError
+from app.models.schedule_plan import ContractSchedulePreview
+from app.services.schedule_sync_policy import ScheduleSyncPolicy, prospective_term
 from app.models.employment_term import (
     EmploymentTerm, EmploymentTermOverview, EmploymentTermConflict, EmploymentTermNotFound,
     EmploymentTermOverlap, EmploymentTermStateError, EmploymentTermUnavailable,
@@ -57,6 +60,8 @@ class EmploymentTermService:
                 } <= guards:
                     raise EmploymentTermUnavailable("근로계약 DB 구조가 올바르지 않습니다.")
                 yield EmploymentTermRepository(conn), session
+            except WorkScheduleError as exc:
+                raise EmploymentTermStateError(str(exc)) from None
             except sqlite3.Error:
                 raise EmploymentTermUnavailable("근로계약 DB 처리 실패. 데이터와 시스템 상태를 확인하세요.") from None
 
@@ -95,6 +100,43 @@ class EmploymentTermService:
     @staticmethod
     def _audit(repo, session):
         return AuditService(repo.conn, session.branch_id, AuditActor.admin(session.admin_id))
+
+    @staticmethod
+    def _new_term_id(expected_preview):
+        if expected_preview is None:
+            return str(uuid4())
+        try:
+            if not isinstance(expected_preview,ContractSchedulePreview):
+                raise ValueError
+            ident=str(UUID(expected_preview.next_term_id))
+            if ident!=expected_preview.next_term_id:
+                raise ValueError
+            return ident
+        except (ValueError,TypeError,AttributeError):
+            raise EmploymentTermConflict() from None
+
+    @staticmethod
+    def _schedule_plan(repo,session,employee,replacements,*,operation,before,data,next_id,
+                       preview,expected_preview):
+        if schema_version(repo.conn)<9:
+            if preview or expected_preview is not None:
+                raise EmploymentTermUnavailable("일정 미리보기에는 v9 DB가 필요합니다.")
+            return None,None,()
+        sync=ScheduleSyncPolicy(repo.conn,session)
+        plan=sync.plan(employee,replacements=replacements)
+        result=ContractSchedulePreview(operation,employee.employee_id,next_id,before,data,plan)
+        if preview:
+            return sync,result,()
+        if expected_preview is not None and (not isinstance(expected_preview,ContractSchedulePreview)
+                                             or result!=expected_preview):
+            raise EmploymentTermConflict()
+        cancelled=sync.cancel_phase(plan)
+        return sync,plan,cancelled
+
+    @staticmethod
+    def _finish_schedule(sync,plan,cancelled):
+        if sync is not None:
+            sync.create_phase(plan,cancelled)
 
     def get(self, term_id):
         with self._scope() as (repo, session):
@@ -191,8 +233,14 @@ class EmploymentTermService:
         """KST calendar date; independent of the host's local timezone."""
         return self.applicable(employee_id, today_kst().isoformat())
 
-    def register(self, employee_id, data):
-        with self._scope(write=True) as (repo, session):
+    def register(self, employee_id, data, *, expected_preview=None):
+        return self._register(employee_id,data,preview=False,expected_preview=expected_preview)
+
+    def preview_register(self,employee_id,data):
+        return self._register(employee_id,data,preview=True,expected_preview=None)
+
+    def _register(self,employee_id,data,*,preview,expected_preview):
+        with self._scope(write=not preview) as (repo, session):
             branch = session.branch_id
             employee = self._employee(repo, branch, employee_id)
             data = normalize_term(data)
@@ -200,53 +248,82 @@ class EmploymentTermService:
             self._no_overlap(repo, branch, employee.employee_id, data)
             self._no_final_payroll(repo, branch, employee.employee_id,
                                    [(data.effective_from, data.effective_to)])
-            term_id = str(uuid4())
+            term_id = self._new_term_id(expected_preview)
+            if repo.get(branch,term_id) is not None:
+                raise EmploymentTermConflict()
+            sync,plan,cancelled=self._schedule_plan(repo,session,employee,
+                {term_id:prospective_term(term_id,employee.employee_id,data)},
+                operation="REGISTER",before=None,data=data,next_id=term_id,
+                preview=preview,expected_preview=expected_preview)
+            if preview:
+                return plan
             with self._audit(repo, session).track("employment_terms", term_id, "CREATE", "근로계약 신규 등록"):
-                return repo.insert(branch, employee.employee_id, term_id, data)
+                result=repo.insert(branch, employee.employee_id, term_id, data)
+            self._finish_schedule(sync,plan,cancelled)
+            return result
 
-    def update(self, term_id, data, *, expected):
-        """Explicit correction, not a new condition version.
+    def update(self, term_id, data, *, expected,expected_preview=None):
+        """Explicit correction, not a new condition version."""
+        return self._update(term_id,data,expected=expected,preview=False,expected_preview=expected_preview)
 
-        Ordinary changes to wages/conditions must use change() or renew().
-        Preserve calculation history of finalized payroll. No-op => no audit.
-        """
-        with self._scope(write=True) as (repo, session):
+    def preview_update(self,term_id,data,*,expected):
+        return self._update(term_id,data,expected=expected,preview=True,expected_preview=None)
+
+    def _update(self,term_id,data,*,expected,preview,expected_preview):
+        with self._scope(write=not preview) as (repo, session):
             branch = session.branch_id
             before, employee = self._existing(repo, branch, term_id)
             self._expect(before, expected)
             data = normalize_term(data)
-            if before.weekday_templates and not data.weekday_templates:
+            if before.weekday_templates and not data.weekday_templates and not preview and expected_preview is None:
                 raise EmploymentTermStateError("요일별 시간표 계약은 STEP 22 전용 편집 기능으로 변경하세요.")
             validate_employee_period(employee, data)
-            if before.as_input() == data:
+            if before.as_input() == data and not preview and expected_preview is None:
                 return before
             self._no_overlap(repo, branch, employee.employee_id, data, exclude=before.term_id)
             self._no_final_payroll(repo, branch, employee.employee_id, affected_windows(before, data))
+            sync,plan,cancelled=self._schedule_plan(repo,session,employee,
+                {before.term_id:prospective_term(before.term_id,employee.employee_id,data)},
+                operation="UPDATE",before=before,data=data,next_id=before.term_id,
+                preview=preview,expected_preview=expected_preview)
+            if preview:
+                return plan
+            if before.as_input()==data:
+                self._finish_schedule(sync,plan,cancelled)
+                return before
             with self._audit(repo, session).track("employment_terms", before.term_id, "UPDATE", "근로계약 정보 정정"):
-                return repo.update(branch, before.term_id, data, expected=before)
+                result=repo.update(branch, before.term_id, data, expected=before)
+            self._finish_schedule(sync,plan,cancelled)
+            return result
 
-    def change(self, term_id, data, *, expected):
+    def change(self, term_id, data, *, expected,expected_preview=None):
         """Split an existing interval at the new conditions' effective date.
 
         Maintain its original end; use renew() for a new contract period.
         """
-        return self._successor(term_id, data, expected=expected, renewal=False)
+        return self._successor(term_id, data, expected=expected, renewal=False,preview=False,expected_preview=expected_preview)
 
-    def renew(self, term_id, data, *, expected):
+    def renew(self, term_id, data, *, expected,expected_preview=None):
         """Create a new term following the latest term; never overwrite history.
 
         If the old term extends into the new term, close it at the new start.
         If the old term already ended, leave it unchanged (a gap is allowed).
         """
-        return self._successor(term_id, data, expected=expected, renewal=True)
+        return self._successor(term_id, data, expected=expected, renewal=True,preview=False,expected_preview=expected_preview)
 
-    def _successor(self, term_id, data, *, expected, renewal):
-        with self._scope(write=True) as (repo, session):
+    def preview_change(self,term_id,data,*,expected):
+        return self._successor(term_id,data,expected=expected,renewal=False,preview=True,expected_preview=None)
+
+    def preview_renew(self,term_id,data,*,expected):
+        return self._successor(term_id,data,expected=expected,renewal=True,preview=True,expected_preview=None)
+
+    def _successor(self, term_id, data, *, expected, renewal,preview,expected_preview):
+        with self._scope(write=not preview) as (repo, session):
             branch = session.branch_id
             before, employee = self._existing(repo, branch, term_id)
             self._expect(before, expected)
             data = normalize_term(data)
-            if before.weekday_templates and not data.weekday_templates:
+            if before.weekday_templates and not data.weekday_templates and not preview and expected_preview is None:
                 raise EmploymentTermStateError("요일별 시간표 계약은 STEP 22 전용 편집 기능으로 변경하세요.")
             validate_employee_period(employee, data)
             if data.effective_from <= before.effective_from:
@@ -271,11 +348,23 @@ class EmploymentTermService:
             if shortened is not None:
                 windows.extend(affected_windows(before, shortened))
             self._no_final_payroll(repo, branch, employee.employee_id, windows)
+            new_id = self._new_term_id(expected_preview)
+            if repo.get(branch,new_id) is not None:
+                raise EmploymentTermConflict()
+            replacements={new_id:prospective_term(new_id,employee.employee_id,data)}
+            if shortened is not None:
+                replacements[before.term_id]=prospective_term(before.term_id,employee.employee_id,shortened)
+            sync,plan,cancelled=self._schedule_plan(repo,session,employee,replacements,
+                operation="RENEW" if renewal else "CHANGE",before=before,data=data,next_id=new_id,
+                preview=preview,expected_preview=expected_preview)
+            if preview:
+                return plan
             audit = self._audit(repo, session)
             reason = "근로계약 갱신" if renewal else "근로계약 조건 변경"
             if shortened is not None:
                 with audit.track("employment_terms", before.term_id, "UPDATE", reason + " (이전 계약 종료)"):
                     repo.update(branch, before.term_id, shortened, expected=before)
-            new_id = str(uuid4())
             with audit.track("employment_terms", new_id, "CREATE", reason):
-                return repo.insert(branch, employee.employee_id, new_id, data)
+                result=repo.insert(branch, employee.employee_id, new_id, data)
+            self._finish_schedule(sync,plan,cancelled)
+            return result
