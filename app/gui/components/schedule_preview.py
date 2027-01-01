@@ -10,6 +10,7 @@ ACTIONS={"ADD":"추가","CHANGE":"변경","CANCEL":"취소","KEEP":"유지","PRO
 REASONS={"PAST_SCHEDULE":"과거 일정","ATTENDANCE_EXISTS":"실제 출퇴근 기록",
          "DAY_REVIEWED":"근태 검토 완료","EVENT_REVIEWED":"RFID 검토 완료",
          "FINAL_PAYROLL":"확정 급여","SUBSTITUTION_LINKED":"대타 연결",
+         "MANUAL_OVERRIDE":"개별 변경·취소 유지","DESIGNATED_OFF":"지정 휴무 유지",
          "MANUAL_MATCH":"수동 일정 일치","MANUAL_REVIEW_REQUIRED":"수동 일정 검토 필요",
          "INTERVAL_CONFLICT":"시간 충돌","AMBIGUOUS_GENERATED":"자동 일정 중복"}
 

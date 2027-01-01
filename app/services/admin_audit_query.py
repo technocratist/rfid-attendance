@@ -24,7 +24,7 @@ from app.services.audit_service import AuditService
 CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관리자 계정",
               "employees": "직원 관리", "employment_terms": "근로계약 관리",
               "rfid_cards": "RFID 카드 관리", "card_assignments": "RFID 카드 할당",
-              "work_schedules": "근무 일정 관리"}
+              "work_schedules": "근무 일정 관리", "work_day_status": "휴무·일별 근태"}
 EVENTS = {
     "LOGIN_SUCCESS": ("로그인 성공", "success"),
     "LOGIN_FAILED": ("로그인 실패", "failure"),
@@ -406,6 +406,10 @@ def _schedule_snapshot(raw):
             fields.append("근무일: "+day)
     except ValueError:
         pass
+    kind = obj.get("day_type")
+    if isinstance(kind,str) and kind in ("OFF","CONTRACTED","EXTRA","HOLIDAY","WEEKLY_REST"):
+        fields.append("일 구분: "+{"OFF":"지정 휴무","CONTRACTED":"정상 근무","EXTRA":"추가 근무",
+                              "HOLIDAY":"휴일","WEEKLY_REST":"주휴일"}[kind])
     status=obj.get("status")
     if status in ("PLANNED","CANCELLED"):
         fields.append("상태: "+("예정" if status=="PLANNED" else "취소"))
@@ -438,13 +442,18 @@ def _project(log, accounts):
         reason = TERM_REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
         if reason in ("근로계약 갱신", "근로계약 조건 변경"):
             event = reason
-    elif log.target_table=="work_schedules":
+    elif log.target_table in ("work_schedules","work_day_status"):
         target_id=_id(log.target_id)
-        target="근무 일정 "+(target_id[:8]+"…" if target_id!="—" else "")
+        target=("일별 근태 " if log.target_table=="work_day_status" else "근무 일정 ")+(target_id[:8]+"…" if target_id!="—" else "")
         allowed={"계약 일정 동기화: 기존 일정 취소":"일정 취소","계약 일정 동기화: 정상 근무 생성":"일정 생성"}
         event=allowed.get(log.reason,"기타 일정 변경")
         status="success" if log.action=="CREATE" else "warning"
         reason=allowed.get(log.reason,"등록되지 않은 사유 (원문 비공개)")
+        label, sep, note = (log.reason or "").partition(" | ")
+        if label.startswith("일정 복원 ") and _id(label[6:])!="—":
+            label="일정 복원"
+        if sep and label in ("일정 추가","일정 수정","일정 취소","일정 복원","휴무 지정","휴무 해제","휴무 지정 취소분"):
+            event,reason=label,_text(note,300)
     elif log.target_table in CARD_TABLES:
         target_id = _id(log.target_id)
         target = ("카드 " if log.target_table=="rfid_cards" else "할당 ") + (
@@ -479,7 +488,7 @@ def _project(log, accounts):
     elif log.target_table == "employment_terms":
         detail.extend(("변경 전: " + _term_snapshot(log.before_json),
                        "변경 후: " + _term_snapshot(log.after_json)))
-    elif log.target_table=="work_schedules":
+    elif log.target_table in ("work_schedules","work_day_status"):
         detail.extend(("변경 전: "+_schedule_snapshot(log.before_json),
                        "변경 후: "+_schedule_snapshot(log.after_json)))
     elif log.target_table in CARD_TABLES:

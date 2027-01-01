@@ -82,18 +82,23 @@ class AdminApplication(tk.Frame):
                 authorize_audit=self.authorize_audit_detail if session.role == SUPER_ADMIN and "audit" not in overrides else None)
         self._schedule_service = None
         self._calendar_service = None
+        self._editor_service = None
         if context is not None and session.role is not None and "schedules" not in overrides:
             from app.services.schedule_generation_service import ScheduleGenerationService
             from app.services.calendar_query_service import CalendarQueryService
             from app.gui.pages.schedule_workspace import ScheduleWorkspacePage
+            from app.services.schedule_editor_service import ScheduleEditorService
+            self._editor_service = ScheduleEditorService(self.session_access)
             self._schedule_service = ScheduleGenerationService(self.session_access)
             self._calendar_service = CalendarQueryService(self.session_access)
             self._factories["schedules"] = partial(ScheduleWorkspacePage,
                 operation=self.schedule_operation, query_loader=self.refresh_schedule_calendar,
+                edit_operation=self.edit_schedule,
                 authorize=self._require_access)
             if self._employee_service is not None:
                 self._factories["employees"] = partial(
-                    self._factories["employees"], calendar_loader=self.refresh_schedule_calendar)
+                    self._factories["employees"], calendar_loader=self.refresh_schedule_calendar,
+                    edit_operation=self.edit_schedule)
         self._card_service = None
         if context is not None and session.role is not None:
             from app.services.rfid_card_service import RfidCardService
@@ -337,6 +342,18 @@ class AdminApplication(tk.Frame):
                 self._deny_access(exc)
                 raise
         return self._load_protected(call)
+
+    def edit_schedule(self, method, *args, **kwargs):
+        self._require_access()
+        if self._editor_service is None or method not in ("load_day","change"):
+            raise SessionRequired("일정 편집에 접근할 수 없습니다.")
+        if method=="load_day":
+            return self._load_protected(lambda:self._editor_service.load_day(*args,**kwargs))
+        try:
+            return self._editor_service.change(*args,**kwargs)
+        except AuthError as exc:
+            self._deny_access(exc)
+            raise
 
     def refresh_schedule_calendar(self, criteria):
         self._require_access()

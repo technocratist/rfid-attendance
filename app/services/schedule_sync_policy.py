@@ -182,7 +182,23 @@ class ScheduleSyncPolicy:
                 reasons=tuple(dict.fromkeys(reasons+locks.reasons(new)))
             changes.append(ScheduleChange("BLOCKED" if reasons else ("CHANGE" if new else "CANCEL"),
                                            s.work_date,s,new,reasons))
+        # Explicit, contract-bound manual rows include cancellations. Do not
+        # resurrect them during batch generation. Unbound legacy entries retain
+        # the original match/conflict rules.
+        if desired:
+            days = [d for _, d in desired]
+            bounds = (employee.employee_id, min(days), max(days))
+            off = {r[0] for r in self.conn.execute("""SELECT work_date FROM work_day_status
+                WHERE employee_id=? AND work_date BETWEEN ? AND ?
+                AND day_type IN ('OFF','WEEKLY_REST','HOLIDAY')""", bounds)}
+            manual = {r[0] for r in self.conn.execute("""SELECT work_date FROM work_schedules
+                WHERE employee_id=? AND work_date BETWEEN ? AND ? AND source='MANUAL'
+                AND term_id IS NOT NULL AND schedule_kind='CONTRACTED'""", bounds)}
         for new in desired.values():
+            if new.work_date in off or new.work_date in manual:
+                why = "DESIGNATED_OFF" if new.work_date in off else "MANUAL_OVERRIDE"
+                changes.append(ScheduleChange("PROTECTED",new.work_date,None,new,(why,)))
+                continue
             matched=[s for s in active if s.source!="GENERATED" and equivalent_manual(s,new)]
             if len(matched)==1:
                 # Already present; no new write even on a protected day.

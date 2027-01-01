@@ -10,9 +10,10 @@ from app.models.auth import AuthError
 
 
 class ScheduleWorkspacePage(BasePage):
-    def __init__(self,parent,theme,spec,navigate,*,operation,query_loader,authorize):
+    def __init__(self,parent,theme,spec,navigate,*,operation,query_loader,authorize,edit_operation=None):
         super().__init__(parent,theme,spec,navigate)
         self.operation,self.query_loader,self.authorize=operation,query_loader,authorize
+        self.edit_operation=edit_operation
         self._visible=False
         self._active_tab=None
         self._generation_page=None
@@ -29,7 +30,7 @@ class ScheduleWorkspacePage(BasePage):
         self.body.grid(row=1,column=0,sticky="nsew")
         self.body.columnconfigure(0,weight=1)
         self.body.rowconfigure(0,weight=1)
-        self.calendar=OverallScheduleCalendar(self.body,theme,spec,navigate,query_loader=query_loader,authorize=authorize,open_employee=self.open_employee)
+        self.calendar=OverallScheduleCalendar(self.body,theme,spec,navigate,query_loader=query_loader,authorize=authorize,open_employee=self.open_employee,edit_operation=edit_operation)
 
     def _page(self,key):
         if key=="calendar":return self.calendar
@@ -74,7 +75,7 @@ class ScheduleWorkspacePage(BasePage):
             return False
         child=EmployeeScheduleCalendar(self.body,self.theme,self.spec,self.navigate,
                 employee_id=employee_id,query_loader=self.query_loader,authorize=self.authorize,
-                initial_date=selected_date,on_back=lambda:self.show_tab("calendar"))
+                initial_date=selected_date,edit_operation=self.__dict__.get("edit_operation"),on_back=lambda:self.show_tab("calendar"))
         self._employee_page=child
         self.calendar.on_hide()
         self.calendar.grid_remove()

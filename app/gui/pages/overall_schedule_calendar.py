@@ -1,4 +1,4 @@
-"""STEP 22-B PART 2-A — read-only monthly branch schedule screen."""
+"""Monthly branch schedule and shared date editor entry point."""
 import tkinter as tk
 from tkinter import ttk
 from app.gui.pages.base import BasePage
@@ -28,9 +28,11 @@ COLUMNS=(
 
 
 class OverallScheduleCalendar(BasePage):
-    def __init__(self,parent,theme,spec,navigate,*,query_loader,authorize,today=today_kst,show_filters=True,open_employee=None):
+    def __init__(self,parent,theme,spec,navigate,*,query_loader,authorize,today=today_kst,show_filters=True,open_employee=None,edit_operation=None):
         super().__init__(parent,theme,spec,navigate)
         self.query_loader=query_loader
+        self.edit_operation=edit_operation
+        self.editor=None
         self.open_employee=open_employee
         self.authorize=authorize
         self.today=today
@@ -120,6 +122,14 @@ class OverallScheduleCalendar(BasePage):
         self.detail_card=panel(self.content)
         self._build_calendar()
         self._build_detail()
+        if edit_operation is not None:
+            self.edit_button=button(self.detail_card,"일정 설정",self.open_editor,variant="primary")
+            self.edit_button.grid(row=0,column=1,sticky="e",padx=10,pady=4)
+            self.day_title.grid_configure(columnspan=1)
+            for child in self.detail_card.grid_slaves(column=0):
+                if int(child.grid_info()["row"])>0 and not (
+                        int(child.grid_info()["row"])==3 and self.open_employee is not None):
+                    child.grid_configure(columnspan=2)
         self.content.bind("<Configure>",self._content_size,add="+")
         self.scroller.bind("<Configure>",self._resize,add="+")
         for w in (self.scroller,self.content,self.calendar_card,*self.day_buttons):
@@ -130,6 +140,39 @@ class OverallScheduleCalendar(BasePage):
         self._clear()
         self._traces=[(v,v.trace_add("write",self._criteria_changed)) for v in
                       (self.year,self.month,self.workplace,self.position,self.keyword)]
+
+    def open_editor(self):
+        if not self._visible or self._snapshot is None or self.edit_operation is None or self.editor is not None:
+            return False
+        try:
+            self.authorize()
+        except AuthError:
+            return False
+        from app.gui.components.schedule_editor import ScheduleEditorDialog
+        people=tuple(item.employee for item in self._snapshot.employees)
+        if not people:
+            self.message.configure(text="조회 조건에 해당하는 직원이 없습니다.",fg=DANGER)
+            return False
+        selected=self.__dict__.get("employee_id") or self._selected_employee_id()
+        # Never silently choose the first employee of an unselected roster.
+        dialog=ScheduleEditorDialog(self,self.theme,self.edit_operation,
+                                    self.nav.selected_date.isoformat(),people,selected)
+        self.editor=dialog
+        try:
+            if selected is not None or len(people)==1:
+                dialog.reload()
+                if self.editor is None or not dialog.winfo_exists():return False
+            else:
+                dialog.picker.set("")
+                dialog.choose()
+                dialog.notice.configure(text="일정을 변경할 직원을 선택하세요.")
+                dialog._default_focus=dialog.picker
+            if not dialog.show():return False
+        finally:
+            self.editor=None
+        if self._visible and not self.refresh():
+            self.message.configure(text="저장은 완료됐습니다. 달력을 다시 조회하세요.",fg=DANGER)
+        return True
 
     def _criteria_changed(self,*_):
         if self._visible:
@@ -419,6 +462,7 @@ class OverallScheduleCalendar(BasePage):
 
     def on_hide(self):
         self._visible=False
+        if self.__dict__.get("editor") is not None:self.editor.cancel()
         self._clear()
         self.message.configure(text="")
 

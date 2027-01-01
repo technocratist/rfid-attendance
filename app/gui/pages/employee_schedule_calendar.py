@@ -24,15 +24,15 @@ class EmployeeScheduleCalendar(OverallScheduleCalendar):
     """Shared month controls and responsive layout, exact employee scope only.
 
     Owner chooses the source screen and destroys this child on return/hide.
-    No new DB connection, edit operation, or account privilege is introduced.
+    Editing is delegated to the same authorized operation as the overall calendar.
     """
     def __init__(self,parent,theme,spec,navigate,*,employee_id,query_loader,authorize,
-                 on_back,initial_date=None,today=today_kst):
+                 on_back,initial_date=None,today=today_kst,edit_operation=None):
         self.employee_id=employee_id
         self.on_back=on_back
         self._person=None
         super().__init__(parent,theme,spec,navigate,query_loader=query_loader,
-                         authorize=authorize,today=today,show_filters=False)
+                         authorize=authorize,today=today,show_filters=False,edit_operation=edit_operation)
         if initial_date is not None:
             self.nav=CalendarNavigation.at(initial_date)
         row=tk.Frame(self.filters_panel,bg=WHITE)
@@ -126,7 +126,7 @@ class EmployeeScheduleCalendar(OverallScheduleCalendar):
         self._snapshot,self._person=result,person
         self.identity.configure(text=employee_heading(person.employee))
         self.contract_history.set_rows((c.term_id,(contract_text(c),)) for c in person.contracts)
-        self.message.configure(text="예정 근무 조회 전용 · 근무 시작일 기준 월간 집계 · 실제 RFID 기록은 미반영",fg=MUTED)
+        self.message.configure(text="예정 근무 · 근무 시작일 기준 월간 집계 · 실제 RFID 기록은 미반영",fg=MUTED)
         self._render_cells()
         return self._render_selected()
 

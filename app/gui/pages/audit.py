@@ -68,7 +68,7 @@ class AuditPage(PlaceholderPage):
             widget.grid(row=row, column=col+1, sticky="ew", padx=(0, 8), pady=4)
 
         categories = CATEGORIES if employee_id is None else {
-            key: CATEGORIES[key] for key in ("", "employees", "employment_terms", "card_assignments", "work_schedules")}
+            key: CATEGORIES[key] for key in ("", "employees", "employment_terms", "card_assignments", "work_schedules", "work_day_status")}
         self.category_box = combobox(filters, theme, values=categories.values(),
                                      textvariable=self.category, width=11)
         self.action_box = combobox(filters, theme, values=EVENT_OPTIONS.values(),

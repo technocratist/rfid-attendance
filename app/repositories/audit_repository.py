@@ -212,8 +212,12 @@ class AuditRepository:
                 (target_table='work_schedules' AND EXISTS (
                     SELECT 1 FROM work_schedules s JOIN employees e ON e.employee_id=s.employee_id
                     WHERE s.schedule_id=audit_logs.target_id AND e.branch_id=audit_logs.branch_id
+                    AND e.employee_id=?)) OR
+                (target_table='work_day_status' AND EXISTS (
+                    SELECT 1 FROM work_day_status d JOIN employees e ON e.employee_id=d.employee_id
+                    WHERE d.day_status_id=audit_logs.target_id AND e.branch_id=audit_logs.branch_id
                     AND e.employee_id=?)))""")
-            params.extend((employee_id, employee_id, employee_id, employee_id))
+            params.extend((employee_id,) * 5)
         if admin_search is not None:
             if not isinstance(admin_search, str) or not 1 <= len(admin_search) <= 100:
                 raise ValueError("Invalid administrator search")
