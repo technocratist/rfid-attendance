@@ -131,18 +131,11 @@ class OverallScheduleCalendar(BasePage):
             self.edit_button=button(self.detail_card,"일정 설정",self.open_editor,variant="primary")
             self.edit_button.grid(row=0,column=1,sticky="e",padx=10,pady=4)
             self.day_title.grid_configure(columnspan=1)
-            for child in self.detail_card.grid_slaves(column=0):
-                if int(child.grid_info()["row"])>0 and not (
-                        int(child.grid_info()["row"])==3 and self.open_employee is not None):
-                    child.grid_configure(columnspan=2)
         if comparison_loader is not None:
             from app.gui.components.schedule_comparison import ScheduleComparisonPanel
-            for child in self.detail_card.grid_slaves():
-                index=int(child.grid_info()["row"])
-                if index>=5:child.grid_configure(row=index+1)
             self.comparison=ScheduleComparisonPanel(self.detail_card,theme,authorize,comparison_loader,
                                                    self.open_attendance if attendance_factory else None)
-            self.comparison.grid(row=5,column=0,columnspan=2,sticky="ew",padx=10,pady=7)
+            self.comparison.grid(row=8,column=0,columnspan=2,sticky="ew",padx=10,pady=7)
         self.content.bind("<Configure>",self._content_size,add="+")
         self.scroller.bind("<Configure>",self._resize,add="+")
         for w in (self.scroller,self.content,self.calendar_card,*self.day_buttons):
@@ -282,26 +275,27 @@ class OverallScheduleCalendar(BasePage):
         self.day_title=label(card,self.theme,"",font="card",bg=WHITE)
         self.day_title.grid(row=0,column=0,sticky="w",padx=10,pady=(9,3))
         self.day_summary=label(card,self.theme,"",font="small",fg=MUTED,bg=WHITE,wraplength=460)
-        self.day_summary.grid(row=1,column=0,sticky="ew",padx=10,pady=(0,4))
+        self.day_summary.grid(row=1,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,4))
         self.day_issues=label(card,self.theme,"",font="small",fg=DANGER,bg=WHITE,wraplength=460)
-        self.day_issues.grid(row=2,column=0,sticky="ew",padx=10,pady=(0,3))
+        self.day_issues.grid(row=2,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,3))
+        self._place_timeline("시간대별 근무 타임라인")
         checkbutton(card,"미생성·검토 함께 보기",variable=self.include_issues,
-                    command=self._render_selected).grid(row=3,column=0,sticky="w",padx=10,pady=(0,4))
+                    command=self._render_selected).grid(row=6,column=0,sticky="w",padx=10,pady=(0,4))
         self.table=DataTable(card,COLUMNS,height=6)
-        self.table.grid(row=4,column=0,sticky="ew",padx=10,pady=(0,8))
+        self.table.grid(row=7,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,8))
         if self.open_employee is not None:
             self.employee_button=button(card,"선택 직원 상세 달력",self.open_selected_employee,variant="secondary")
-            self.employee_button.grid(row=3,column=1,sticky="e",padx=10,pady=(0,4))
-            # Keep the action beside the checkbox without reducing the main table width.
-            for child in card.grid_slaves():
-                if int(child.grid_info()["row"])!=3:child.grid_configure(columnspan=2)
+            self.employee_button.grid(row=6,column=1,sticky="e",padx=10,pady=(0,4))
             self.table.tree.bind("<<TreeviewSelect>>",lambda _e:self._employee_button_state(),add="+")
             self.table.tree.bind("<Double-1>",self._double_click_employee,add="+")
             self.table.tree.bind("<Return>",lambda _e:self.open_selected_employee(),add="+")
-        label(card,self.theme,"시간대별 근무 타임라인",font="section",bg=WHITE).grid(
-            row=5,column=0,columnspan=2,sticky="w",padx=10,pady=(2,4))
-        self.timeline=StaffingTimeline(card,self.theme)
-        self.timeline.grid(row=6,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,8))
+
+    def _place_timeline(self, title):
+        # Shared grid: summary 0–3, staffing 4–5, list 6–7, comparison 8.
+        self.timeline_title=label(self.detail_card,self.theme,title,font="section",bg=WHITE)
+        self.timeline_title.grid(row=4,column=0,columnspan=2,sticky="w",padx=10,pady=(2,4))
+        self.timeline=StaffingTimeline(self.detail_card,self.theme)
+        self.timeline.grid(row=5,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,8))
 
     def _selected_employee_id(self):
         if not self._visible or self._snapshot is None:return None
@@ -433,8 +427,10 @@ class OverallScheduleCalendar(BasePage):
             return False
         self._render_cells()
         result=self._render_selected()
-        # On a narrow window bring the selected day's detail into view.
-        if result and not self._wide:
+        # A new date should bring the staffing graph back into view.
+        if result and self._wide:
+            self.scroller.yview_moveto(0)
+        elif result:
             self.content.update_idletasks()
             height=max(1,self.content.winfo_height())
             self.scroller.yview_moveto(self.detail_card.winfo_y()/height)

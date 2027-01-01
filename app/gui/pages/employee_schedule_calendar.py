@@ -4,7 +4,6 @@ from app.gui.schedule_calendar_policy import transfer_lines, split_hours, color_
 from app.gui.pages.overall_schedule_calendar import OverallScheduleCalendar
 from app.gui.components import label,button
 from app.gui.components.table import DataTable,TableColumn
-from app.gui.components.staffing_timeline import StaffingTimeline
 from app.gui.styles import WHITE, MUTED, BLUE, DANGER, BORDER
 from app.gui.schedule_calendar_policy import CalendarNavigation, STATUS_LABELS, duration
 from app.gui.employee_calendar_policy import (
@@ -73,19 +72,17 @@ class EmployeeScheduleCalendar(OverallScheduleCalendar):
         self.day_title=label(card,self.theme,"",font="card",bg=WHITE)
         self.day_title.grid(row=0,column=0,sticky="w",padx=10,pady=(9,3))
         self.contract_label=label(card,self.theme,"",font="small",fg=MUTED,bg=WHITE,wraplength=460)
-        self.contract_label.grid(row=1,column=0,sticky="ew",padx=10,pady=(0,4))
+        self.contract_label.grid(row=1,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,4))
         self.day_summary=label(card,self.theme,"",font="small",fg=MUTED,bg=WHITE,wraplength=460)
-        self.day_summary.grid(row=2,column=0,sticky="ew",padx=10,pady=(0,4))
+        self.day_summary.grid(row=2,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,4))
         self.day_issues=label(card,self.theme,"",font="small",fg=MUTED,bg=WHITE,wraplength=460)
-        self.day_issues.grid(row=3,column=0,sticky="ew",padx=10,pady=(0,4))
+        self.day_issues.grid(row=3,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,4))
+        self._place_timeline("선택일 근무 타임라인")
         self.table=DataTable(card,COLUMNS,height=6)
-        self.table.grid(row=4,column=0,sticky="ew",padx=10,pady=(0,8))
-        label(card,self.theme,"선택일 근무 타임라인",font="section",bg=WHITE).grid(row=5,column=0,sticky="w",padx=10,pady=(2,4))
-        self.timeline=StaffingTimeline(card,self.theme)
-        self.timeline.grid(row=6,column=0,sticky="ew",padx=10,pady=(0,8))
-        label(card,self.theme,"조회 월과 겹치는 근로계약",font="section",bg=WHITE).grid(row=7,column=0,sticky="w",padx=10,pady=(2,4))
+        self.table.grid(row=7,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,8))
+        label(card,self.theme,"조회 월과 겹치는 근로계약",font="section",bg=WHITE).grid(row=9,column=0,columnspan=2,sticky="w",padx=10,pady=(2,4))
         self.contract_history=DataTable(card,(TableColumn("period","계약 기간 · 근무 유형",330,160),),height=3)
-        self.contract_history.grid(row=8,column=0,sticky="ew",padx=10,pady=(0,8))
+        self.contract_history.grid(row=10,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,8))
 
     def _render_cells(self):
         self.month_title.configure(text=f"{self.nav.year}년 {self.nav.month}월 개인 근무 일정")

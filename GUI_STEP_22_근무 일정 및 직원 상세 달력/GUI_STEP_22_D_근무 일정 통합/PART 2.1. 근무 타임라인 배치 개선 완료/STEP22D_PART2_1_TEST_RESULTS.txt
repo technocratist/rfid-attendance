@@ -1,0 +1,119 @@
+Linux | selected tests 77, passed 68, skipped 9, failures/errors 0. No graphical display.
+calendar_navigation_ui.log
+test_boundary_failure_does_not_mutate_navigation (test_admin_calendar_navigation_ui.NavigationCallbacks.test_boundary_failure_does_not_mutate_navigation) ... ok
+test_hidden_focus_out_does_not_query (test_admin_calendar_navigation_ui.NavigationCallbacks.test_hidden_focus_out_does_not_query) ... ok
+test_incomplete_year_no_query_and_today_recovers (test_admin_calendar_navigation_ui.NavigationCallbacks.test_incomplete_year_no_query_and_today_recovers) ... ok
+test_personal_calendar_retains_exact_employee_scope (test_admin_calendar_navigation_ui.NavigationCallbacks.test_personal_calendar_retains_exact_employee_scope) ... ok
+test_previous_next_use_pending_valid_year (test_admin_calendar_navigation_ui.NavigationCallbacks.test_previous_next_use_pending_valid_year) ... ok
+test_year_focus_out_applies_new_year_once (test_admin_calendar_navigation_ui.NavigationCallbacks.test_year_focus_out_applies_new_year_once) ... ok
+test_button_order_on_both_calendars (test_admin_calendar_navigation_ui.RealNavigationControls.test_button_order_on_both_calendars) ... skipped 'No graphical display'
+
+----------------------------------------------------------------------
+Ran 7 tests in 7.324s
+
+OK (skipped=1)
+
+comparison_gui.log
+test_calendar_to_record_back (test_admin_comparison_gui.DesktopTests.test_calendar_to_record_back) ... skipped 'Tk display required'
+test_roster_history_month_back (test_admin_comparison_gui.DesktopTests.test_roster_history_month_back) ... skipped 'Tk display required'
+test_all_flags_translated (test_admin_comparison_gui.DisplayTests.test_all_flags_translated) ... ok
+test_child_cleanup (test_admin_comparison_gui.DisplayTests.test_child_cleanup) ... ok
+test_delta_units_and_sign (test_admin_comparison_gui.DisplayTests.test_delta_units_and_sign) ... ok
+test_global_sort_then_page_null_last (test_admin_comparison_gui.DisplayTests.test_global_sort_then_page_null_last) ... ok
+test_invalidated_roster_has_no_drill_target (test_admin_comparison_gui.DisplayTests.test_invalidated_roster_has_no_drill_target) ... ok
+test_mismatched_attendance_employee (test_admin_comparison_gui.DisplayTests.test_mismatched_attendance_employee) ... ok
+test_roster_navigation (test_admin_comparison_gui.DisplayTests.test_roster_navigation) ... ok
+test_second_page_exact_selection (test_admin_comparison_gui.DisplayTests.test_second_page_exact_selection) ... ok
+test_audit_link_in_both_directions (test_admin_comparison_gui.ProjectionTests.test_audit_link_in_both_directions) ... ok
+test_exact_time_and_review (test_admin_comparison_gui.ProjectionTests.test_exact_time_and_review) ... ok
+test_expiry_clears_selection (test_admin_comparison_gui.ProjectionTests.test_expiry_clears_selection) ... ok
+test_general_audit_denied (test_admin_comparison_gui.ProjectionTests.test_general_audit_denied) ... ok
+test_history_employee_id_and_read_only (test_admin_comparison_gui.ProjectionTests.test_history_employee_id_and_read_only) ... ok
+test_month_cache_split_and_return (test_admin_comparison_gui.ProjectionTests.test_month_cache_split_and_return) ... ok
+test_month_mismatch_fails_closed (test_admin_comparison_gui.ProjectionTests.test_month_mismatch_fails_closed) ... ok
+test_night_and_neighbor_month (test_admin_comparison_gui.ProjectionTests.test_night_and_neighbor_month) ... ok
+test_substitution_roster_missing (test_admin_comparison_gui.ProjectionTests.test_substitution_roster_missing) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 11.121s
+
+OK (skipped=2)
+
+employee_schedule_calendar.log
+test_day_click_and_month_change_exact_id (test_admin_employee_schedule_calendar.CallbackTests.test_day_click_and_month_change_exact_id) ... ok
+test_detail_return_keeps_selected_contract (test_admin_employee_schedule_calendar.CallbackTests.test_detail_return_keeps_selected_contract) ... ok
+test_failed_query_and_wrong_identity_clear_data (test_admin_employee_schedule_calendar.CallbackTests.test_failed_query_and_wrong_identity_clear_data) ... ok
+test_hidden_and_expired_callbacks_clear_data (test_admin_employee_schedule_calendar.CallbackTests.test_hidden_and_expired_callbacks_clear_data) ... ok
+test_overall_selection_opener_uses_selected_date (test_admin_employee_schedule_calendar.CallbackTests.test_overall_selection_opener_uses_selected_date) ... ok
+test_roster_returns_exact_filters_page_and_selection (test_admin_employee_schedule_calendar.CallbackTests.test_roster_returns_exact_filters_page_and_selection) ... ok
+test_workspace_open_and_return_keeps_month_filters (test_admin_employee_schedule_calendar.CallbackTests.test_workspace_open_and_return_keeps_month_filters) ... ok
+test_branch_scope_read_only_and_general_admin (test_admin_employee_schedule_calendar.ProjectionTests.test_branch_scope_read_only_and_general_admin) ... ok
+test_cancelled_stays_visible_but_not_aggregated (test_admin_employee_schedule_calendar.ProjectionTests.test_cancelled_stays_visible_but_not_aggregated) ... ok
+test_cross_month_start_attribution (test_admin_employee_schedule_calendar.ProjectionTests.test_cross_month_start_attribution) ... ok
+test_effective_segments_substitution_and_carry (test_admin_employee_schedule_calendar.ProjectionTests.test_effective_segments_substitution_and_carry) ... ok
+test_exact_row_identity_even_same_name_and_issue (test_admin_employee_schedule_calendar.ProjectionTests.test_exact_row_identity_even_same_name_and_issue) ... ok
+test_full_substitute_and_designated_off (test_admin_employee_schedule_calendar.ProjectionTests.test_full_substitute_and_designated_off) ... ok
+test_identity_contract_and_no_contract (test_admin_employee_schedule_calendar.ProjectionTests.test_identity_contract_and_no_contract) ... ok
+test_status_grid_and_expected_missing (test_admin_employee_schedule_calendar.ProjectionTests.test_status_grid_and_expected_missing) ... ok
+test_real_app_roster_and_detail_routes (test_admin_employee_schedule_calendar.RealGuiTests.test_real_app_roster_and_detail_routes) ... skipped 'No graphical display'
+test_real_workspace_opens_person_and_restores_day (test_admin_employee_schedule_calendar.RealGuiTests.test_real_workspace_opens_person_and_restores_day) ... skipped 'No graphical display'
+
+----------------------------------------------------------------------
+Ran 17 tests in 19.637s
+
+OK (skipped=2)
+
+overall_schedule_calendar.log
+test_application_routes_authenticated_loader (test_admin_overall_schedule_calendar.CallbackTests.test_application_routes_authenticated_loader) ... ok
+test_filter_failure_and_edit_clear_old_snapshot (test_admin_overall_schedule_calendar.CallbackTests.test_filter_failure_and_edit_clear_old_snapshot) ... ok
+test_hide_and_session_expiry_clear_rows (test_admin_overall_schedule_calendar.CallbackTests.test_hide_and_session_expiry_clear_rows) ... ok
+test_invalid_month_does_not_query_and_go_today_recovers (test_admin_overall_schedule_calendar.CallbackTests.test_invalid_month_does_not_query_and_go_today_recovers) ... ok
+test_month_navigation_and_selection_reuses_snapshot (test_admin_overall_schedule_calendar.CallbackTests.test_month_navigation_and_selection_reuses_snapshot) ... ok
+test_tab_lifecycle_and_generation_cancellation (test_admin_overall_schedule_calendar.CallbackTests.test_tab_lifecycle_and_generation_cancellation) ... ok
+test_duration_unknown_preserved (test_admin_overall_schedule_calendar.NavigationTests.test_duration_unknown_preserved) ... ok
+test_filters_and_blank_cells (test_admin_overall_schedule_calendar.NavigationTests.test_filters_and_blank_cells) ... ok
+test_move_month_leap_and_year_boundaries (test_admin_overall_schedule_calendar.NavigationTests.test_move_month_leap_and_year_boundaries) ... ok
+test_parse_and_validation_before_mutation (test_admin_overall_schedule_calendar.NavigationTests.test_parse_and_validation_before_mutation) ... ok
+test_canvas_renders_bands_and_shift_segments_without_recomputing_breaks (test_admin_overall_schedule_calendar.ProjectionTests.test_canvas_renders_bands_and_shift_segments_without_recomputing_breaks) ... ok
+test_cell_counts_missing_and_substitution (test_admin_overall_schedule_calendar.ProjectionTests.test_cell_counts_missing_and_substitution) ... ok
+test_filter_chain_and_read_only (test_admin_overall_schedule_calendar.ProjectionTests.test_filter_chain_and_read_only) ... ok
+test_missing_optional_row_does_not_count_as_employee (test_admin_overall_schedule_calendar.ProjectionTests.test_missing_optional_row_does_not_count_as_employee) ... ok
+test_multishift_carry_and_clipped_unknown_break (test_admin_overall_schedule_calendar.ProjectionTests.test_multishift_carry_and_clipped_unknown_break) ... ok
+test_real_tab_preserves_generation_and_refresh (test_admin_overall_schedule_calendar.RealGuiTests.test_real_tab_preserves_generation_and_refresh) ... skipped 'No graphical display'
+test_real_widgets_and_responsive_layout (test_admin_overall_schedule_calendar.RealGuiTests.test_real_widgets_and_responsive_layout) ... skipped 'No graphical display'
+
+----------------------------------------------------------------------
+Ran 17 tests in 8.199s
+
+OK (skipped=2)
+
+priority.log
+test_date_scrolls_to_staffing (test_admin_staffing_priority.StaffingPriorityTests.test_date_scrolls_to_staffing) ... ok
+test_overall (test_admin_staffing_priority.StaffingPriorityTests.test_overall) ... ok
+test_personal (test_admin_staffing_priority.StaffingPriorityTests.test_personal) ... ok
+test_tk_grid_order_with_editor_and_comparison (test_admin_staffing_priority.StaffingPriorityTests.test_tk_grid_order_with_editor_and_comparison) ... skipped 'Tk display required'
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.009s
+
+OK (skipped=1)
+
+substitution_integration.log
+test_quick_form_and_guarded_buttons (test_admin_substitution_integration.DesktopTests.test_quick_form_and_guarded_buttons) ... skipped 'No graphical display'
+test_cancelled_replacement_keeps_type_but_no_active_transfer (test_admin_substitution_integration.IntegrationTests.test_cancelled_replacement_keeps_type_but_no_active_transfer) ... ok
+test_edit_off_and_cancel_protected_on_both_sides (test_admin_substitution_integration.IntegrationTests.test_edit_off_and_cancel_protected_on_both_sides) ... ok
+test_full_coverage_no_absence_or_duplicate_staffing (test_admin_substitution_integration.IntegrationTests.test_full_coverage_no_absence_or_duplicate_staffing) ... ok
+test_midnight_month_end_and_carry (test_admin_substitution_integration.IntegrationTests.test_midnight_month_end_and_carry) ... ok
+test_normal_and_substitute_separate_totals_colors (test_admin_substitution_integration.IntegrationTests.test_normal_and_substitute_separate_totals_colors) ... ok
+test_personnel_actions_require_resolution (test_admin_substitution_integration.IntegrationTests.test_personnel_actions_require_resolution) ... ok
+test_quick_register_does_not_silently_switch_selection (test_admin_substitution_integration.IntegrationTests.test_quick_register_does_not_silently_switch_selection) ... ok
+test_quick_register_full_and_expired (test_admin_substitution_integration.IntegrationTests.test_quick_register_full_and_expired) ... ok
+test_regeneration_preserves_transfer (test_admin_substitution_integration.IntegrationTests.test_regeneration_preserves_transfer) ... ok
+test_roster_quick_register_refresh_and_restore_filters (test_admin_substitution_integration.IntegrationTests.test_roster_quick_register_refresh_and_restore_filters) ... ok
+test_scoped_lookup_keeps_counterpart_under_filter (test_admin_substitution_integration.IntegrationTests.test_scoped_lookup_keeps_counterpart_under_filter) ... ok
+test_split_change_replace_cancel_both_calendars_audit (test_admin_substitution_integration.IntegrationTests.test_split_change_replace_cancel_both_calendars_audit) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 19.926s
+
+OK (skipped=1)
