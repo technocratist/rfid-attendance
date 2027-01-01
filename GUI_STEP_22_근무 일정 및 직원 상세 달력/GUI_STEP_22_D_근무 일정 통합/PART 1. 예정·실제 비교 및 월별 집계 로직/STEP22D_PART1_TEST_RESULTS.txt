@@ -1,0 +1,80 @@
+Linux Python 3.12.16 SQLite 3.55.0
+Module-level unittest discover, separate processes.
+
+test_admin_schedule_comparison                  26 tests,  26 passed, 0 skipped
+test_admin_attendance_query                     26 tests,  26 passed, 0 skipped
+test_admin_calendar_query                       16 tests,  16 passed, 0 skipped
+test_admin_schedule_editor                      18 tests,  17 passed, 1 skipped
+test_admin_schedule_sync                        23 tests,  23 passed, 0 skipped
+test_admin_substitution_core                    32 tests,  32 passed, 0 skipped
+test_admin_substitution_gui                     15 tests,  13 passed, 2 skipped
+test_admin_substitution_integration             13 tests,  12 passed, 1 skipped
+test_admin_work_schedule_storage                12 tests,  12 passed, 0 skipped
+Total 181 passed 177 skipped 4 failures 0 errors 0
+test_batch_and_plan (test_admin_schedule_comparison.ComparisonTests.test_batch_and_plan) ... ok
+test_branch_filter_and_logout (test_admin_schedule_comparison.ComparisonTests.test_branch_filter_and_logout) ... ok
+test_cancel_before_tag_excluded (test_admin_schedule_comparison.ComparisonTests.test_cancel_before_tag_excluded) ... ok
+test_clock_hold_and_no_uid (test_admin_schedule_comparison.ComparisonTests.test_clock_hold_and_no_uid) ... ok
+test_cross_month_many_to_one (test_admin_schedule_comparison.ComparisonTests.test_cross_month_many_to_one) ... ok
+test_different_clock_month_without_overlap_is_not_paired (test_admin_schedule_comparison.ComparisonTests.test_different_clock_month_without_overlap_is_not_paired) ... ok
+test_early_and_rest_difference (test_admin_schedule_comparison.ComparisonTests.test_early_and_rest_difference) ... ok
+test_employee_filter_and_role (test_admin_schedule_comparison.ComparisonTests.test_employee_filter_and_role) ... ok
+test_exact_and_two_breaks (test_admin_schedule_comparison.ComparisonTests.test_exact_and_two_breaks) ... ok
+test_expired_session_cannot_read_monthly (test_admin_schedule_comparison.ComparisonTests.test_expired_session_cannot_read_monthly) ... ok
+test_many_to_many_transitive (test_admin_schedule_comparison.ComparisonTests.test_many_to_many_transitive) ... ok
+test_middle_gap_held (test_admin_schedule_comparison.ComparisonTests.test_middle_gap_held) ... ok
+test_month_end_late_after_midnight (test_admin_schedule_comparison.ComparisonTests.test_month_end_late_after_midnight) ... ok
+test_monthly_complete_upcoming_cancel_audit (test_admin_schedule_comparison.ComparisonTests.test_monthly_complete_upcoming_cancel_audit) ... ok
+test_no_rest_is_not_zero (test_admin_schedule_comparison.ComparisonTests.test_no_rest_is_not_zero) ... ok
+test_one_to_many (test_admin_schedule_comparison.ComparisonTests.test_one_to_many) ... ok
+test_open_and_missing (test_admin_schedule_comparison.ComparisonTests.test_open_and_missing) ... ok
+test_original_remaining_only (test_admin_schedule_comparison.ComparisonTests.test_original_remaining_only) ... ok
+test_overlap_rest_is_never_counted (test_admin_schedule_comparison.ComparisonTests.test_overlap_rest_is_never_counted) ... ok
+test_review_not_counted (test_admin_schedule_comparison.ComparisonTests.test_review_not_counted) ... ok
+test_same_day_two_assignments_partial_totals (test_admin_schedule_comparison.ComparisonTests.test_same_day_two_assignments_partial_totals) ... ok
+test_service_hid_and_read_only (test_admin_schedule_comparison.ComparisonTests.test_service_hid_and_read_only) ... ok
+test_shift_difference_seconds (test_admin_schedule_comparison.ComparisonTests.test_shift_difference_seconds) ... ok
+test_substitute_and_normal_combined (test_admin_schedule_comparison.ComparisonTests.test_substitute_and_normal_combined) ... ok
+test_touching_is_not_overlap (test_admin_schedule_comparison.ComparisonTests.test_touching_is_not_overlap) ... ok
+test_void_not_used (test_admin_schedule_comparison.ComparisonTests.test_void_not_used) ... ok
+
+----------------------------------------------------------------------
+Ran 26 tests in 25.134s
+
+OK
+SQLite plan:
+MATERIALIZE b
+SCAN break_records USING INDEX ix_break_record
+SEARCH b USING COVERING INDEX sqlite_autoindex_branches_1 (branch_id=?)
+SEARCH r USING INDEX ix_records_branch_date (branch_id=?)
+SEARCH e USING COVERING INDEX sqlite_autoindex_employees_3 (employee_id=? AND branch_id=?)
+SEARCH r USING INDEX sqlite_autoindex_attendance_records_4 (record_id=? AND branch_id=?)
+SEARCH e USING COVERING INDEX sqlite_autoindex_employees_1 (employee_id=?)
+BLOOM FILTER ON b (record_id=?)
+SEARCH b USING AUTOMATIC COVERING INDEX (record_id=?) LEFT-JOIN
+SEARCH ci USING INDEX sqlite_autoindex_attendance_events_2 (event_id=? AND branch_id=?) LEFT-JOIN
+SEARCH co USING INDEX sqlite_autoindex_attendance_events_2 (event_id=? AND branch_id=?) LEFT-JOIN
+CORRELATED SCALAR SUBQUERY 3
+SEARCH br USING INDEX ix_break_record (record_id=?)
+CORRELATED SCALAR SUBQUERY 4
+SEARCH x USING INDEX ix_break_record (record_id=?)
+SEARCH y USING INDEX ix_break_record (record_id=? AND start_at<?)
+CORRELATED SCALAR SUBQUERY 3
+SEARCH br USING INDEX ix_break_record (record_id=?)
+CORRELATED SCALAR SUBQUERY 4
+SEARCH x USING INDEX ix_break_record (record_id=?)
+SEARCH y USING INDEX ix_break_record (record_id=? AND start_at<?)
+CORRELATED SCALAR SUBQUERY 3
+SEARCH br USING INDEX ix_break_record (record_id=?)
+CORRELATED SCALAR SUBQUERY 4
+SEARCH x USING INDEX ix_break_record (record_id=?)
+SEARCH y USING INDEX ix_break_record (record_id=? AND start_at<?)
+CORRELATED SCALAR SUBQUERY 1
+SEARCH br USING COVERING INDEX ix_break_record (record_id=?)
+CORRELATED SCALAR SUBQUERY 3
+SEARCH br USING INDEX ix_break_record (record_id=?)
+CORRELATED SCALAR SUBQUERY 4
+SEARCH x USING INDEX ix_break_record (record_id=?)
+SEARCH y USING INDEX ix_break_record (record_id=? AND start_at<?)
+USE TEMP B-TREE FOR ORDER BY
+14400 sessions / 14400 schedules / 14400 breaks, June 1200 pairs: 0.148s

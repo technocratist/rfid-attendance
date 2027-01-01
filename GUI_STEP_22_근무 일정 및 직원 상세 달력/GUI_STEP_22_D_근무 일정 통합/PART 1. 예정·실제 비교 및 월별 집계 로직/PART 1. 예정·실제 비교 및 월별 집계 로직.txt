@@ -1,0 +1,147 @@
+STEP 22-D PART 1. 예정·실제 비교 및 월별 집계 로직 개발 완료
+기존 STEP 22-C PART 3까지 구현된 근무 일정·대타근무·RFID 출퇴근 조회 기능을 기반으로 예정 근무와 실제 근무를 비교하는 데이터 계층을 작성했습니다.
+
+1. 패치 다운로드
+기존 프로젝트 루트에 ZIP의 폴더 구조대로 병합하시면 됩니다.
+
+이번 패치는 기존 소스코드 수정 없이 신규 Python 파일 6개와 문서 2개만 추가합니다.
+
+2. 주요 개발 내용
+STEP	세부 개발 항목	구현 내용	상태
+22.24-A	일정·RFID 기록 연결	시간 겹침 기준 및 복수 연결 유형 분류	완료
+22.24-B	근무시간 비교	출퇴근·체류·휴게·순근무시간 차이 계산	완료
+22.24-C	의심 기록 분류	지각·조퇴·초과근무·태그 누락 등 복수 상태 판정	완료
+22.24-D	복수 일정·대체 처리	대타 잔여 구간 비교 및 중복 집계 방지	완료
+22.24-E	비교 대상 및 제외 정책	미래 일정·근무 중·취소·무효·시각 이상 처리	완료
+22.25-A	월별 대타 집계	횟수·근무일수·예정시간·실제시간·미확정 건수	완료
+22.25-B	일괄 조회 및 성능 최적화	페이지 제한 없는 조회 및 SQL 실행 계획 검증	완료
+22.26-A	감사 로그 누락 점검	기존 감사 대상 필드 및 저장 경로 확인	완료
+22.27-A	데이터 계층 단위 테스트	신규 테스트 26건 작성 및 통과	완료
+
+3. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── models/
+│   │   └── schedule_comparison.py
+│   ├── repositories/
+│   │   └── schedule_comparison_repository.py
+│   └── services/
+│       ├── schedule_attendance_matcher.py
+│       ├── schedule_comparison_policy.py
+│       └── schedule_comparison_service.py
+├── tests/
+│   └── test_admin_schedule_comparison.py
+├── STEP22D_PART1_README.md
+└── STEP22D_PART1_TEST_RESULTS.txt
+
+핵심 클래스
+클래스	역할
+ScheduleComparisonCriteria	연월·직원·소속·직책 등 조회 조건
+ScheduleComparisonRepository	예정 일정 및 실제 출퇴근 기록 일괄 조회
+ScheduleAttendanceMatcher	예정 일정과 RFID 기록 연결
+ScheduleComparisonPolicy	시간 차이 및 검토 상태 판정
+ScheduleComparisonService	전체 비교 결과 생성
+ScheduleComparisonView	비교 결과 데이터
+ScheduleMatchType	연결 유형 분류
+ScheduleReviewFlag	복수 검토 사유 관리
+MonthlySubstitutionService	직원별 월간 대타근무 집계
+MonthlySubstitutionStatistics	월별 대타근무 통계
+
+Tkinter와 독립적으로 구성했으므로 향후 웹 백엔드에서도 비교 정책과 연결 로직을 재사용할 수 있습니다.
+
+4. 예정 근무와 실제 RFID 기록 비교
+4.1 정상적인 1:1 연결
+다음 예시를 자동 테스트에 포함했습니다.
+비교 항목	예정 근무	실제 RFID	계산 결과
+
+출근	09:00	09:10	+10분
+퇴근	18:00	18:30	+30분
+체류시간	9시간	9시간 20분	+20분
+휴게시간	60분	60분	일치
+순근무시간	8시간	8시간 20분	+20분
+
+판정 결과는 다음과 같습니다.
+
+- LATE_SUSPECTED — 지각 의심
+- OVERTIME_SUSPECTED — 초과근무 의심
+- REVIEW_REQUIRED — 관리자 검토 필요
+
+현재 시간 차이의 허용 오차는 0초로 설정했습니다. 근태 인정 기준은 STEP 23에서 별도로 적용합니다.
+
+4.2 복수 근무 일정 연결
+연결 유형	예정 일정	실제 기록	처리 방식
+ONE_TO_ONE	1	1	시간 비교
+ONE_TO_MANY	1	여러 건	배분 검토
+MANY_TO_ONE	여러 건	1	배분 검토
+MANY_TO_MANY	여러 건	여러 건	배분 검토
+SCHEDULE_ONLY	존재	없음	근무 예정 또는 누락 의심
+ATTENDANCE_ONLY	없음	존재	예정 외 근무
+EXCLUDED	취소·전체 대체 등	무효 등	집계 제외
+
+예를 들어 정상근무와 대타근무를 연속 수행한 경우입니다.
+
+구분	근무시간
+정상근무	09:00~15:00
+대타근무	15:00~21:00
+RFID 기록	09:00~21:00
+
+이 경우 RFID 기록의 총 체류시간은 12시간으로 유지합니다.
+
+정상근무와 대타근무에 각각 12시간씩 중복 합산하는 것을 방지하고 ALLOCATION_REQUIRED 상태로 분류합니다.
+
+4.3 근태 검토 상태
+상태 코드	의미
+UPCOMING	근무 예정
+IN_PROGRESS	근무 중
+MATCHED	예정 일치
+LATE_SUSPECTED	지각 의심
+EARLY_LEAVE_SUSPECTED	조퇴 의심
+OVERTIME_SUSPECTED	초과근무 의심
+MISSING_CHECK_IN	출근 누락 의심
+MISSING_CHECK_OUT	퇴근 누락 의심
+UNSCHEDULED	예정 외 근무
+BREAK_UNCONFIRMED	휴게 미확정
+BREAK_MISMATCH	휴게시간 차이
+ALLOCATION_REQUIRED	근무시간 배분 필요
+CLOCK_UNTRUSTED	시스템 시각 검토
+REVIEW_REQUIRED	관리자 검토 필요
+EXCLUDED	비교 제외
+
+하나의 근무 기록에 복수 상태를 동시에 적용할 수 있습니다.
+
+5. 월별 대타근무 집계
+기존 STEP 19 직원 명부와 연동할 수 있도록 직원별 월간 집계 기능을 작성했습니다.
+
+집계 항목	데이터 필드
+정상 근무일수	normal_days
+대타근무 여부	has_substitution
+대타근무 횟수	count
+대타근무 일수	days
+예정 대타 순근무시간	planned_seconds
+실제 비교 가능 시간	comparable_seconds
+실제 대타 순근무시간	actual_seconds
+근무 예정 건수	upcoming_count
+미확정 건수	pending_count
+검토 필요 건수	review_count
+
+다음과 같은 상황도 구분합니다.
+
+상황	처리 결과
+같은 날 두 번 대타근무	2회·1일
+대타근무 취소	집계 제외
+미래 대타근무	근무 예정
+실제 휴게시간 미등록	순근무시간 미확정
+RFID 기록 누락	미확정
+복수 일정 연결	배분 검토
+일부 일정만 비교 가능	비교 가능 소계와 전체 미확정 구분
+
+실제 휴게기록이 없으면 예정 휴게시간이 0분인 경우에도 실제 순근무시간을 미확정으로 처리하도록 구성했습니다.
+
+// PART 1 단일
+python -m unittest discover -s tests -p "test_admin_schedule_comparison.py" -v
+// 기존 출퇴근 조회 회귀
+python -m unittest discover -s tests -p "test_admin_attendance_query.py" -v
+// 기존 대타근무 회귀
+python -m unittest discover -s tests -p "test_admin_substitution*.py" -v
+
+git commit -m "feat(schedule): implement attendance comparison and monthly substitution statistics" -m "Add schedule-to-attendance matching, time difference analysis, review flags, substitution coverage handling, duplicate aggregation prevention, read-only monthly statistics and performance regression tests."
