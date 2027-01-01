@@ -1,0 +1,137 @@
+STEP 23 PART 1. 근태 데이터 구조 및 수정 서비스 개발 완료
+기존 STEP 22-D PART 3 적용본을 기반으로 SQLite v11 스키마 확장, 근태 수정 Service, 데이터 보호 및 감사 로그 연동 기능을 작성했습니다.
+
+이번 패치는 DB 마이그레이션이 필요합니다. 소스코드를 덮어쓰는 것만으로 기존 DB가 변경되지는 않습니다.
+
+1. 주요 개발 내용
+STEP	개발 항목	상태
+23.1-A	기존 DB 구조 및 제약 조건 검토	완료
+23.1-B	SQLite v11 스키마 확장	완료
+23.1-C	미퇴근 제약 조건 개선	완료
+23.1-D	근태 확정 보호 구조	완료
+23.1-E	DB 마이그레이션 및 사전 백업	완료
+23.1-F	기존 프로그램 v11 호환성	소스 검증 완료
+23.2	근태 Repository	완료
+23.3	공통 검증 Service	완료
+23.8-A	출근 시각 수정	완료
+23.9-A	퇴근 시각 수정	완료
+23.10-A	출퇴근 누락 기록 보완	완료
+23.11-A	근무 기록 무효 처리	완료
+23.12-A	실제 휴게시간 관리	완료
+23.20	수정 사유 및 관리자 정보 기록	완료
+23.21-A	공통 AuditService 연동	완료
+23.T-A	데이터 계층 단위 테스트	21건 통과
+
+2. SQLite v11 스키마 변경 사항
+기존 테이블 확장
+테이블	추가 컬럼	역할
+attendance_records	missing_checkout	과거 퇴근 누락 기록 구분
+	no_break_confirmed	실제 휴게시간 없음 확인
+	entry_source	기존·RFID·관리자 수동 등록 구분
+work_day_status	late_seconds	지각 시간
+	early_leave_seconds	조퇴 시간
+	leave_type	휴가 종류
+	confirmed_at	일별 근태 확정 시각
+	confirmed_by	근태 확정 관리자
+	revision	동시 수정 및 변경 버전 관리
+
+신규 테이블 5개
+테이블	역할
+attendance_corrections	근태 수정 전후 데이터 및 변경 이력
+employee_leaves	휴가 및 승인 결근
+attendance_allocations	정상·대타근무 실적 배분
+weekly_attendance_confirmations	주별 근태 확정 및 해제
+attendance_alerts	실시간 근태 이상 감지 및 해소 이력
+
+신규 View
+View	역할
+v_attendance_locks	일별 근태 확정·주별 근태 확정·급여 마감 기간 통합 조회
+
+PART 4~6에서 사용할 데이터 구조도 이번 v11에 포함했습니다. 해당 업무의 실제 처리 기능은 예정된 PART에서 구현합니다.
+
+3. 미퇴근 제약 조건 개선
+기존 v10에서는 퇴근 시각이 없는 과거 기록이 존재하면 새로운 출근 기록을 생성할 수 없었습니다.
+
+v11에서는 과거 퇴근 누락으로 명시적으로 분리한 기록과 현재 진행 중인 근무 기록을 함께 관리할 수 있습니다.
+
+근무일	출근	퇴근	상태	missing_checkout
+01-04	09:00	미등록	REVIEW	1
+01-05	09:02	미등록	OPEN	0
+
+- 과거 퇴근 시각 자동 추정 금지
+- 현재 진행 중인 근무는 직원별 최대 1건 유지
+- 일반적인 미종료 REVIEW 기록은 기존 중복 출근 차단 유지
+- 이전 퇴근 시각 보완 시 실제 근무시간 중복 재검사
+
+직원이 다음 근무일에 출근했을 때 자동으로 이전 기록을 분리하는 기능은 PART 2에서 연결합니다.
+
+4. 실제 휴게시간 관리
+이번에 휴게시간 관리에서 중요한 세 가지 상태를 구분했습니다.
+상태	휴게시간	수정 Service의 순근무시간
+
+휴게 미확인	미등록	미확정
+휴게 없음 확인	0분	9시간
+휴게 60분 등록	60분	8시간
+
+위 예시는 09:00~18:00 근무 기준입니다.
+
+복수 휴게 구간도 지원합니다.
+구분	시작	종료	휴게시간
+1차 휴게	12:00	12:40	40분
+2차 휴게	16:00	16:20	20분
+합계			60분
+
+근무시간 외부의 휴게 구간, 휴게시간 중복 및 시간 역전은 차단합니다.
+
+5. 데이터 보호 및 감사 로그
+검증 항목	처리 정책
+원본 RFID 이벤트 수정·삭제	차단
+수정 사유 미입력	차단
+다른 지점 근태 수정	차단
+만료된 관리자 세션	차단
+동시 수정 충돌	차단
+확정된 근태 변경	차단
+확정된 급여 기간 변경	차단
+실적 배분 이후 근무 기록 변경	배분 해제 전까지 차단
+감사 로그 저장 실패	전체 트랜잭션 롤백
+근무 기록 삭제	VOID 처리 및 원본 보존
+
+근태 변경은 attendance_corrections와 기존 audit_logs에 함께 기록합니다.
+
+6. 주요 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── database/
+│   │   ├── schema_v11.sql                     # 신규
+│   │   ├── attendance_correction_schema.py    # 신규
+│   │   ├── attendance_correction_migration.py # 신규
+│   │   └── schema_versions.py                 # 수정
+│   ├── repositories/
+│   │   ├── attendance_correction_repository.py # 신규
+│   │   ├── attendance_record_repository.py
+│   │   ├── attendance_query_repository.py
+│   │   ├── audit_repository.py
+│   │   ├── schedule_comparison_repository.py
+│   │   ├── substitution_repository.py
+│   │   └── work_schedule_repository.py
+│   └── services/
+│       ├── attendance_correction_service.py   # 신규
+│       ├── calendar_query_service.py
+│       ├── schedule_comparison_service.py
+│       ├── schedule_editor_service.py
+│       └── schedule_generation_service.py
+├── scripts/
+│   └── migrate_attendance_corrections.py      # 신규
+├── tests/
+│   └── test_admin_attendance_correction.py   # 신규
+├── STEP23_PART1_README.md
+└── STEP23_PART1_TEST_RESULTS.txt
+신규 Repository 및 Policy 클래스는 관련 모듈에 함께 구성했습니다.
+
+// 단위
+python -m unittest discover -s tests -p "test_admin_attendance_correction.py" -v
+
+// DB 확인
+python -m scripts.migrate_attendance_corrections --db data/attendance_dev_test.db --check
+// DB v11 마이그레이션
+python -m scripts.migrate_attendance_corrections --db data/attendance_dev_test.db --apply

@@ -14,4 +14,13 @@ STEP 22-D PART 2.1. 근무 타임라인 배치 개선 완료
 - 좁은 창에서는 선택 날짜 상세 영역으로 자동 이동
 - 기존 시간대별 근무 인원 그래프 유지
 - 휴게시간 제외 인원 및 정상·추가·대타근무 색상 유지
+
 최소 필요 인원 기준선과 인력 부족 경고 기능은 이번 패치에 포함하지 않았습니다.
+
+// 단일
+python -m unittest discover -s tests -p "test_admin_staffing_priority.py" -v
+
+// 수동
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+ 
+git commit -m "refactor(gui): prioritize staffing timeline above schedule roster and attendance comparison"

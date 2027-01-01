@@ -136,6 +136,8 @@ class OverallScheduleCalendar(BasePage):
             self.comparison=ScheduleComparisonPanel(self.detail_card,theme,authorize,comparison_loader,
                                                    self.open_attendance if attendance_factory else None)
             self.comparison.grid(row=8,column=0,columnspan=2,sticky="ew",padx=10,pady=7)
+            from app.gui.attendance_live_refresh import AttendanceLiveRefresh
+            self._live_compare = AttendanceLiveRefresh(self.comparison, self.poll_comparison, 5000)
         self.content.bind("<Configure>",self._content_size,add="+")
         self.scroller.bind("<Configure>",self._resize,add="+")
         for w in (self.scroller,self.content,self.calendar_card,*self.day_buttons):
@@ -508,12 +510,48 @@ class OverallScheduleCalendar(BasePage):
         self._set_month_controls()
         return self.refresh()
 
+    def poll_comparison(self):
+        panel = self.comparison
+        if (not self._visible or self._snapshot is None or self._drill or
+                self.editor is not None or not self.winfo_viewable() or panel.view is None):
+            return
+        previous = panel.view
+        try:
+            self.authorize()
+            current = panel.loader(previous.criteria)
+            self.authorize()
+            if current.criteria != previous.criteria:
+                raise ValueError("unexpected comparison scope")
+        except AuthError:
+            self._live_compare.stop()
+            self._error("관리자 세션이 종료되었습니다.")
+            return
+        except Exception:
+            panel.clear()
+            panel.status.configure(text="자동 조회 실패 · 새로고침하세요.", fg=DANGER)
+            return
+        if previous.rows == current.rows and previous.statistics == current.statistics:
+            return
+        # Preserve the active RFID session, or the planned shift before its first scan.
+        row = panel.selected()
+        index = panel.picker.current()
+        panel.preferred = (row.records[index].record_id
+                           if row and 0 <= index < len(row.records) else None)
+        panel.preferred_plan = row.schedules[0].schedule_id if row and row.schedules else None
+        panel.view = current
+        panel.show_day(self.nav.selected_date)
+
     def on_show(self):
         self._visible=True
         self._set_month_controls()
         self.refresh()
 
+        if self.__dict__.get("_live_compare") is not None:
+            self._live_compare.start()
+
     def on_hide(self):
+        if self.__dict__.get("_live_compare") is not None:
+            self._live_compare.stop()
         self.close_attendance()
         self._visible=False
         if self.__dict__.get("editor") is not None:self.editor.cancel()

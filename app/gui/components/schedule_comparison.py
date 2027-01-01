@@ -91,8 +91,11 @@ class ScheduleComparisonPanel(tk.Frame):
             self.table.tree.item(i,tags=(tag,))
         self.status.configure(text=f"{len(pairs)}건 · 검토 {sum(r.needs_review for r in self.rows.values())}건",fg=MUTED)
         if pairs:
+            fallback=next((k for k,r in self.rows.items()
+                           if any(s.schedule_id==self.__dict__.get("preferred_plan")
+                                  for s in r.schedules)),"0")
             target=next((k for k,r in self.rows.items()
-                         if any(a.record_id==self.__dict__.get("preferred") for a in r.records)),"0")
+                         if any(a.record_id==self.__dict__.get("preferred") for a in r.records)),fallback)
             self.table.tree.selection_set(target)
             self.table.tree.see(target)
             self.select()

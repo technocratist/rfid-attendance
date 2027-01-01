@@ -1,0 +1,125 @@
+Linux Python 3.12.16 SQLite 3.55.0
+All test modules, latest result per module, separate processes.
+python -m unittest discover -s tests -p "<filename>" -v
+
+test_admin_account_management                   35 tests,  32 passed, 3 skipped
+test_admin_accounts_dialog_regression            2 tests,   2 passed, 0 skipped
+test_admin_attendance_event_detail              15 tests,  13 passed, 2 skipped
+test_admin_attendance_integration               13 tests,  11 passed, 2 skipped
+test_admin_attendance_live_refresh              15 tests,  13 passed, 2 skipped
+test_admin_attendance_query                     26 tests,  26 passed, 0 skipped
+test_admin_attendance_table_gui                 22 tests,  19 passed, 3 skipped
+test_admin_audit_calendar                       15 tests,  11 passed, 4 skipped
+test_admin_audit_view                           22 tests,  17 passed, 5 skipped
+test_admin_auth_audit                           18 tests,  18 passed, 0 skipped
+test_admin_auth_integration                     10 tests,   7 passed, 3 skipped
+test_admin_auth_transaction_entry               12 tests,  12 passed, 0 skipped
+test_admin_auth_write_gate                       6 tests,   6 passed, 0 skipped
+test_admin_calendar_navigation_ui                7 tests,   6 passed, 1 skipped
+test_admin_calendar_query                       16 tests,  16 passed, 0 skipped
+test_admin_card_assignment_gui                  18 tests,  16 passed, 2 skipped
+test_admin_card_employee_integration            14 tests,  12 passed, 2 skipped
+test_admin_card_hardware_acceptance              8 tests,   8 passed, 0 skipped
+test_admin_card_registration_gui                19 tests,  17 passed, 2 skipped
+test_admin_card_state_integrity                 21 tests,  20 passed, 1 skipped
+test_admin_card_uid_permissions                  7 tests,   6 passed, 1 skipped
+test_admin_card_write_contention                 1 tests,   1 passed, 0 skipped
+test_admin_card_write_gate                       1 tests,   1 passed, 0 skipped
+test_admin_comparison_gui                       19 tests,  17 passed, 2 skipped
+test_admin_contract_acceptance                   9 tests,   7 passed, 2 skipped
+test_admin_contract_integration_v7               8 tests,   7 passed, 1 skipped
+test_admin_contract_schedule                    16 tests,  15 passed, 1 skipped
+test_admin_dashboard                            25 tests,  22 passed, 3 skipped
+test_admin_dialogs                              41 tests,  29 passed, 12 skipped
+test_admin_employee_contract_integration         9 tests,   7 passed, 2 skipped
+test_admin_employee_gui                         16 tests,  10 passed, 6 skipped
+test_admin_employee_management                  21 tests,  21 passed, 0 skipped
+test_admin_employee_profiles                    12 tests,  12 passed, 0 skipped
+test_admin_employee_roster                      15 tests,  13 passed, 2 skipped
+test_admin_employee_roster_navigation           13 tests,  11 passed, 2 skipped
+test_admin_employee_schedule_calendar           17 tests,  15 passed, 2 skipped
+test_admin_employment_conditions                12 tests,  11 passed, 1 skipped
+test_admin_employment_revision_gui              11 tests,  10 passed, 1 skipped
+test_admin_employment_term_gui                  20 tests,  16 passed, 4 skipped
+test_admin_employment_terms                     26 tests,  26 passed, 0 skipped
+test_admin_gui                                  16 tests,   0 passed, 16 skipped
+test_admin_idle_session                         20 tests,  18 passed, 2 skipped
+test_admin_integration                          11 tests,   4 passed, 7 skipped
+test_admin_layout                               19 tests,  11 passed, 8 skipped
+test_admin_login                                34 tests,  30 passed, 4 skipped
+test_admin_login_countdown                      13 tests,  11 passed, 2 skipped
+test_admin_overall_schedule_calendar            17 tests,  15 passed, 2 skipped
+test_admin_password_change                      31 tests,  29 passed, 2 skipped
+test_admin_registration                         29 tests,  29 passed, 0 skipped
+test_admin_registration_gui                     25 tests,  21 passed, 4 skipped
+test_admin_repository                           27 tests,  27 passed, 0 skipped
+test_admin_rfid_card_core                       20 tests,  20 passed, 0 skipped
+test_admin_roles_v2                             20 tests,  19 passed, 1 skipped
+test_admin_schedule_comparison                  26 tests,  26 passed, 0 skipped
+test_admin_schedule_editor                      18 tests,  17 passed, 1 skipped
+test_admin_schedule_gui_integration             17 tests,  15 passed, 2 skipped
+test_admin_schedule_integration                  9 tests,   8 passed, 1 skipped
+test_admin_schedule_performance                  1 tests,   1 passed, 0 skipped
+test_admin_schedule_sync                        23 tests,  23 passed, 0 skipped
+test_admin_session                              33 tests,  30 passed, 3 skipped
+test_admin_staffing_priority                     4 tests,   3 passed, 1 skipped
+test_admin_structure                            16 tests,  15 passed, 1 skipped
+test_admin_styles                               27 tests,  21 passed, 6 skipped
+test_admin_substitution_core                    32 tests,  32 passed, 0 skipped
+test_admin_substitution_gui                     15 tests,  13 passed, 2 skipped
+test_admin_substitution_integration             13 tests,  12 passed, 1 skipped
+test_admin_system_status                        25 tests,  23 passed, 2 skipped
+test_admin_variable_schedule                    12 tests,  11 passed, 1 skipped
+test_admin_work_schedule_storage                12 tests,  12 passed, 0 skipped
+test_attendance_actions                         32 tests,  32 passed, 0 skipped
+test_attendance_policy                           8 tests,   8 passed, 0 skipped
+test_attendance_service                         10 tests,  10 passed, 0 skipped
+test_audit_service                              23 tests,  23 passed, 0 skipped
+test_auth_gui                                    8 tests,   0 passed, 8 skipped
+test_auth_service                               26 tests,  26 passed, 0 skipped
+test_backup                                     33 tests,  33 passed, 0 skipped
+test_cli_output                                  8 tests,   8 passed, 0 skipped
+test_cli_recovery                               27 tests,  27 passed, 0 skipped
+test_db_connection_recovery                      7 tests,   7 passed, 0 skipped
+test_employee_button_state                      23 tests,  23 passed, 0 skipped
+test_employee_gui                               42 tests,  32 passed, 10 skipped
+test_employee_hardware_integration               8 tests,   8 passed, 0 skipped
+test_employee_operations                        21 tests,  21 passed, 0 skipped
+test_employee_recovery                          15 tests,  15 passed, 0 skipped
+test_employee_rfid                              48 tests,  47 passed, 1 skipped
+test_gui_navigation                             10 tests,  10 passed, 0 skipped
+test_logging                                    19 tests,  19 passed, 0 skipped
+test_packaged_cli                               24 tests,  24 passed, 0 skipped
+test_packaged_gui                               17 tests,  15 passed, 2 skipped
+test_page_navigator                             18 tests,  18 passed, 0 skipped
+test_password_hasher                            24 tests,  24 passed, 0 skipped
+test_repositories                               14 tests,  14 passed, 0 skipped
+test_rfid_input                                  8 tests,   8 passed, 0 skipped
+test_rich_cli_output                            16 tests,  16 passed, 0 skipped
+test_system_clock                               19 tests,  19 passed, 0 skipped
+test_windows_autostart                          18 tests,  18 passed, 0 skipped
+Total 1704 passed 1540 skipped 164 failures 0 errors 0
+test_month_end_night_and_adjacent_day_projection (test_admin_schedule_integration.Boundaries.test_month_end_night_and_adjacent_day_projection) ... ok
+test_normal_and_substitute_share_single_session (test_admin_schedule_integration.Boundaries.test_normal_and_substitute_share_single_session) ... ok
+test_monthly_projection_becomes_comparable_after_break (test_admin_schedule_integration.LiveChecks.test_monthly_projection_becomes_comparable_after_break) ... ok
+test_pause_and_session_expiry (test_admin_schedule_integration.LiveChecks.test_pause_and_session_expiry) ... ok
+test_split_sessions_live_refresh_without_redrawing_unchanged_table (test_admin_schedule_integration.LiveChecks.test_split_sessions_live_refresh_without_redrawing_unchanged_table) ... ok
+test_tk_month_end_refresh_and_stop (test_admin_schedule_integration.LiveChecks.test_tk_month_end_refresh_and_stop) ... skipped 'Tk display required'
+test_contract_change_replacement_rfid_calendar_roster_and_audit (test_admin_schedule_integration.WorkflowTests.test_contract_change_replacement_rfid_calendar_roster_and_audit) ... ok
+test_uncommitted_scan_is_invisible_and_rollback_leaves_no_half_record (test_admin_schedule_integration.WorkflowTests.test_uncommitted_scan_is_invisible_and_rollback_leaves_no_half_record) ... ok
+test_wal_cli_and_gui_writes_during_admin_snapshot (test_admin_schedule_integration.WorkflowTests.test_wal_cli_and_gui_writes_during_admin_snapshot) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 6.887s
+
+OK (skipped=1)
+
+test_mixed_year_june_budget_and_totals (test_admin_schedule_performance.MixedYearTests.test_mixed_year_june_budget_and_totals) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 4.589s
+
+OK
+June comparison 0.1323s, monthly roster 0.1282s
+June comparison 0.1509s, monthly roster 0.1336s
+June comparison 0.1484s, monthly roster 0.1350s

@@ -86,7 +86,34 @@ class MonthlyRoster(tk.Frame):
         for var in (self.year,self.month,self.keyword):
             var.trace_add("write",self.invalidate)
 
+        from app.gui.attendance_live_refresh import AttendanceLiveRefresh
+        self._query = None
+        self._live = AttendanceLiveRefresh(self, self.poll_statistics, 5000)
+        self._live.start()
+
+    def poll_statistics(self):
+        if self.child is not None or self._query is None or not self.winfo_viewable():
+            return
+        try:
+            self.host.authorize()
+            view = self.host.comparison_loader(self._query)
+            self.host.authorize()
+            if view.criteria != self._query:
+                raise ValueError("unexpected roster scope")
+        except AuthError:
+            self.invalidate()
+            self._live.stop()
+            return
+        except Exception:
+            self.invalidate()
+            self.message.configure(text="자동 조회 실패 · 다시 조회하세요.",fg=DANGER)
+            return
+        if view.statistics != self.items:
+            self.items = view.statistics
+            self.render()
+
     def invalidate(self,*_):
+        self._query = None
         self.items=()
         self.table.set_rows(())
         self.counter.configure(text="")
@@ -121,6 +148,7 @@ class MonthlyRoster(tk.Frame):
             view=self.host.comparison_loader(query)
             self.host.authorize()
             if view.criteria!=query:raise ValueError()
+            self._query=query
             self.items=view.statistics
         except AuthError:
             self.invalidate()

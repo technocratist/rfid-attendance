@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from app.database.schema_versions import SUPPORTED_SCHEMA_VERSIONS
 from unittest.mock import Mock, patch
 
 from app.database.connection import get_connection
@@ -220,7 +221,14 @@ class DesktopIntegrationTests(unittest.TestCase):
             self.route(app,key)
         system = app.pages["system"]
         self.assertEqual(system.snapshot.last_backup_at,datetime.fromisoformat(snap.created_at))
-        self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1/v2/v3/v4/v5/v6/v7/v8/v9)")
+        supported = "/".join(
+             f"v{version}"
+             for version in sorted(SUPPORTED_SCHEMA_VERSIONS)
+             )
+        self.assertEqual(
+            system.values["schema"].cget("text"),
+            f"v1 (지원 {supported})"
+            )
         self.assertIn("KST",system.values["backup_at"].cget("text"))
         self.assertIs(self.route(app,"home"),home)
         self.assertIs(self.route(app,"system"),system)

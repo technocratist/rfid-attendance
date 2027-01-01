@@ -1,0 +1,58 @@
+// 전체 프로젝트 회귀
+python -m unittest discover -s tests -v
+
+FAIL: test_operational_login_all_routes_cache_dashboard_and_backup (test_admin_integration.DesktopIntegrationTests.test_operational_login_all_routes_cache_dashboard_and_backup)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_integration.py", line 223, in test_operational_login_all_routes_cache_dashboard_and_backup
+    self.assertEqual(system.values["schema"].cget("text"),"v1 (지원 v1/v2/v3/v4/v5/v6/v7/v8/v9)")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'v1 (지원 v1/v2/v3/v4/v5/v6/v7/v8/v9/v10)' != 'v1 (지원 v1/v2/v3/v4/v5/v6/v7/v8/v9)'
+- v1 (지원 v1/v2/v3/v4/v5/v6/v7/v8/v9/v10)
+?                                  ----
++ v1 (지원 v1/v2/v3/v4/v5/v6/v7/v8/v9)
+
+
+----------------------------------------------------------------------
+Ran 1701 tests in 1357.797s
+
+FAILED (failures=1, skipped=1)
+
+
+STEP 22-D 전체 프로젝트 회귀 테스트 실패 분석
+원인은 명확하다. SQLite 스키마를 v9에서 v10으로 확장하면서 기존 테스트의 기대 문자열이 갱신되지 않은 문제다.
+
+앞서 STEP 22-A PART 3에서 발생했던 컬럼 추가에 따른 테스트 호환성 문제와 유사하다.
+
+3. 권장 수정 방법
+수정 파일은 tests/test_admin_integration.py의 223번째 줄이다.
+
+self.assertEqual(
+    system.values["schema"].cget("text"),
+    "v1 (지원 v1/v2/v3/v4/v5/v6/v7/v8/v9/v10)"
+)
+다만 STEP 23에서 v11로 확장하면 동일한 문제가 재발할 수 있다.
+
+방법 B. 지원 버전 동적 참조 (추천)
+from app.database.schema_versions import SUPPORTED_SCHEMA_VERSIONS
+
+supported = "/".join(
+    f"v{version}"
+    for version in sorted(SUPPORTED_SCHEMA_VERSIONS)
+)
+
+self.assertEqual(
+    system.values["schema"].cget("text"),
+    f"v1 (지원 {supported})"
+)
+
+이렇게 하면 향후 v11, v12로 확장하더라도 테스트의 기대 문자열을 매번 수정할 필요가 없다.
+
+단, 지원 버전 목록 자체의 정확성은 별도의 스키마 테스트에서 검증해야 한다. 위 코드는 기존 프로젝트의 상수명을 기준으로 작성했으며, 최신 STEP 22-D 소스에서 해당 상수의 유지 여부는 아직 직접 확인하지 않았다.
+
+// 실패 테스트 단독 실행
+python -m unittest discover -s tests -p "test_admin_integration.py" -k test_operational_login_all_routes_cache_dashboard_and_backup -v
+// 관리자 통합 모듈
+python -m unittest discover -s tests -p "test_admin_integration.py" -v
+
+git commit -m "fix(tests): derive expected schema version labels dynamically in admin integration tests"
