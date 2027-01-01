@@ -25,7 +25,7 @@ def subtract(segments, cut_start, cut_end):
     return tuple(result)
 
 
-def shift_views(rows, links):
+def shift_views(rows, links, cancelled=frozenset()):
     originals, replacements = defaultdict(list), {}
     for link in links:
         originals[link.original_id].append(link)
@@ -70,9 +70,13 @@ def shift_views(rows, links):
         else:
             # Legacy duration-only break cannot be allocated to a partly transferred shift.
             break_seconds=None
+        related = [replacements[row.schedule_id]] if kind=="SUBSTITUTE" else old_links
+        if row.status=="CANCELLED" and row.schedule_id in cancelled:
+            kind = "SUBSTITUTE"
+        transfers = tuple(l.transfer for l in sorted(related,key=lambda x:x.start_at) if l.transfer)
         result.append(CalendarShift(row.schedule_id,row.employee_id,row.work_date,row.start_at,row.end_at,
             row.planned_break_seconds,row.break_start_at,row.break_end_at,row.contracted_seconds,row.term_id,
-            row.source,row.status,kind,row.revision,linked,segments,breaks,break_seconds))
+            row.source,row.status,kind,row.revision,linked,segments,breaks,break_seconds,transfers))
     # Fail closed on corrupted overlapping effective rows rather than summing duplicate hours.
     by_employee=defaultdict(list)
     for s in result:

@@ -164,10 +164,11 @@ class EmployeeForm(tk.Frame):
 
 class EmployeesPage(PlaceholderPage):
     def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None, term_operation=None,
-                 audit_loader=None, authorize_audit=None, card_operation=None, lock_factory=None, attendance_opener=None, calendar_loader=None, edit_operation=None):
+                 audit_loader=None, authorize_audit=None, card_operation=None, lock_factory=None, attendance_opener=None, calendar_loader=None, edit_operation=None, substitution_operation=None):
         self.operation = operation
         self.attendance_opener = attendance_opener
         self.edit_operation = edit_operation
+        self.substitution_operation = substitution_operation
         self.calendar_loader = calendar_loader
         self.calendar_view = None
         self._calendar_origin = None
@@ -615,6 +616,7 @@ class EmployeesPage(PlaceholderPage):
         from app.gui.pages.employee_schedule_calendar import EmployeeScheduleCalendar
         child=EmployeeScheduleCalendar(self,self.theme,self.spec,self.navigate,
                 employee_id=employee_id,query_loader=self.calendar_loader,authorize=self.authorize,
+                substitution_operation=self.__dict__.get("substitution_operation"),
                 on_back=self._return_from_calendar,edit_operation=self.__dict__.get("edit_operation"))
         self.calendar_view=child
         self._calendar_origin=origin

@@ -112,6 +112,24 @@ class EmployeeService:
                 RfidCardService(self._access)._enroll_card_in_scope(repo.conn,session,repo,result,card)
             return result
 
+    @staticmethod
+    def _check_substitutions(repo, session, employee_id):
+        # Inactivation can strand active links: a later cancellation requires
+        # the original employee to be active. Keep past history untouched.
+        if schema_version(repo.conn)<10:
+            return
+        sync = ScheduleSyncPolicy(repo.conn,session)
+        from app.services.schedule_generation_policy import day_epoch
+        linked = repo.conn.execute("""SELECT r.work_date FROM work_schedule_substitutions l
+            JOIN work_schedules o ON o.schedule_id=l.original_schedule_id
+            JOIN work_schedules r ON r.schedule_id=l.replacement_schedule_id
+            JOIN employees e ON e.employee_id=o.employee_id
+            WHERE l.status='ACTIVE' AND e.branch_id=? AND ? IN (o.employee_id,r.employee_id)
+            AND o.end_at>? ORDER BY r.start_at LIMIT 1""",
+            (session.branch_id,employee_id,day_epoch(sync.today))).fetchone()
+        if linked:
+            raise EmployeeStateError(f"{linked[0]}에 대타 배정이 있습니다. 대타근무 관리에서 먼저 교체하거나 취소하세요.")
+
     def update(self, employee_id, data, *, expected_revision):
         with self._scope(write=True) as (repo, session):
             employee_id = text(employee_id, "employee_id", 128)
@@ -133,6 +151,8 @@ class EmployeeService:
                 raise DuplicateEmployeeCode()
             if before.as_input() == data:
                 return before
+            if data.status != "ACTIVE" and data.status != before.status:
+                self._check_substitutions(repo,session,employee_id)
             if ((data.status != "ACTIVE" and data.status != before.status)
                     or data.hired_on != before.hired_on or data.resigned_on != before.resigned_on):
                 if repo.has_open_attendance(branch, employee_id):
@@ -168,6 +188,7 @@ class EmployeeService:
                 raise EmployeeNotFound()
             if employee.revision != expected_revision:
                 raise EmployeeConflict()
+            self._check_substitutions(repo,session,employee_id)
             if repo.has_open_attendance(session.branch_id, employee_id):
                 raise EmployeeStateError("미종료 근무 기록을 먼저 처리하세요.")
             if repo.has_active_assignment(session.branch_id, employee_id):

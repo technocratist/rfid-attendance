@@ -1,5 +1,6 @@
 """Monthly branch schedule and shared date editor entry point."""
 import tkinter as tk
+from app.gui.schedule_calendar_policy import transfer_lines, split_hours, color_rows
 from tkinter import ttk
 from app.gui.pages.base import BasePage
 from app.gui.components import button, label, panel, entry, combobox, checkbutton
@@ -28,10 +29,11 @@ COLUMNS=(
 
 
 class OverallScheduleCalendar(BasePage):
-    def __init__(self,parent,theme,spec,navigate,*,query_loader,authorize,today=today_kst,show_filters=True,open_employee=None,edit_operation=None):
+    def __init__(self,parent,theme,spec,navigate,*,query_loader,authorize,today=today_kst,show_filters=True,open_employee=None,edit_operation=None,substitution_operation=None):
         super().__init__(parent,theme,spec,navigate)
         self.query_loader=query_loader
         self.edit_operation=edit_operation
+        self.substitution_operation=substitution_operation
         self.editor=None
         self.open_employee=open_employee
         self.authorize=authorize
@@ -156,7 +158,8 @@ class OverallScheduleCalendar(BasePage):
         selected=self.__dict__.get("employee_id") or self._selected_employee_id()
         # Never silently choose the first employee of an unselected roster.
         dialog=ScheduleEditorDialog(self,self.theme,self.edit_operation,
-                                    self.nav.selected_date.isoformat(),people,selected)
+                                    self.nav.selected_date.isoformat(),people,selected,
+                                    substitution_operation=self.__dict__.get("substitution_operation"))
         self.editor=dialog
         try:
             if selected is not None or len(people)==1:
@@ -223,7 +226,7 @@ class OverallScheduleCalendar(BasePage):
         return "정: 정상 · 대: 대타 (추가는 상세에서 확인)"
 
     def _legend_items(self):
-        return tuple((caption,DAY_COLORS[key]) for key,caption in (("work","근무 예정"),("warning","미생성"),("review","검토 필요")))
+        return tuple((caption,DAY_COLORS[key]) for key,caption in (("work","근무 예정"),("substitute","대타 포함"),("warning","미생성"),("review","검토 필요")))
 
     def _build_detail(self):
         card=self.detail_card
@@ -327,7 +330,7 @@ class OverallScheduleCalendar(BasePage):
         else:
             s=self._snapshot.statistics
             self.month_totals.configure(text=f"예정 직원 {s.employee_count}명 · 근무일(인일) {s.work_day_count}일 · 순근무 {duration(s.net_seconds)}\n"
-                                             +counts_text(s))
+                                             +counts_text(s)+"\n"+split_hours(s))
 
     def _clear(self):
         self._snapshot=None
@@ -396,14 +399,17 @@ class OverallScheduleCalendar(BasePage):
         day=self._snapshot.days[self.nav.day-1]
         s=day.statistics
         self.day_title.configure(text=f"{self.nav.year}년 {self.nav.month}월 {self.nav.day}일 근무 상세")
+        notes = transfer_lines(day)
         self.day_summary.configure(text=f"예정 {s.employee_count}명 · {counts_text(s)}\n"
                                         f"체류 {duration(s.gross_seconds)} / 휴게 {duration(s.break_seconds)} / 순근무 {duration(s.net_seconds)}\n"
-                                        f"전일 이월 {carry_count(day)}명 (아래 명부·타임라인 포함, 위 집계 제외)")
+                                        f"전일 이월 {carry_count(day)}명 (아래 명부·타임라인 포함, 위 집계 제외)\n"
+                                        +split_hours(s)+("\n"+notes if notes else ""))
         issues=issue_text(s)
         if s.unknown_break_shift_count:
             issues+=(" · " if issues else "")+f"휴게 검토 {s.unknown_break_shift_count}건"
         self.day_issues.configure(text=issues or "미생성·검토·미지정 없음",fg=DANGER if issues else MUTED)
         self.table.set_rows(daily_rows(day,include_issues=self.include_issues.get()))
+        color_rows(self.table,day)
         self.timeline.set_day(day)
         self._employee_button_state()
         return True

@@ -114,7 +114,7 @@ class SubstitutionDialog(ModalDialog):
             frame.grid(row=n,column=1,sticky="ew",padx=(0,12),pady=4)
             return frame
 
-        if self.new:
+        if self.new and snapshot is None:
             datebar = line("원래 근무일")
             self.date_picker = DialogDatePicker(datebar,theme,self.day,max_date=lambda:MAX_DATE)
             self.date_picker.pack(side="left")
@@ -129,8 +129,12 @@ class SubstitutionDialog(ModalDialog):
             orig = snapshot.original
             label(line("원래 근무"),theme,f"{identity(self.by_id.get(orig.employee_id))}   ·   {orig.work_date}   "
                   + interval(orig.work_date,orig.start_at,orig.end_at),bg=WHITE).pack(anchor="w")
-            label(line("기존 대타"),theme,f"{identity(self.by_id.get(row.employee_id))}   ·   {row.work_date}   "
-                  + interval(row.work_date,row.start_at,row.end_at),bg=WHITE).pack(anchor="w")
+            if row:
+                label(line("기존 대타"),theme,f"{identity(self.by_id.get(row.employee_id))}   ·   {row.work_date}   "
+                      + interval(row.work_date,row.start_at,row.end_at),bg=WHITE).pack(anchor="w")
+            else:
+                label(line("현재 배정"),theme,remaining(orig.work_date,snapshot.coverage),bg=WHITE,
+                      wraplength=470,fg=BLUE).pack(anchor="w")
         if self.changing:
             self.picker = EmployeePicker(line("대타근무자"),theme,people,self.queue)
             self.picker.pack(fill="x")
@@ -178,7 +182,23 @@ class SubstitutionDialog(ModalDialog):
         self.save.pack(side="right")
         button(footer,"닫기",self.cancel,variant="secondary",width=7).pack(side="right",padx=5)
         label(footer,theme,"저장 시 해당 일정에만 적용됩니다.",bg=WHITE,fg=MUTED,font="small").pack(side="left")
-        if self.new:
+        if self.new and snapshot is not None:
+            owner = self.by_id[snapshot.original.employee_id]
+            self.site.set(WORKPLACES.get(owner.workplace_code,""))
+            self.picker.refresh(exclude=owner.employee_id,notify=False)
+            self._default_focus = self.picker.field
+            self.set_times(snapshot.original)
+            # A split assignment starts with the first gap. Do not copy a
+            # break outside that gap or presume an unknown legacy interval.
+            if snapshot.active and snapshot.coverage.remaining:
+                gap = snapshot.coverage.remaining[0]
+                self.start_day.set(local_datetime(gap.start_at).date().isoformat())
+                pause = next((s for s in snapshot.coverage.remaining_breaks
+                              if gap.start_at<=s.start_at<s.end_at<=gap.end_at and s.seconds<gap.seconds),None)
+                for var,value in zip(self.times,(gap.start_at,gap.end_at,
+                                    pause.start_at if pause else None,pause.end_at if pause else None)):
+                    var.set(clock(value))
+        elif self.new:
             self.day.trace_add("write",self.reload)
             self.shifts.set("근무일과 원래 근무자를 선택하세요.")
         for var in (*self.times,self.detail,self.reason):

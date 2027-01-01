@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 from app.gui.schedule_calendar_policy import (
     CellView, DAY_COLORS, STATUS_LABELS, KIND_LABELS, clock, ranges, duration,
-    _break_text,
+    _break_text, split_hours,
 )
 from app.models.calendar_query import BranchCalendarView, CalendarDayStatus as S, CalendarQueryValidationError
 from app.models.employee import WORKPLACES
@@ -71,6 +71,7 @@ def individual_cells(nav, person, today, *, carry_dates=frozenset()):
         if item:
             shifts=active_shifts(item)
             status=STATUS_LABELS[item.status]
+            covered = [s for s in item.shifts if s.kind=="NORMAL" and s.transfers]
             if shifts:
                 first=shifts[0]
                 seg=first.segments[0]
@@ -79,6 +80,9 @@ def individual_cells(nav, person, today, *, carry_dates=frozenset()):
                 count=sum(len(s.segments) for s in shifts)
                 kinds="/".join(KIND_LABELS[k] for k in KIND_LABELS if any(s.kind==k for s in shifts))
                 status=kinds if item.status==S.WORK else status
+                if covered and item.status!=S.REVIEW:
+                    status = ("부분 대체" if any(s.segments for s in covered) else "전체 대체") + (
+                              "·대타" if any(s.kind=="SUBSTITUTE" for s in shifts) else "")
                 detail=f"{a}~{b}"
                 if count>1:detail+=f" +{count-1}"
                 text=f"{heading}\n{status}\n{detail}"
@@ -88,6 +92,8 @@ def individual_cells(nav, person, today, *, carry_dates=frozenset()):
                 if item.status==S.REVIEW:tone="review"
                 elif item.missing_normal:tone="warning"
             else:
+                if item.status==S.SUBSTITUTED:
+                    status="전체 대체"
                 text=f"{heading}\n{status}"
                 tone=STATUS_TONES.get(item.status,"empty")
                 if item.expected and item.missing_normal:
@@ -102,6 +108,7 @@ def month_summary(s):
     return (f"예정 근무일 {s.work_day_count}일 · 일정 {s.shift_count}건\n"
             f"체류 {duration(s.gross_seconds)} / 휴게 {duration(s.break_seconds)} / 순근무 {duration(s.net_seconds)}\n"
             f"정상 {s.normal_shift_count} · 추가 {s.extra_shift_count} · 대타 {s.substitute_shift_count}건\n"
+            f"{split_hours(s)}\n"
             f"취소 {s.cancelled_shift_count} · 미생성 {s.missing_count} · 검토 {s.review_day_count} · 미지정 {s.unspecified_day_count}건"
             +(f" · 휴게 검토 {s.unknown_break_shift_count}건" if s.unknown_break_shift_count else ""))
 

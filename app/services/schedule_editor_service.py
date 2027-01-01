@@ -1,4 +1,5 @@
 """One work date, one employee, one authorized transaction per command."""
+from app.database.schema_versions import schema_version
 from dataclasses import dataclass, replace
 from uuid import uuid4
 import json
@@ -23,6 +24,9 @@ class DaySnapshot:
     day_type: str | None
     day_version: tuple
     blocked: str = ""
+    linked: tuple[str, ...] = ()
+    can_substitute: bool = False
+    cancelled_substitutes: frozenset[str] = frozenset()
 
 
 def shift_input(day, term_id, start, end, pause="", resume="", *, kind="CONTRACTED"):
@@ -75,8 +79,13 @@ class ScheduleEditorService:
             block = "검토·확정 근태 또는 보호된 휴일입니다."
         version = () if not term else (term.effective_from, term.effective_to, term.conditions_confirmed,
                                         term.schedule_type, term.effective_weekday_templates, term.variable_shifts)
+        from app.repositories.calendar_query_repository import CalendarQueryRepository
+        calendar = CalendarQueryRepository(sync.conn)
+        links = calendar.active_links(sync.branch, tuple(r.schedule_id for r in rows))
+        protected = tuple(sorted({sid for link in links for sid in (link.original_id,link.replacement_id)}))
         snap = DaySnapshot(employee_id, work_date, employee.revision, term.term_id if term else None,
-                           version, rows, state[1] if state else None, tuple(state or ()), block)
+                           version, rows, state[1] if state else None, tuple(state or ()), block, protected, schema_version(sync.conn)==10,
+                           calendar.cancelled_replacements(sync.branch,rows))
         return snap, employee, term
 
     def change(self, expected, action, reason, *, schedule_id=None, start="", end="", pause="", resume="",

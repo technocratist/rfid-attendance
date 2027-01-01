@@ -35,7 +35,7 @@ class ScheduleWorkspacePage(BasePage):
         self.body.grid(row=1,column=0,sticky="nsew")
         self.body.columnconfigure(0,weight=1)
         self.body.rowconfigure(0,weight=1)
-        self.calendar=OverallScheduleCalendar(self.body,theme,spec,navigate,query_loader=query_loader,authorize=authorize,open_employee=self.open_employee,edit_operation=edit_operation)
+        self.calendar=OverallScheduleCalendar(self.body,theme,spec,navigate,query_loader=query_loader,authorize=authorize,open_employee=self.open_employee,edit_operation=edit_operation,substitution_operation=substitution_operation)
 
     def _page(self,key):
         if key=="calendar":return self.calendar
@@ -88,6 +88,7 @@ class ScheduleWorkspacePage(BasePage):
             return False
         child=EmployeeScheduleCalendar(self.body,self.theme,self.spec,self.navigate,
                 employee_id=employee_id,query_loader=self.query_loader,authorize=self.authorize,
+                substitution_operation=self.__dict__.get("substitution_operation"),
                 initial_date=selected_date,edit_operation=self.__dict__.get("edit_operation"),on_back=lambda:self.show_tab("calendar"))
         self._employee_page=child
         self.calendar.on_hide()

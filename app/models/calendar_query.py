@@ -68,6 +68,18 @@ class TimeSegment:
 
 
 @dataclass(frozen=True)
+class CalendarTransfer:
+    substitution_id: str
+    start_at: int
+    end_at: int
+    original_name: str
+    original_code: str
+    replacement_name: str
+    replacement_code: str
+    workplace_code: str | None
+
+
+@dataclass(frozen=True)
 class CalendarShift:
     schedule_id: str
     employee_id: str
@@ -87,6 +99,8 @@ class CalendarShift:
     segments: tuple[TimeSegment, ...]  # effective planned coverage; cancelled/fully replaced = empty
     breaks: tuple[TimeSegment, ...]    # known break intervals inside coverage
     effective_break_seconds: int | None # None if partially substituted duration-only break
+
+    transfers: tuple[CalendarTransfer, ...] = ()
 
     @property
     def gross_seconds(self):

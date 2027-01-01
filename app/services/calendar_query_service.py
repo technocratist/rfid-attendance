@@ -49,8 +49,8 @@ class CalendarQueryService:
                 if session.role not in (ADMIN,SUPER_ADMIN) or schema_version(conn) not in (9, 10) or not supports_attendance_schema(conn):
                     raise CalendarQueryUnavailable("근무 달력은 정상적인 v9/v10 DB와 관리자 인증이 필요합니다.")
                 repo=CalendarQueryRepository(conn)
-                employees,terms,rows,day_types,links=repo.load(session.branch_id,criteria,first,last)
-                return self._build(criteria,first,last,cells,employees,terms,rows,day_types,links)
+                employees,terms,rows,day_types,links,cancelled=repo.load(session.branch_id,criteria,first,last)
+                return self._build(criteria,first,last,cells,employees,terms,rows,day_types,links,cancelled)
             except sqlite3.Error:
                 raise CalendarQueryUnavailable("근무 달력 DB 조회에 실패했습니다.") from None
 
@@ -66,8 +66,8 @@ class CalendarQueryService:
         return view.days[day.day-1]
 
     @staticmethod
-    def _build(criteria,first,last,cells,employees,terms,rows,day_types,links):
-        shifts=shift_views(rows,links)
+    def _build(criteria,first,last,cells,employees,terms,rows,day_types,links,cancelled=frozenset()):
+        shifts=shift_views(rows,links,cancelled)
         by_term=defaultdict(list)
         by_day=defaultdict(list)
         invalid=set()

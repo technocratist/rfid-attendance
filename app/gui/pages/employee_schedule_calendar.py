@@ -1,5 +1,6 @@
 """STEP 22-B PART 2-B: authenticated personal calendar, embedded in source page."""
 import tkinter as tk
+from app.gui.schedule_calendar_policy import transfer_lines, split_hours, color_rows
 from app.gui.pages.overall_schedule_calendar import OverallScheduleCalendar
 from app.gui.components import label,button
 from app.gui.components.table import DataTable,TableColumn
@@ -27,12 +28,12 @@ class EmployeeScheduleCalendar(OverallScheduleCalendar):
     Editing is delegated to the same authorized operation as the overall calendar.
     """
     def __init__(self,parent,theme,spec,navigate,*,employee_id,query_loader,authorize,
-                 on_back,initial_date=None,today=today_kst,edit_operation=None):
+                 on_back,initial_date=None,today=today_kst,edit_operation=None,substitution_operation=None):
         self.employee_id=employee_id
         self.on_back=on_back
         self._person=None
         super().__init__(parent,theme,spec,navigate,query_loader=query_loader,
-                         authorize=authorize,today=today,show_filters=False,edit_operation=edit_operation)
+                         authorize=authorize,today=today,show_filters=False,edit_operation=edit_operation,substitution_operation=substitution_operation)
         if initial_date is not None:
             self.nav=CalendarNavigation.at(initial_date)
         row=tk.Frame(self.filters_panel,bg=WHITE)
@@ -144,8 +145,10 @@ class EmployeeScheduleCalendar(OverallScheduleCalendar):
         carry=sum(v.shift.work_date<daily.work_date for v in daily.timeline_shifts)
         summary=f"예정 {s.shift_count}건 · 체류 {duration(s.gross_seconds)} / 휴게 {duration(s.break_seconds)} / 순근무 {duration(s.net_seconds)}"
         if carry:summary+=f"\n전일 이월 {carry}건 (선택일 합계 제외)"
-        self.day_summary.configure(text=summary)
+        notes = transfer_lines(daily)
+        self.day_summary.configure(text=summary+"\n"+split_hours(s)+("\n"+notes if notes else ""))
         self.day_issues.configure(text=day_note(item),fg=DANGER if item.review_reasons or item.missing_normal else MUTED)
         self.table.set_rows(personal_rows(item,daily))
+        color_rows(self.table,daily)
         self.timeline.set_day(daily)
         return True

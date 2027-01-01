@@ -23,20 +23,29 @@ def interval(day, start, end):
     return text(start)+" ~ "+text(end)
 
 
-def summary(row):
+def summary(row, linked=False):
     pause = (interval(row.work_date,row.break_start_at,row.break_end_at) if row.break_start_at is not None
              else f"{row.planned_break_seconds//60}분 (구간 미상)" if row.planned_break_seconds else "—")
     return ("예정" if row.status=="PLANNED" else "취소",
-            "정상" if row.schedule_kind=="CONTRACTED" else "추가",
+            "정상" if row.schedule_kind=="CONTRACTED" else "대타" if linked else "추가",
             interval(row.work_date,row.start_at,row.end_at),pause,
             {"MANUAL":"수동","GENERATED":"자동","LEGACY":"기존"}[row.source])
 
 
+def eligible(snapshot,row):
+    return bool(snapshot and snapshot.can_substitute and not snapshot.blocked
+                and snapshot.day_type!="OFF" and row and row in snapshot.rows
+                and row.employee_id==snapshot.employee_id and row.work_date==snapshot.work_date
+                and row.status=="PLANNED" and row.schedule_kind=="CONTRACTED")
+
+
 class ScheduleEditorDialog(ModalDialog):
-    def __init__(self,parent,theme,operation,day,people,selected=None):
+    def __init__(self,parent,theme,operation,day,people,selected=None,*,substitution_operation=None):
         super().__init__(parent,theme,title="일정 설정")
         self.operation,self.day,self.people = operation,day,people
         self.snapshot = None
+        self.substitution_operation = substitution_operation
+        self.quick = None
         self.inputs = [tk.StringVar(self) for _ in range(4)]
         self.reason = tk.StringVar(self)
         body=self.body
@@ -91,6 +100,10 @@ class ScheduleEditorDialog(ModalDialog):
         footer=line(8)
         label(footer,theme,"반복 근무 패턴과 RFID 기록은 변경되지 않습니다.",font="small",fg=MUTED,bg=WHITE).pack(side="left")
         button(footer,"닫기",self.cancel,variant="secondary").pack(side="right")
+        if substitution_operation is not None:
+            self.quick = button(footer,"대타 등록",self.quick_register,width=10)
+            self.quick.pack(side="right",padx=4)
+            self.quick.state(["disabled"])
         self._default_focus=self.entries[0]
 
     def reload(self,event=None):
@@ -115,7 +128,7 @@ class ScheduleEditorDialog(ModalDialog):
             self.notice.configure(text="일정을 불러오지 못했습니다. 다시 조회하세요.")
             return False
         state=self.snapshot
-        self.table.set_rows((s.schedule_id,summary(s)) for s in state.rows)
+        self.table.set_rows((s.schedule_id,summary(s,s.schedule_id in state.linked or s.schedule_id in state.cancelled_substitutes)) for s in state.rows)
         self.status.configure(text="지정 휴무" if state.day_type=="OFF" else
                               f"예정 {sum(s.status=='PLANNED' for s in state.rows)}건")
         self.choose()
@@ -148,15 +161,51 @@ class ScheduleEditorDialog(ModalDialog):
                 if not row:enabled.add("ADD")
                 if row and row.status=="PLANNED":
                     enabled.update(("EDIT","CANCEL"))
-                elif row and row.source=="MANUAL":
+                elif row and row.source=="MANUAL" and row.schedule_id not in snap.cancelled_substitutes:
                     enabled.add("RESTORE")
+        if snap and snap.linked:
+            enabled.discard("OFF")
+            if row and row.schedule_id in snap.linked:
+                enabled.difference_update(("EDIT","CANCEL"))
+        if self.quick is not None:
+            self.quick.state(["!disabled" if eligible(snap,row) else "disabled"])
         for key,b in self.buttons.items():
             b.state(["!disabled" if key in enabled else "disabled"])
         hint="목록에서 일정을 선택하면 수정·취소하거나 복원할 수 있습니다."
         if row and row.planned_break_seconds and row.break_start_at is None:
             hint="기존 휴게 구간 미상 · 수정 시 실제 예정 휴게 구간을 입력하세요."
         if snap and snap.day_type=="OFF":hint="휴무 해제 후 필요한 취소 일정을 개별 복원하세요."
+        if snap and snap.linked:
+            hint="대타 연결 일정은 대타근무 관리에서 변경하세요. 남은 정상 구간에는 추가 배정할 수 있습니다."
         self.notice.configure(text=(snap.blocked or hint) if snap else "")
+
+    def quick_register(self):
+        row = self.selected()
+        if self._finished or not self.substitution_operation or not eligible(self.snapshot,row):
+            return False
+        from app.gui.components.substitution_dialog import SubstitutionDialog
+        try:
+            snap = self.substitution_operation("load",row.schedule_id)
+            if snap.original != row or snap.original.work_date != self.day:
+                self.notice.configure(text="일정이 변경되었습니다. 다시 조회하세요.")
+                return False
+            if not snap.coverage.remaining:
+                self.notice.configure(text="이미 전체 대체된 일정입니다. 대타근무 관리에서 변경하세요.")
+                return False
+            people = self.substitution_operation("people")
+            if not any(p.employee_id==row.employee_id and p.status=="ACTIVE" for p in people):
+                self.notice.configure(text="원래 근무자의 재직 상태를 확인하세요.")
+                return False
+            dialog = SubstitutionDialog(self,self.theme,self.substitution_operation,people,self.day,snapshot=snap)
+            if not dialog.show():
+                return False
+            self._finish(True)
+            return True
+        except AuthError:
+            self.cancel()
+        except WorkScheduleError as exc:
+            self.notice.configure(text=str(exc))
+        return False
 
     def submit(self,key):
         snap=self.snapshot

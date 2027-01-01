@@ -17,7 +17,7 @@ STATUS_LABELS = {
     S.SUBSTITUTED:"대타 대체", S.REVIEW:"검토 필요",
 }
 DAY_COLORS = {"work":"#E5F4EC", "empty":"#F4F6F9", "warning":"#FFF2D1",
-              "review":"#FCE5E7", "selected":"#DCEAFF"}
+              "substitute":"#E6EFFF", "review":"#FCE5E7", "selected":"#DCEAFF"}
 
 
 @dataclass
@@ -139,7 +139,7 @@ def cell_views(nav, snapshot, today):
                 tone="warning"
             else:
                 warning=f"미지정 {s.unspecified_day_count}" if s.unspecified_day_count else ""
-                tone="work" if s.employee_count else "empty"
+                tone="substitute" if s.substitute_employee_count else "work" if s.employee_count else "empty"
             text=f"{heading}\n{s.employee_count}명\n{counts}"
             if warning:text+="\n"+warning
         result.append(CellView(number,text,tone,number==nav.day,current==today))
@@ -160,6 +160,8 @@ def _row(employee, shift, day, segments, breaks, break_seconds, *, carry=False, 
     gross=sum(s.seconds for s in segments)
     net=None if break_seconds is None else gross-break_seconds
     kind=KIND_LABELS[shift.kind]
+    if shift.kind=="NORMAL" and shift.transfers:
+        kind+=" · 부분 대체"
     if carry:kind="전일 이월 · "+kind
     if review:kind+=" · 검토"
     workplace=WORKPLACES.get(employee.workplace_code,"미지정")
@@ -207,3 +209,50 @@ def daily_rows(daily, *, include_issues=False):
 
 def carry_count(daily):
     return len({s.employee.employee_id for s in daily.timeline_shifts if s.shift.work_date<daily.work_date})
+
+
+def split_hours(stats):
+    return (f"순근무   정상 {duration(stats.normal_net_seconds)}   ·   "
+            f"추가 {duration(stats.extra_net_seconds)}   ·   대타 {duration(stats.substitute_net_seconds)}")
+
+
+def transfer_lines(daily):
+    """Include fully covered originals even though they are absent from staffing."""
+    day = date.fromisoformat(daily.work_date)
+    by_id = {}
+    shifts = [s for person in daily.employees for s in person.day.shifts]
+    shifts.extend(v.shift for v in daily.timeline_shifts if v.shift.work_date < daily.work_date)
+    for shift in shifts:
+        for link in shift.transfers:
+            if shift.work_date < daily.work_date and local_datetime(link.end_at-1).date() < day:
+                continue
+            badge = "대타"
+            if shift.kind=="NORMAL":
+                badge = "부분 대체" if shift.segments else "전체 대체"
+            elif link.substitution_id in by_id:
+                continue
+            site = WORKPLACES.get(link.workplace_code,"")
+            text = (f"[{badge}] {link.original_name} ({link.original_code}) → "
+                    f"{link.replacement_name} ({link.replacement_code})   "
+                    f"{clock(link.start_at,day)}~{clock(link.end_at,day)}")
+            by_id[link.substitution_id] = (link.start_at,text + (" · "+site if site else ""))
+    return "\n".join(line for _,line in sorted(by_id.values()))
+
+
+def color_rows(table, daily):
+    # Tag by schedule ID so sorting, people with identical names and carry-in
+    # rows cannot accidentally inherit a neighbouring shift's colour.
+    tree = table.tree
+    tree.tag_configure("substitute",foreground="#164FA2",background="#E8F1FF")
+    tree.tag_configure("normal",foreground="#176345",background="#EAF7EF")
+    tree.tag_configure("covered",foreground="#814E0B",background="#FFF2D6")
+    shifts = [s for item in daily.employees for s in item.day.shifts]
+    shifts.extend(v.shift for v in daily.timeline_shifts if v.shift.work_date < daily.work_date)
+    for s in shifts:
+        if s.status!="PLANNED" or s.kind=="EXTRA":
+            continue
+        tag = "substitute" if s.kind=="SUBSTITUTE" else "covered" if s.transfers else "normal"
+        for prefix in ("shift:", "carry:"):
+            iid = prefix+s.schedule_id
+            if tree.exists(iid):
+                tree.item(iid,tags=(tag,))
