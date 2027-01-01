@@ -1616,6 +1616,9 @@ STEP	세부 개발 항목	주요 개발 내용
 결과물: RFID_STEP23_PART5_attendance_confirmation.zip
 
 
+
+
+
 PART 6. 실시간 근태 이상 감지 및 관리자 알림 기반 구축
 관리자가 매번 근태 관리 화면을 확인하지 않아도 미출근, 지각, 퇴근 누락 등의 이상 상황을 감지할 수 있도록 합니다.
 STEP	세부 개발 항목	주요 개발 내용
@@ -1701,6 +1704,8 @@ ALERT_CANCELLED	일정 취소·휴가 승인 등으로 알림 대상 제외
 - AttendanceAlertSettingsDialog
 
 결과물: RFID_STEP23_PART6_attendance_alert_core.zip
+
+
 
 
 

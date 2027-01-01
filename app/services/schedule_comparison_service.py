@@ -44,6 +44,13 @@ class ScheduleComparisonService:
             people, raw, links, cancelled, records = ScheduleComparisonRepository(attendance).load(
                 session.branch_id,criteria,first,last,now,maximum)
             shifts = shift_views(raw,links,cancelled)
+            exempt=defaultdict(list)
+            if schema_version(attendance.conn)==11:
+                for emp,x,y in attendance.conn.execute("""SELECT employee_id,start_date,end_date
+                    FROM employee_leaves JOIN employees USING(employee_id)
+                    WHERE branch_id=? AND employee_leaves.status='APPROVED'
+                    AND start_date<=? AND end_date>=?""",(session.branch_id,last.isoformat(),first.isoformat())):
+                    exempt[emp].append((x,y))
             rows = []
             for kind,plans,actual in ScheduleAttendanceMatcher.groups(shifts,records):
                 # A cross-month ambiguous component is visible to both months,
@@ -52,7 +59,13 @@ class ScheduleComparisonService:
                 if not local:
                     continue
                 ordered = tuple(local + [p for p in plans if not p.work_date.startswith(prefix)]) if plans else ()
-                rows.append(ScheduleComparisonPolicy.compare(kind,ordered,actual,now))
+                row=ScheduleComparisonPolicy.compare(kind,ordered,actual,now)
+                if not actual and any(x<=row.work_date<=y for x,y in exempt[row.employee_id]):
+                    from dataclasses import replace
+                    from app.models.schedule_comparison import ScheduleReviewFlag as F
+                    if F.MISSING_CHECK_IN in row.flags:
+                        row=replace(row,flags=frozenset({F.EXCLUDED}))
+                rows.append(row)
             rows.sort(key=lambda r: (r.work_date,r.employee_id,
                 r.schedules[0].start_at if r.schedules else r.records[0].check_in_at))
             return ComparisonMonth(criteria,now,tuple(rows),tuple(_statistics(people,rows,prefix,now)))

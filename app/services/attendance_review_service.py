@@ -17,7 +17,7 @@ from app.services.schedule_comparison_policy import ScheduleComparisonPolicy
 from app.services.schedule_generation_policy import day_epoch
 
 FILTERS=("검토 필요","전체","미확정","출근 누락","퇴근 누락","근무 중","장시간","시간 이상",
-         "근무 중복","휴게 확인","예정 차이","배분 필요","태그 검토","확정·보호","무효")
+         "근무 중복","휴게 확인","예정 차이","배분 필요","태그 검토","배분 완료","승인 휴가","판정 저장","확정·보호","무효")
 
 
 @dataclass(frozen=True)
@@ -82,15 +82,39 @@ class AttendanceReviewService:
             first_day<=? AND last_day>=?""",(branch,last,first)):
             locks[emp].append((x,y))
 
+        leave=defaultdict(list)
+        for emp,x,y in c.execute("""SELECT l.employee_id,start_date,end_date FROM employee_leaves l
+                JOIN employees e USING(employee_id) WHERE e.branch_id=? AND l.status='APPROVED'
+                AND start_date<=? AND end_date>=?""",(branch,last,first)):
+            leave[emp].append((x,y))
+        decided={(x,y):status for x,y,status in c.execute("""SELECT employee_id,work_date,attendance_status
+            FROM work_day_status JOIN employees USING(employee_id) WHERE branch_id=?
+            AND work_date BETWEEN ? AND ? AND attendance_status NOT IN ('PENDING','REVIEW')""",
+            (branch,first,last))}
+        allocated={x[0] for x in c.execute("""SELECT DISTINCT record_id FROM attendance_allocations
+            JOIN attendance_records USING(record_id) WHERE branch_id=? AND work_date BETWEEN ? AND ?""",
+            (branch,first,last))}
+        stale={x[0] for x in c.execute("""SELECT DISTINCT r.record_id FROM attendance_records r
+            JOIN attendance_allocations a ON a.record_id=r.record_id
+            JOIN work_schedules s ON s.schedule_id=a.schedule_id
+            LEFT JOIN audit_logs l ON l.rowid=(SELECT max(h.rowid) FROM audit_logs h
+             WHERE h.target_table='attendance_allocations' AND h.target_id=r.record_id AND h.branch_id=r.branch_id)
+            WHERE r.branch_id=? AND r.work_date BETWEEN ? AND ? AND
+              (s.status<>'PLANNED' OR json_extract(l.after_json,'$.record_revision') IS NOT r.revision
+               OR NOT EXISTS(SELECT 1 FROM json_each(l.after_json,'$.schedule_versions') v
+                             WHERE v.key=s.schedule_id AND v.value=s.revision))""",(branch,first,last))}
         result=[]
         def add(key,emp,day,tags,*,locked=False,**kwargs):
             if emp not in people or not first<=day<=last:
                 return
+            if (emp,day) in decided and key[:2] in ("r:","s:") and not (
+                key.startswith("r:") and (decided[(emp,day)]!="WORKED" or key[2:] not in allocated or key[2:] in stale)):
+                tags.append("판정 저장")
             if "무효" not in tags:
                 if locked or any(x<=day<=y for x,y in locks[emp]):
                     tags.append("확정·보호")
                 else:
-                    if set(tags)-{"근무 중"}:
+                    if set(tags)-{"근무 중","승인 휴가","배분 완료"} and "판정 저장" not in tags:
                         tags.append("검토 필요")
                     tags.append("미확정")
             result.append(Item(key,people[emp],day,tuple(dict.fromkeys(tags)),**kwargs))
@@ -113,6 +137,10 @@ class AttendanceReviewService:
             row=ScheduleComparisonPolicy.compare(kind,plans,records,now)
             times=tuple((s.start_at,s.end_at) for p in plans for s in p.segments)
             if not records and F.MISSING_CHECK_IN in row.flags:
+                if any(x<=row.work_date<=y for x,y in leave[row.employee_id]):
+                    add("s:"+plans[0].schedule_id,row.employee_id,row.work_date,["승인 휴가"],
+                        plans=times,detail="승인 휴가 · 미출근 검사 제외")
+                    continue
                 add("s:"+plans[0].schedule_id,row.employee_id,row.work_date,["출근 누락"],
                     plans=times,detail="예정 일정에 연결된 출근 없음")
             for record in records:
@@ -136,11 +164,19 @@ class AttendanceReviewService:
                 tags.append("근무 중복")
             if r["invalid_break"] or flags & {F.BREAK_UNCONFIRMED,F.BREAK_MISMATCH}:
                 tags.append("휴게 확인")
-            if F.ALLOCATION_REQUIRED in flags:
+            if rid in stale:
+                tags.append("배분 필요")
+
+            elif rid in allocated:
+                tags.append("배분 완료")
+                flags=flags-{F.ALLOCATION_REQUIRED}
+            elif F.ALLOCATION_REQUIRED in flags or (times and r["persisted_status"]=="COMPLETED"):
                 tags.append("배분 필요")
             if flags & {F.LATE_SUSPECTED,F.EARLY_LEAVE_SUSPECTED,F.OVERTIME_SUSPECTED,F.UNSCHEDULED}:
                 tags.append("예정 차이")
             if r["query_status"]=="REVIEW" or (not tags and F.REVIEW_REQUIRED in flags):
+                tags.append("검토 필요")
+            if (r["employee_id"],r["work_date"]) in decided and (rid not in allocated or rid in stale):
                 tags.append("검토 필요")
             if r["persisted_status"]=="VOID":
                 tags=["무효"]

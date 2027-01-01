@@ -218,4 +218,7 @@ class AttendanceCorrectionService:
                             (review,checkout_event,key,session.admin_id,reason))
                 if spans:
                     repo.replace_breaks(key,spans)
+            from app.services.attendance_decision import invalidate
+            for changed in {day,old.work_date if old else day}:
+                invalidate(repo,session,employee,changed,changed)
             return repo.get(key)

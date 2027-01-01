@@ -81,8 +81,15 @@ class AttendanceReviewPage(PlaceholderPage):
         self.info.pack(side="left")
         button(tools,"선택 기록 열기",self.open_selected).pack(side="right")
         button(tools,"+ 근무 수동 등록",self.create,variant="secondary").pack(side="right",padx=6)
+        actions=tk.Frame(self,bg=self.cget("bg"))
+        actions.grid(row=2,sticky="ew",pady=(0,6))
+        for title,key in (("실적 배분","allocate"),("휴가·승인 결근","leave"),("일별 근태 판정","judge")):
+            button(actions,title,lambda k=key:self.decision(k),variant="secondary").pack(side="left",padx=(0,6))
+        label(actions,theme,"실적 배분 후 일별 판정 · 확정 전",fg=MUTED).pack(side="left")
+        self.rowconfigure(2,weight=0)
+        self.rowconfigure(3,weight=1)
         self.table=DataTable(self,[TableColumn("c"+str(i),t,w) for i,(t,w) in enumerate(COLUMNS)])
-        self.table.grid(row=2,sticky="nsew")
+        self.table.grid(row=3,sticky="nsew")
         tree=self.table.tree
         tree.tag_configure("warn",foreground=DANGER,background="#FFF4F1")
         tree.tag_configure("locked",foreground=MUTED,background="#EEF1F6")
@@ -90,7 +97,7 @@ class AttendanceReviewPage(PlaceholderPage):
         tree.bind("<Double-1>",lambda e:self.open_selected() if tree.identify_row(e.y) else None)
         tree.bind("<Return>",lambda e:self.open_selected())
         footer=tk.Frame(self,bg=self.cget("bg"))
-        footer.grid(row=3,sticky="ew",pady=6)
+        footer.grid(row=4,sticky="ew",pady=6)
         footer.columnconfigure(0,weight=1)
         self.note=label(footer,theme,fg=MUTED,wraplength=580)
         self.note.grid(row=0,column=0,sticky="ew")
@@ -201,6 +208,32 @@ class AttendanceReviewPage(PlaceholderPage):
         except AuthError:
             self.on_hide()
         except CorrectionError as exc:
+            self.note.configure(text=str(exc))
+
+    def decision(self,mode):
+        from app.gui.components.attendance_decision import (
+            JudgmentDialog,LeaveDialog,WorkAllocationDialog,WorkAllocationService)
+        if self.dialog:
+            self.dialog.lift()
+            return
+        if not self.people:
+            self.note.configure(text="직원 목록을 먼저 조회하세요.")
+            return
+        item=self.selected()
+        try:
+            if mode=="allocate":
+                if not item or not item.key.startswith("r:") or "확정·보호" in item.tags:
+                    raise CorrectionError("전체 또는 미확정에서 수정 가능한 근무 기록을 선택하세요.")
+                snap=self.run(lambda:WorkAllocationService(self.service.edits.access).load(item.key[2:]))
+                self.dialog=WorkAllocationDialog(self,item,snap)
+            else:
+                self.run(lambda:None)
+                self.dialog=(LeaveDialog if mode=="leave" else JudgmentDialog)(self,item)
+                if not self.dialog.winfo_exists():
+                    self.dialog=None
+        except AuthError:
+            self.on_hide()
+        except (CorrectionError,WorkScheduleError) as exc:
             self.note.configure(text=str(exc))
 
     def on_show(self):
