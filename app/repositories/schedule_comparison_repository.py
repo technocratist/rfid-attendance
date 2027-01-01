@@ -22,7 +22,7 @@ class ScheduleComparisonRepository:
         args.update(lo=day_epoch(first), hi=day_epoch(last)+86400,
                     first=first.isoformat(), last=last.isoformat())
         return cte + """SELECT record_id,employee_id,work_date,check_in_at,check_out_at,
-            query_status,gross_seconds,break_count,break_seconds,invalid_time,invalid_break,
+            query_status,gross_seconds,break_count,no_break_confirmed,break_seconds,invalid_time,invalid_break,
             check_in_clock_quality,check_out_clock_quality
             FROM filtered WHERE (check_in_at < :hi AND
                 (check_in_at >= :lo OR check_out_at > :lo))
@@ -47,7 +47,7 @@ class ScheduleComparisonRepository:
             if r["employee_id"] not in ids:
                 continue
             suspect = "SUSPECT" in (r["check_in_clock_quality"],r["check_out_clock_quality"])
-            rest = r["break_seconds"] if r["break_count"] and not r["invalid_break"] else None
+            rest = r["break_seconds"] if (r["break_count"] or r["no_break_confirmed"]) and not r["invalid_break"] else None
             sessions.append(ActualSession(r["record_id"],r["employee_id"],r["work_date"],
                 r["check_in_at"],r["check_out_at"],r["query_status"],r["gross_seconds"],
                 rest,suspect,bool(r["invalid_time"] or r["invalid_break"])))

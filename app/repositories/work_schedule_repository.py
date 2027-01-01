@@ -78,8 +78,8 @@ def _validate(data, *, allow_legacy=False):
 
 class WorkScheduleRepository:
     def __init__(self,conn):
-        if schema_version(conn) not in (9, 10) or not work_schedule_schema_complete(conn):
-            raise WorkScheduleUnavailable("근무 일정에는 올바른 v9/v10 DB가 필요합니다.")
+        if schema_version(conn) not in (9, 10, 11) or not work_schedule_schema_complete(conn):
+            raise WorkScheduleUnavailable("근무 일정에는 올바른 v9~v11 DB가 필요합니다.")
         self.conn=conn
 
     def _require_write(self):

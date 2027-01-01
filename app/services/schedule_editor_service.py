@@ -84,7 +84,7 @@ class ScheduleEditorService:
         links = calendar.active_links(sync.branch, tuple(r.schedule_id for r in rows))
         protected = tuple(sorted({sid for link in links for sid in (link.original_id,link.replacement_id)}))
         snap = DaySnapshot(employee_id, work_date, employee.revision, term.term_id if term else None,
-                           version, rows, state[1] if state else None, tuple(state or ()), block, protected, schema_version(sync.conn)==10,
+                           version, rows, state[1] if state else None, tuple(state or ()), block, protected, schema_version(sync.conn) in (10, 11),
                            calendar.cancelled_replacements(sync.branch,rows))
         return snap, employee, term
 

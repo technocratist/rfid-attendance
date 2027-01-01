@@ -99,8 +99,10 @@ class AttendanceQueryRepository:
         # Explicit evidence joins are one-to-one and never associate current
         # card holder with a historical event. Additional break checks use
         # scalar subqueries/EXISTS, not a 1:N JOIN.
+        no_break = "r.no_break_confirmed" if self.conn.execute("PRAGMA user_version").fetchone()[0]==11 else "0"
         cte = f"""WITH base AS (
-            SELECT r.record_id,r.branch_id,b.branch_code,r.employee_id,
+            SELECT {no_break} AS no_break_confirmed,
+              r.record_id,r.branch_id,b.branch_code,r.employee_id,
               e.employee_code,e.name AS employee_name,e.workplace_code,
               e.status AS employee_status,e.deleted_at IS NOT NULL AS employee_deleted,
               r.work_date,r.check_in_at,r.check_out_at,r.status AS persisted_status,

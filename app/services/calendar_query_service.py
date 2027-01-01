@@ -46,8 +46,8 @@ class CalendarQueryService:
         first,last,cells=_criteria(criteria)
         with self._access.authorized_connection() as (conn,session):
             try:
-                if session.role not in (ADMIN,SUPER_ADMIN) or schema_version(conn) not in (9, 10) or not supports_attendance_schema(conn):
-                    raise CalendarQueryUnavailable("근무 달력은 정상적인 v9/v10 DB와 관리자 인증이 필요합니다.")
+                if session.role not in (ADMIN,SUPER_ADMIN) or schema_version(conn) not in (9, 10, 11) or not supports_attendance_schema(conn):
+                    raise CalendarQueryUnavailable("근무 달력은 정상적인 v9~v11 DB와 관리자 인증이 필요합니다.")
                 repo=CalendarQueryRepository(conn)
                 employees,terms,rows,day_types,links,cancelled=repo.load(session.branch_id,criteria,first,last)
                 return self._build(criteria,first,last,cells,employees,terms,rows,day_types,links,cancelled)

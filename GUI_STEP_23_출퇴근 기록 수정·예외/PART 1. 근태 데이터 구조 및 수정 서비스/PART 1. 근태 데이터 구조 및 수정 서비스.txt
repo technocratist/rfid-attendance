@@ -131,7 +131,23 @@ RFID_Attendance_Agent/
 // 단위
 python -m unittest discover -s tests -p "test_admin_attendance_correction.py" -v
 
-// DB 확인
+// 운영 DB 머임
+python -c "import sqlite3; conn=sqlite3.connect('file:data/attendance.db?mode=ro', uri=True); print('DB Schema Version:', conn.execute('PRAGMA user_version').fetchone()[0]); conn.close()"
+python -m scripts.migrate_substitutions --db data/attendance.db --check
+// 운영 DB v10 마이그레이션
+python -m scripts.migrate_substitutions --db data/attendance.db --apply
+// 업뎃 잘 됬니?
+python -m scripts.migrate_substitutions --db data/attendance.db --check
+// 운영 DB 무결성
+python -c "import sqlite3; c=sqlite3.connect('file:data/attendance.db?mode=ro',uri=True); print('Schema:',c.execute('PRAGMA user_version').fetchone()[0]); print('Integrity:',c.execute('PRAGMA integrity_check').fetchall()); print('Foreign Keys:',c.execute('PRAGMA foreign_key_check').fetchall()); c.close()"
+
+// 개발 DB 확인
 python -m scripts.migrate_attendance_corrections --db data/attendance_dev_test.db --check
-// DB v11 마이그레이션
+
+// 개발 DB v11 마이그레이션
 python -m scripts.migrate_attendance_corrections --db data/attendance_dev_test.db --apply
+// 개발 DB 마이그레이션 확인
+python -c "from app.database.connection import get_connection; c=get_connection('data/attendance_dev_test.db',read_only=True); print('Schema:',c.execute('PRAGMA user_version').fetchone()[0]); print('Integrity:',c.execute('PRAGMA integrity_check').fetchone()[0]); print('Foreign keys:',c.execute('PRAGMA foreign_key_check').fetchall()); c.close()"
+
+git commit -m "feat(attendance): introduce SQLite v11 and transactional attendance correction services" `
+-m "Add attendance corrections, missing checkout handling, break management, confirmation safeguards, audit history and migration tests."

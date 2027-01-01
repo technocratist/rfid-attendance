@@ -19,8 +19,8 @@ _SELECT = """SELECT l.substitution_id,l.original_schedule_id,l.replacement_sched
 
 class SubstitutionRepository:
     def __init__(self, conn, branch_id):
-        if schema_version(conn) != 10 or not substitution_schema_complete(conn):
-            raise WorkScheduleUnavailable("대타근무 관리에는 v10 DB가 필요합니다.")
+        if schema_version(conn) not in (10, 11) or not substitution_schema_complete(conn):
+            raise WorkScheduleUnavailable("대타근무 관리에는 v10~v11 DB가 필요합니다.")
         self.conn = conn
         self.branch = branch_id
 

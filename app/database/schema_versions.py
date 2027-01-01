@@ -2,7 +2,7 @@
 from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 LEGACY_SCHEMA_VERSION = 1
 ADMIN_ROLE_SCHEMA_VERSION = 2
-CURRENT_SCHEMA_VERSION = 10
+CURRENT_SCHEMA_VERSION = 11
 SUPPORTED_SCHEMA_VERSIONS = frozenset(range(1, CURRENT_SCHEMA_VERSION + 1))
 ROLE_SCHEMA_VERSIONS = frozenset(v for v in SUPPORTED_SCHEMA_VERSIONS if v >= 2)
 EMPLOYEE_SCHEMA_VERSIONS = frozenset(v for v in SUPPORTED_SCHEMA_VERSIONS if v >= 3)
@@ -57,6 +57,7 @@ def employee_schema_complete(conn):
 
 
 def supports_attendance_schema(conn):
+    from app.database.attendance_correction_schema import complete
     version = schema_version(conn)
     return (version == 1 or
             (version in ROLE_SCHEMA_VERSIONS and role_schema_complete(conn)
@@ -67,7 +68,8 @@ def supports_attendance_schema(conn):
              and (version < 7 or variable_schema_complete(conn))
              and (version < 8 or card_state_schema_complete(conn))
              and (version < 9 or work_schedule_schema_complete(conn))
-             and (version < 10 or substitution_schema_complete(conn))))
+             and (version < 10 or substitution_schema_complete(conn))
+             and (version < 11 or complete(conn))))
 
 
 def substitution_schema_complete(conn):

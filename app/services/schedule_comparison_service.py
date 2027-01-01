@@ -38,8 +38,8 @@ class ScheduleComparisonService:
         first,last,_ = _criteria(criteria)
         prefix = first.isoformat()[:7]
         with self.attendance._scope() as (attendance, _, session):
-            if schema_version(attendance.conn) != 10:
-                raise CalendarQueryUnavailable("예정·실제 비교에는 v10 DB가 필요합니다.")
+            if schema_version(attendance.conn) not in (10, 11):
+                raise CalendarQueryUnavailable("예정·실제 비교에는 v10~v11 DB가 필요합니다.")
             now, maximum = self.attendance._clock(attendance)
             people, raw, links, cancelled, records = ScheduleComparisonRepository(attendance).load(
                 session.branch_id,criteria,first,last,now,maximum)
