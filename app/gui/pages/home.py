@@ -11,9 +11,11 @@ from app.services.dashboard_service import DashboardUnavailable
 
 
 class HomePage(BasePage):
-    def __init__(self, parent, theme, spec, navigate, *, summary_loader=None, preview=False, show_audit=True):
+    def __init__(self, parent, theme, spec, navigate, *, summary_loader=None, alert_loader=None, preview=False, show_audit=True):
         super().__init__(parent, theme, spec, navigate)
         self.summary_loader = summary_loader
+        self.alert_loader=alert_loader
+        self.alert_timer=None
         self.preview = preview
         self.summary = None
         self.columnconfigure(0, weight=1)
@@ -32,6 +34,10 @@ class HomePage(BasePage):
         self.refresh_button = button(top, "새로고침", self.refresh, variant="secondary")
         self.refresh_button.grid(row=0, column=1, sticky="e")
 
+        self.alert_text=label(top,theme,"",font="small",fg=NOTE_INK)
+        if alert_loader:
+            self.alert_text.grid(row=2,column=0,columnspan=2,sticky="ew")
+            self.alert_text.bind("<Button-1>",lambda _:navigate("attendance_review"))
         cards = tk.Frame(self, bg=BG)
         cards.grid(row=1, column=0, sticky="ew", pady=(0, SPACE_MD))
         for col in range(3):
@@ -105,5 +111,27 @@ class HomePage(BasePage):
         self._render(summary, f"기준 {summary.date} | 조회 {summary.updated_label}")
         return True
 
+    def poll_alerts(self):
+        from app.gui.pages.attendance_alerts import headline
+        from app.services.attendance_correction_service import CorrectionError
+        self.alert_timer=None
+        try:
+            self.alert_text.configure(text=headline(self.alert_loader()))
+        except AuthError:
+            return
+        except (CorrectionError,ValueError,TypeError):
+            self.alert_text.configure(text="근태 알림 조회 불가 · v11 DB 및 설정 확인")
+        self.alert_timer=self.after(10000,self.poll_alerts)
+
     def on_show(self):
         self.refresh()
+        if self.alert_loader and self.alert_timer is None and self.winfo_exists():
+            self.poll_alerts()
+
+    def on_hide(self):
+        if self.alert_timer:
+            self.after_cancel(self.alert_timer)
+            self.alert_timer=None
+        self.alert_text.configure(text="")
+
+    on_close=on_hide

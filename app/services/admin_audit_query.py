@@ -27,7 +27,7 @@ CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관
               "work_schedules": "근무 일정 관리", "work_day_status": "휴무·일별 근태",
               "work_schedule_substitutions": "대타근무 관리"}
 SCHEDULE_GROUP = "schedule_all"
-ATTENDANCE_TABLES={"attendance_records":"근무 기록","attendance_event_reviews":"태그 검토",
+ATTENDANCE_TABLES={"attendance_alert_settings":"근태 알림 설정","attendance_alerts":"근태 알림","attendance_records":"근무 기록","attendance_event_reviews":"태그 검토",
                    "employee_leaves":"휴가·승인 결근","attendance_allocations":"실적 배분",
                    "weekly_attendance_confirmations":"주별 근태"}
 CATEGORIES.update(ATTENDANCE_TABLES)
@@ -38,6 +38,10 @@ SUB_EVENTS = {"SUBSTITUTION_CREATE": ("대타 등록","success"),
               "SUBSTITUTION_REPLACE": ("대타 교체","warning"),
               "SUBSTITUTION_CANCEL": ("대타 취소","ended")}
 EVENTS = {
+    "MISSING_CHECK_IN":("미출근 감지","warning"),"MISSING_CHECK_OUT":("퇴근 누락 감지","warning"),
+    "LATE_CHECK_IN":("지각 출근 감지","warning"),"LONG_WORKING":("장시간 근무 감지","warning"),
+    "CHECK_IN_RESOLVED":("미출근 해소","success"),"CHECK_OUT_RESOLVED":("퇴근 누락 해소","success"),
+    "ALERT_CANCELLED":("알림 대상 제외","ended"),"ALERT_ACKNOWLEDGED":("알림 관리자 확인","success"),
     "CONFIRM": ("근태 확정","success"), "REVOKE": ("확정 해제","warning"),
     "VOID": ("근무 무효","ended"), "REVIEW": ("근무 검토","warning"),
     "LOGIN_SUCCESS": ("로그인 성공", "success"),
@@ -469,6 +473,13 @@ def _attendance_snapshot(raw):
     if not obj:
         return "—"
     parts = []
+    if "interval" in obj:
+        from app.services.attendance_alert import MINUTES,SWITCHES
+        return " · ".join(title+" "+str(obj[k]) for k,title in (MINUTES|SWITCHES).items()
+                        if type(obj.get(k)) in (int,bool)) or "—"
+    if obj.get("event_type") in ("MISSING_CHECK_IN","MISSING_CHECK_OUT","LATE_CHECK_IN","LONG_WORKING"):
+        parts.extend([obj["event_type"],"구간 "+_time(obj.get("segment_start")),
+                      "감지 "+_time(obj.get("detected_at")),"종료 "+_time(obj.get("resolved_at"))])
     for key in ("work_date","first","last","week_start","week_end"):
         day = obj.get(key)
         try:

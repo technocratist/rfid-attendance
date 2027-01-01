@@ -52,7 +52,7 @@ class AttendanceReviewPage(PlaceholderPage):
         self.columnconfigure(0,weight=1)
         self.rowconfigure(2,weight=1)
         box=panel(self)
-        box.grid(row=0,column=0,sticky="ew")
+        box.grid(row=1,column=0,sticky="ew")
         box.columnconfigure(1,weight=1)
         box.columnconfigure(3,weight=1)
         self.start,self.end,self.keyword,self.workplace,self.kind=[tk.StringVar(self) for _ in range(5)]
@@ -76,16 +76,19 @@ class AttendanceReviewPage(PlaceholderPage):
         button(box,"조회",self.refresh,width=7).grid(row=1,column=4)
         button(box,"초기화",self.reset,variant="secondary",width=8).grid(row=1,column=5,padx=6)
         tools=tk.Frame(self,bg=self.cget("bg"))
-        tools.grid(row=1,sticky="ew",pady=9)
+        tools.grid(row=2,sticky="ew",pady=9)
         self.info=label(tools,theme,fg=BLUE)
         self.info.pack(side="left")
         button(tools,"선택 기록 열기",self.open_selected).pack(side="right")
         button(tools,"+ 근무 수동 등록",self.create,variant="secondary").pack(side="right",padx=6)
         actions=tk.Frame(self,bg=self.cget("bg"))
-        actions.grid(row=2,sticky="ew",pady=(0,6))
+        actions.grid(row=0,sticky="ew",pady=(0,6))
+        self.alerts=None
+        button(actions,"근태 검토",lambda:self.switch(False),width=9).pack(side="left",padx=(0,6))
         for title,key in (("실적 배분","allocate"),("휴가·승인 결근","leave"),("일별 근태 판정","judge"),("근태 확정","confirm")):
-            button(actions,title,lambda k=key:self.decision(k),variant="secondary").pack(side="left",padx=(0,6))
-        label(actions,theme,"배분 → 판정 → 일·주 확정",fg=MUTED).pack(side="left")
+            button(actions,title,lambda k=key:self.switch(False,k),variant="secondary",width=11).pack(side="left",padx=(0,6))
+        button(actions,"근태 알림",lambda:self.switch(True),width=10).pack(side="left")
+        button(actions,"알림 설정",lambda:self.switch(True,"settings"),variant="secondary",width=10).pack(side="left",padx=5)
         self.rowconfigure(2,weight=0)
         self.rowconfigure(3,weight=1)
         self.table=DataTable(self,[TableColumn("c"+str(i),t,w) for i,(t,w) in enumerate(COLUMNS)])
@@ -108,6 +111,35 @@ class AttendanceReviewPage(PlaceholderPage):
         self.next_button=button(footer,"다음 ›",lambda:self.turn(1),variant="secondary",width=6)
         self.next_button.grid(row=0,column=3)
 
+        self.review_widgets=(box,tools,self.table,footer)
+
+    def switch(self,alerts,mode=None):
+        if self.dialog:
+            self.dialog.lift()
+            return
+        if alerts:
+            from app.gui.pages.attendance_alerts import AttendanceAlertPage
+            if self.alerts is None:
+                self.alerts=AttendanceAlertPage(self)
+            for w in self.review_widgets:
+                w.grid_remove()
+            self.alerts.grid(row=1,column=0,rowspan=4,sticky="nsew")
+            self.alerts.visible=True
+            self.alerts.refresh()
+            if mode=="settings" and self.alerts.visible:
+                self.alerts.settings()
+        else:
+            if self.alerts and self.alerts.visible:
+                self.alerts.hide()
+                for w in self.review_widgets:
+                    w.grid()
+                if mode:
+                    self.refresh()
+            if mode:
+                self.decision(mode)
+            else:
+                self.refresh()
+
     def defaults(self):
         today=self.today()
         self.start.set((today-timedelta(days=30)).isoformat())
@@ -121,6 +153,8 @@ class AttendanceReviewPage(PlaceholderPage):
         self.refresh()
 
     def refresh(self,message=""):
+        if self.alerts and self.alerts.visible:
+            return self.alerts.refresh()
         try:
             self.people,items=self.run(lambda:self.service.search(self.start.get(),self.end.get()))
             self.rows={x.key:x for x in items if x.matches(self.keyword.get(),
@@ -245,6 +279,10 @@ class AttendanceReviewPage(PlaceholderPage):
         if self.service:
             if self.dialog:
                 self.dialog.close()
+            if self.alerts:
+                self.alerts.hide()
+                for w in self.review_widgets:
+                    w.grid()
             for picker in self.dates:
                 picker.close()
             self.people,self.rows=(),{}

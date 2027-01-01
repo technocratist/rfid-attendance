@@ -66,7 +66,10 @@ class AdminApplication(tk.Frame):
         if context is not None and "home" not in overrides:
             from app.services.dashboard_service import DashboardService
             self._dashboard_service = DashboardService(context.settings.db_path, self.session_access)
-            self._factories["home"] = partial(self._factories["home"], summary_loader=self.refresh_dashboard,
+            from app.services.attendance_alert import AttendanceAlertService
+            def alert_summary():
+                return self._load_protected(AttendanceAlertService(self.session_access).summary)
+            self._factories["home"] = partial(self._factories["home"], summary_loader=self.refresh_dashboard, alert_loader=alert_summary if session.role is not None else None,
                                                 show_audit=not self._audit_hidden)
         self._employee_service = None
         self._employment_term_service = None

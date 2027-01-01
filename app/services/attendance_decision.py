@@ -98,6 +98,17 @@ class LeaveService(AttendanceCorrectionService):
                     invalidate(repo,s,emp,x,y)
             new=db.write(old,first,last,kind,status,counts,reason,s.admin_id)
             if status=="APPROVED":
+                from app.repositories.attendance_alert_repository import AttendanceAlertRepository,identity
+                alerts=AttendanceAlertRepository(repo.conn,s.branch_id)
+                cancelled=set()
+                for row in alerts.rows(status="ACTIVE"):
+                    if row["employee_id"]==emp and first<=row["work_date"]<=last and row["event_type"] in ("MISSING_CHECK_IN","LATE_CHECK_IN"):
+                        alerts.close(row,int(self.now()),"ALERT_CANCELLED",AuditActor.admin(s.admin_id),"휴가 승인",False)
+                        cancelled.add(identity(row))
+                if cancelled:
+                    state=alerts.setting("state",{})
+                    state["seen"]=[x for x in state.get("seen",[]) if tuple(x[:4]) not in cancelled]
+                    alerts.put("state",state)
                 repo.conn.execute("""UPDATE attendance_alerts SET status='CANCELLED',resolved_at=unixepoch(),
                     revision=revision+1 WHERE employee_id=? AND status='ACTIVE'
                     AND event_type IN ('MISSING_CHECK_IN','NO_CHECK_IN','LATE','LATE_CHECK_IN','LATE_SUSPECTED')
