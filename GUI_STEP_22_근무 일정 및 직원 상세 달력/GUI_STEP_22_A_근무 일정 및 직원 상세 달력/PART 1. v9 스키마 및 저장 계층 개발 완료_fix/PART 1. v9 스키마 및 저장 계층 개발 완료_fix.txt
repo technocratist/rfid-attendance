@@ -109,4 +109,4 @@ python -m scripts.run_admin_gui_tests --require-gui
 // 전체 프로젝트 회귀 테스트
 python -m unittest discover -s tests -v
 
-git commit -m "fix(tests): isolate Tkinter garbage collection before concurrent admin account tests"
+git commit -m "fix(tests): isolate Tkinter garbage collection before concurrent admin account tests" -m "- Collect residual Tkinter objects on the main thread before starting worker threads" -m "- Prevent intermittent timeouts in concurrent admin deactivation tests" -m "- Preserve existing concurrency assertions and timeout limits"

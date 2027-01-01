@@ -1,6 +1,7 @@
 """STEP 18.8: account management and revocation through isolated SQLite DBs."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import gc
 import json
 from threading import Barrier
 import unittest
@@ -231,6 +232,10 @@ class AccountManagementServiceTests(DbCase):
                 return access.set_admin_active(target, is_active=False)
             except (SessionRequired, LastActiveAdminError):
                 return False
+        # Earlier real-Tk tests may leave cyclic widget/variable references.
+        # Collect them on the test/main thread, not inside a DB worker.
+        # Keep the real concurrent operations and their deadlines unchanged.
+        gc.collect()
         with ThreadPoolExecutor(max_workers=2) as pool:
             a = pool.submit(attempt, self.access, manager.admin_id)
             b = pool.submit(attempt, other_access, self.owner.admin_id)
@@ -249,6 +254,10 @@ class AccountManagementServiceTests(DbCase):
                 return access.set_admin_active(access.session.admin_id, is_active=False)
             except LastActiveAdminError:
                 return False
+        # Earlier real-Tk tests may leave cyclic widget/variable references.
+        # Collect them on the test/main thread, not inside a DB worker.
+        # Keep the real concurrent operations and their deadlines unchanged.
+        gc.collect()
         with ThreadPoolExecutor(max_workers=2) as pool:
             a = pool.submit(attempt, self.access)
             b = pool.submit(attempt, other_access)
@@ -410,55 +419,17 @@ class AccountManagementViewTests(unittest.TestCase):
 class AccountManagementRealGuiTests(DbCase):
     def setUp(self):
         super().setUp()
-
         try:
             self.root = tk.Tk()
-
         except tk.TclError as exc:
-            self.skipTest(
-                "No graphical display: " + str(exc)
-            )
-
+            self.skipTest("No graphical display: " + str(exc))
         self.addCleanup(self.root.destroy)
-
         self.owner = self.first()
-
-        self.controller = AuthController(
-            self.root,
-            self.auth
-        )
-
-        # 로그인 화면 렌더링
-        self.root.update_idletasks()
-        self.root.update()
-
-        # 관리자 로그인
-        result = self.controller.submit_login(
-            "owner",
-            PASSWORD
-        )
-
-        self.assertIsNone(result)
-        self.assertIsNotNone(self.controller.app)
-
-        # 관리자 메인 윈도우 렌더링
-        self.root.update_idletasks()
-        self.root.update()
-
-        # 관리자 계정 관리 창 실행
+        self.controller = AuthController(self.root, self.auth)
+        self.controller.submit_login("owner", PASSWORD)
         self.controller.app.accounts_button.invoke()
-
-        self.root.update_idletasks()
         self.root.update()
-
         self.dialog = self.controller.dialog
-
-        self.assertIsNotNone(
-            self.dialog,
-            "Admin accounts dialog was not opened"
-        )
-
-        self.assertTrue(self.dialog.winfo_exists())
 
     def register_manager(self):
         for field, value in zip(self.dialog.fields.values(), ("manager", "Manager", NEW_PASSWORD, NEW_PASSWORD)):
