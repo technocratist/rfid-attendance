@@ -645,6 +645,33 @@ class AttendancePage(PlaceholderPage):
         start_live(self)
         return self.refresh()
 
+    def open_comparison_record(self,record):
+        """Embedded STEP 21, with exact identity even for split or overnight tags."""
+        from datetime import date
+        self.authorize()
+        scope=self.scope_request()
+        if scope.employee_id!=record.employee_id:
+            raise AttendanceQueryError("직원 정보가 일치하지 않습니다.")
+        self._page_visible=True
+        self._apply_employee_scope(scope)
+        self.employee_list_button.grid_remove()
+        self.clear_employee_button.grid_remove()
+        day=date.fromisoformat(record.work_date)
+        if day<=self.today():
+            self._set_period("day",day)
+        self._visible=True
+        start_live(self)
+        if not self.refresh():return False
+        while record.record_id not in self._rows:
+            if not self.turn_page(1):
+                self._set_result("연결된 기록이 변경되었습니다. 달력에서 다시 조회하세요.",error=True)
+                return False
+        self.table.tree.selection_set(record.record_id)
+        self.table.tree.focus(record.record_id)
+        self.table.tree.see(record.record_id)
+        self._related_selection()
+        return True
+
     def on_show(self):
         if self.query_loader is not None:
             self._page_visible = True

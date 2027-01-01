@@ -1,0 +1,55 @@
+Linux Python 3.12.16 SQLite 3.55.0
+Selected tests per module, separate processes.
+python -m unittest discover -s tests -p "<filename>" -v
+
+test_admin_attendance_event_detail              15 tests,  13 passed, 2 skipped
+test_admin_attendance_integration               13 tests,  11 passed, 2 skipped
+test_admin_attendance_live_refresh              15 tests,  13 passed, 2 skipped
+test_admin_attendance_query                     26 tests,  26 passed, 0 skipped
+test_admin_attendance_table_gui                 22 tests,  19 passed, 3 skipped
+test_admin_audit_calendar                       15 tests,  11 passed, 4 skipped
+test_admin_audit_view                           22 tests,  17 passed, 5 skipped
+test_admin_auth_integration                     10 tests,   7 passed, 3 skipped
+test_admin_calendar_navigation_ui                7 tests,   6 passed, 1 skipped
+test_admin_calendar_query                       16 tests,  16 passed, 0 skipped
+test_admin_card_employee_integration            14 tests,  12 passed, 2 skipped
+test_admin_comparison_gui                       19 tests,  17 passed, 2 skipped
+test_admin_contract_integration_v7               8 tests,   7 passed, 1 skipped
+test_admin_employee_contract_integration         9 tests,   7 passed, 2 skipped
+test_admin_employee_gui                         16 tests,  10 passed, 6 skipped
+test_admin_employee_roster                      15 tests,  13 passed, 2 skipped
+test_admin_employee_roster_navigation           13 tests,  11 passed, 2 skipped
+test_admin_employee_schedule_calendar           17 tests,  15 passed, 2 skipped
+test_admin_integration                          11 tests,   4 passed, 7 skipped
+test_admin_overall_schedule_calendar            17 tests,  15 passed, 2 skipped
+test_admin_schedule_comparison                  26 tests,  26 passed, 0 skipped
+test_admin_schedule_editor                      18 tests,  17 passed, 1 skipped
+test_admin_schedule_gui_integration             17 tests,  15 passed, 2 skipped
+test_admin_substitution_core                    32 tests,  32 passed, 0 skipped
+test_admin_substitution_gui                     15 tests,  13 passed, 2 skipped
+test_admin_substitution_integration             13 tests,  12 passed, 1 skipped
+Total 421 passed 365 skipped 56 failures 0 errors 0
+test_calendar_to_record_back (test_admin_comparison_gui.DesktopTests.test_calendar_to_record_back) ... skipped 'Tk display required'
+test_roster_history_month_back (test_admin_comparison_gui.DesktopTests.test_roster_history_month_back) ... skipped 'Tk display required'
+test_all_flags_translated (test_admin_comparison_gui.DisplayTests.test_all_flags_translated) ... ok
+test_child_cleanup (test_admin_comparison_gui.DisplayTests.test_child_cleanup) ... ok
+test_delta_units_and_sign (test_admin_comparison_gui.DisplayTests.test_delta_units_and_sign) ... ok
+test_global_sort_then_page_null_last (test_admin_comparison_gui.DisplayTests.test_global_sort_then_page_null_last) ... ok
+test_invalidated_roster_has_no_drill_target (test_admin_comparison_gui.DisplayTests.test_invalidated_roster_has_no_drill_target) ... ok
+test_mismatched_attendance_employee (test_admin_comparison_gui.DisplayTests.test_mismatched_attendance_employee) ... ok
+test_roster_navigation (test_admin_comparison_gui.DisplayTests.test_roster_navigation) ... ok
+test_second_page_exact_selection (test_admin_comparison_gui.DisplayTests.test_second_page_exact_selection) ... ok
+test_audit_link_in_both_directions (test_admin_comparison_gui.ProjectionTests.test_audit_link_in_both_directions) ... ok
+test_exact_time_and_review (test_admin_comparison_gui.ProjectionTests.test_exact_time_and_review) ... ok
+test_expiry_clears_selection (test_admin_comparison_gui.ProjectionTests.test_expiry_clears_selection) ... ok
+test_general_audit_denied (test_admin_comparison_gui.ProjectionTests.test_general_audit_denied) ... ok
+test_history_employee_id_and_read_only (test_admin_comparison_gui.ProjectionTests.test_history_employee_id_and_read_only) ... ok
+test_month_cache_split_and_return (test_admin_comparison_gui.ProjectionTests.test_month_cache_split_and_return) ... ok
+test_month_mismatch_fails_closed (test_admin_comparison_gui.ProjectionTests.test_month_mismatch_fails_closed) ... ok
+test_night_and_neighbor_month (test_admin_comparison_gui.ProjectionTests.test_night_and_neighbor_month) ... ok
+test_substitution_roster_missing (test_admin_comparison_gui.ProjectionTests.test_substitution_roster_missing) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 7.275s
+
+OK (skipped=2)

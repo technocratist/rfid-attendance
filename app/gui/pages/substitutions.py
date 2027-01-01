@@ -82,8 +82,9 @@ class SubstitutionListView(tk.Frame):
         self.table.tree.tag_configure("cancelled",foreground=MUTED,background="#F3F5F8")
         self.table.tree.bind("<<TreeviewSelect>>",self.selection)
         self.table.tree.bind("<Double-1>",self.double_click)
-        label(self,theme,"기간 공란은 전체 조회 · 원래 근무자와 대타근무자 모두 검색 · 수정·교체 전 일정은 취소 이력으로 보존",
-              font="small",fg=MUTED).grid(row=4,column=0,sticky="w",pady=5)
+        self.guide=label(self,theme,"기간 공란은 전체 조회 · 원래 근무자와 대타근무자 모두 검색 · 수정·교체 전 일정은 취소 이력으로 보존",
+              font="small",fg=MUTED)
+        self.guide.grid(row=4,column=0,sticky="w",pady=5)
         for var in (self.start,self.end,self.keyword):
             var.trace_add("write",self.invalidate)
         self.state_box.bind("<<ComboboxSelected>>",lambda _:self.refresh())
@@ -102,7 +103,7 @@ class SubstitutionListView(tk.Frame):
     def selection(self,*_):
         current = self.selected()
         for action,b in self.buttons.items():
-            enabled = self.ready and (action=="register" or (current and current.status=="ACTIVE"))
+            enabled = self.__dict__.get("replacement_id") is None and self.ready and (action=="register" or (current and current.status=="ACTIVE"))
             b.state(["!disabled" if enabled else "disabled"])
 
     def invalidate(self,*_):
@@ -120,6 +121,8 @@ class SubstitutionListView(tk.Frame):
             people = self.operation("people")
             rows = self.operation("search",start_date=self.start.get() or None,end_date=self.end.get() or None,
                                   status=(None,"ACTIVE","CANCELLED")[self.state_box.current()])
+            if self.__dict__.get("replacement_id") is not None:
+                rows = [r for r in rows if r.employee_id==self.replacement_id]
             result = tuple(project(rows,people,self.keyword.get()))
         except AuthError:
             self.on_hide()
@@ -150,6 +153,7 @@ class SubstitutionListView(tk.Frame):
             self.open_dialog("modify")
 
     def open_dialog(self,action):
+        if self.__dict__.get("replacement_id") is not None:return False
         if not self.visible or not self.ready or self.dialog is not None or action not in ACTIONS:
             return False
         row = None if action=="register" else self.selected()

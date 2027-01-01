@@ -29,9 +29,12 @@ COLUMNS=(
 
 
 class OverallScheduleCalendar(BasePage):
-    def __init__(self,parent,theme,spec,navigate,*,query_loader,authorize,today=today_kst,show_filters=True,open_employee=None,edit_operation=None,substitution_operation=None):
+    def __init__(self,parent,theme,spec,navigate,*,query_loader,authorize,today=today_kst,show_filters=True,open_employee=None,edit_operation=None,substitution_operation=None,comparison_loader=None,attendance_factory=None):
         super().__init__(parent,theme,spec,navigate)
         self.query_loader=query_loader
+        self.comparison=None
+        self.attendance_factory=attendance_factory
+        self._drill=None
         self.edit_operation=edit_operation
         self.substitution_operation=substitution_operation
         self.editor=None
@@ -132,6 +135,14 @@ class OverallScheduleCalendar(BasePage):
                 if int(child.grid_info()["row"])>0 and not (
                         int(child.grid_info()["row"])==3 and self.open_employee is not None):
                     child.grid_configure(columnspan=2)
+        if comparison_loader is not None:
+            from app.gui.components.schedule_comparison import ScheduleComparisonPanel
+            for child in self.detail_card.grid_slaves():
+                index=int(child.grid_info()["row"])
+                if index>=5:child.grid_configure(row=index+1)
+            self.comparison=ScheduleComparisonPanel(self.detail_card,theme,authorize,comparison_loader,
+                                                   self.open_attendance if attendance_factory else None)
+            self.comparison.grid(row=5,column=0,columnspan=2,sticky="ew",padx=10,pady=7)
         self.content.bind("<Configure>",self._content_size,add="+")
         self.scroller.bind("<Configure>",self._resize,add="+")
         for w in (self.scroller,self.content,self.calendar_card,*self.day_buttons):
@@ -142,6 +153,43 @@ class OverallScheduleCalendar(BasePage):
         self._clear()
         self._traces=[(v,v.trace_add("write",self._criteria_changed)) for v in
                       (self.year,self.month,self.workplace,self.position,self.keyword)]
+
+    def open_attendance(self,record):
+        if not self._visible or self._drill or not self.attendance_factory:
+            return False
+        if not self.comparison.selected() or record not in self.comparison.selected().records:
+            return False
+        frame=tk.Frame(self,bg=BG)
+        try:
+            page=self.attendance_factory(frame,record)
+        except Exception:
+            frame.destroy()
+            self.message.configure(text="출퇴근 기록을 열 수 없습니다. 세션과 직원 정보를 확인하세요.",fg=DANGER)
+            return False
+        button(frame,"‹ 근무 달력으로 돌아가기",self.back_from_attendance,variant="secondary").pack(anchor="w",pady=4)
+        page.pack(fill="both",expand=True)
+        hidden=self.grid_slaves()
+        for widget in hidden:widget.grid_remove()
+        self._drill=(frame,page,hidden)
+        frame.grid(row=0,column=0,rowspan=3,sticky="nsew")
+        try:
+            return page.open_comparison_record(record)
+        except Exception:
+            self.close_attendance()
+            self.message.configure(text="출퇴근 기록 조회에 실패했습니다.",fg=DANGER)
+            return False
+
+    def close_attendance(self):
+        if self.__dict__.get("_drill"):
+            frame,page,hidden=self._drill
+            self._drill=None
+            page.on_close()
+            frame.destroy()
+            for widget in hidden:widget.grid()
+
+    def back_from_attendance(self):
+        self.close_attendance()
+        if self._visible:self.refresh()
 
     def open_editor(self):
         if not self._visible or self._snapshot is None or self.edit_operation is None or self.editor is not None:
@@ -333,6 +381,7 @@ class OverallScheduleCalendar(BasePage):
                                              +counts_text(s)+"\n"+split_hours(s))
 
     def _clear(self):
+        if self.__dict__.get("comparison") is not None:self.comparison.clear()
         self._snapshot=None
         self._render_cells()
         self.day_title.configure(text=self.nav.selected_date.isoformat()+" 근무 상세")
@@ -367,6 +416,7 @@ class OverallScheduleCalendar(BasePage):
             return False
         if not self._visible:return False
         self._snapshot=result
+        if self.__dict__.get("comparison") is not None:self.comparison.load(query)
         self._render_cells()
         self.message.configure(text=f"조회 대상 {len(result.employees)}명 · 로그인 지점 내 예정 일정 · 날짜별 인원은 근무 시작일 기준",fg=MUTED)
         return self._render_selected()
@@ -411,6 +461,7 @@ class OverallScheduleCalendar(BasePage):
         self.table.set_rows(daily_rows(day,include_issues=self.include_issues.get()))
         color_rows(self.table,day)
         self.timeline.set_day(day)
+        if self.__dict__.get("comparison") is not None:self.comparison.show_day(self.nav.selected_date)
         self._employee_button_state()
         return True
 
@@ -467,6 +518,7 @@ class OverallScheduleCalendar(BasePage):
         self.refresh()
 
     def on_hide(self):
+        self.close_attendance()
         self._visible=False
         if self.__dict__.get("editor") is not None:self.editor.cancel()
         self._clear()

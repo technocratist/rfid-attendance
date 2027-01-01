@@ -94,13 +94,17 @@ class AdminApplication(tk.Frame):
             self._editor_service = ScheduleEditorService(self.session_access)
             self._schedule_service = ScheduleGenerationService(self.session_access)
             self._calendar_service = CalendarQueryService(self.session_access)
+            from app.services.schedule_comparison_service import ScheduleComparisonService
+            self._comparison_service = ScheduleComparisonService(self.session_access)
             self._factories["schedules"] = partial(ScheduleWorkspacePage,
                 operation=self.schedule_operation, query_loader=self.refresh_schedule_calendar,
+                comparison_loader=self.refresh_comparison, attendance_factory=self.comparison_attendance,
                 edit_operation=self.edit_schedule, substitution_operation=self.substitution_operation,
                 authorize=self._require_access)
             if self._employee_service is not None:
                 self._factories["employees"] = partial(
                     self._factories["employees"], calendar_loader=self.refresh_schedule_calendar,
+                    comparison_loader=self.refresh_comparison, attendance_factory=self.comparison_attendance,
                     edit_operation=self.edit_schedule, substitution_operation=self.substitution_operation)
         self._card_service = None
         if context is not None and session.role is not None:
@@ -372,6 +376,17 @@ class AdminApplication(tk.Frame):
         except AuthError as exc:
             self._deny_access(exc)
             raise
+
+    def refresh_comparison(self,criteria):
+        return self._load_protected(lambda:self._comparison_service.month(criteria))
+
+    def comparison_attendance(self,parent,record):
+        from app.gui.pages.attendance import AttendancePage
+        scope=self._load_protected(lambda:self._attendance_query_service.employee_scope(record.employee_id))
+        return AttendancePage(parent,self.theme,next(p for p in PAGES if p.key=="attendance"),
+                self.show_page,query_loader=self.refresh_attendance,authorize=self._require_access,
+                event_loader=self.refresh_attendance_events,detail_loader=self.refresh_attendance_event_detail,
+                can_reveal=self.session.role==SUPER_ADMIN,scope_request=lambda:scope)
 
     def refresh_schedule_calendar(self, criteria):
         self._require_access()

@@ -26,6 +26,9 @@ CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관
               "rfid_cards": "RFID 카드 관리", "card_assignments": "RFID 카드 할당",
               "work_schedules": "근무 일정 관리", "work_day_status": "휴무·일별 근태",
               "work_schedule_substitutions": "대타근무 관리"}
+SCHEDULE_GROUP = "schedule_all"
+CATEGORIES[SCHEDULE_GROUP]="일정·휴무·대타 전체"
+SCHEDULE_TABLES=("work_schedules","work_day_status","work_schedule_substitutions")
 SUB_EVENTS = {"SUBSTITUTION_CREATE": ("대타 등록","success"),
               "SUBSTITUTION_MODIFY": ("대타 수정","warning"),
               "SUBSTITUTION_REPLACE": ("대타 교체","warning"),
@@ -158,14 +161,19 @@ class AuditQuery:
             raise AuditQueryError("시작일은 종료일보다 늦을 수 없습니다.")
         def midnight(day):
             return int(datetime.combine(day, datetime.min.time(), KST).timestamp())
-        tables = tuple(key for key in CATEGORIES if key)
+        tables = tuple(key for key in CATEGORIES if key and key!=SCHEDULE_GROUP)
         if self.action in CARD_EVENTS:
             tables = CARD_TABLES
         if self.action in SUB_EVENTS:
             tables = ("work_schedule_substitutions",)
         by_reason = self.action in CARD_EVENTS or self.action in SUB_EVENTS
+        group=self.category==SCHEDULE_GROUP
+        if group:
+            if self.action in CARD_EVENTS:
+                raise AuditQueryError("일정 업무에 해당하는 이벤트를 선택하세요.")
+            tables=tuple(t for t in tables if t in SCHEDULE_TABLES)
         return dict(target_tables=tables,
-                    target_table=self.category or None,
+                    target_table=None if group else self.category or None,
                     action=None if by_reason else self.action or None,
                     **({"reason":self.action} if by_reason else {}),
                     admin_search=self.search.strip() or None,
@@ -433,7 +441,24 @@ def _schedule_snapshot(raw):
     return " / ".join(fields) or "—"
 
 
-def _project(log, accounts):
+def _successors(conn,branch,logs):
+    keys=[r.target_id for r in logs if r.target_table=="work_schedule_substitutions"
+          and r.reason=="SUBSTITUTION_REPLACE"]
+    if not keys or schema_version(conn)<10:return {}
+    marks=",".join("?" for _ in keys)
+    return dict(conn.execute(f"""SELECT l.previous_substitution_id,l.substitution_id
+        FROM work_schedule_substitutions l
+        JOIN work_schedule_substitutions old ON old.substitution_id=l.previous_substitution_id
+            AND old.original_schedule_id=l.original_schedule_id
+        JOIN work_schedules o ON o.schedule_id=l.original_schedule_id
+        JOIN work_schedules s ON s.schedule_id=l.replacement_schedule_id
+        JOIN employees a ON a.employee_id=o.employee_id
+        JOIN employees b ON b.employee_id=s.employee_id
+        WHERE a.branch_id=? AND b.branch_id=? AND l.previous_substitution_id IN ({marks})""",
+        (branch,branch,*keys)))
+
+
+def _project(log, accounts, successors=None):
     actor = "SYSTEM (시스템)" if log.actor_type == "SYSTEM" else _identity(log.admin_id, accounts)
     event, status = EVENTS.get(log.action, ("기타 이벤트", "warning"))
     if log.target_table == "employees":
@@ -515,6 +540,8 @@ def _project(log, accounts):
             state = "예정" if obj.get("status")=="ACTIVE" else "취소" if obj.get("status")=="CANCELLED" else "—"
             detail.append(f"{title} · {state} / {site}" if obj else title+" · —")
         obj = _object(log.after_json)
+        successor=_id((successors or {}).get(log.target_id))
+        if successor!="—":detail.append("교체 후 연결 "+successor)
         detail.extend(("원래 일정 "+_id(obj.get("original_schedule_id")),
                        "대타 일정 "+_id(obj.get("replacement_schedule_id")),
                        "이전 연결 "+_id(obj.get("previous_substitution_id"))))
@@ -575,7 +602,8 @@ class AdminAuditQueryService:
                     ids=list(dict.fromkeys(ids))
                     for i in range(0,len(ids),500):
                         names.update(audit.repo.account_labels(ids[i:i+500]))
-                    rows = tuple(_project(row, names) for row in logs[:PAGE_SIZE])
+                    successors=_successors(conn,session.branch_id,logs[:PAGE_SIZE])
+                    rows = tuple(_project(row, names, successors) for row in logs[:PAGE_SIZE])
                 finally:
                     conn.rollback()
         except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, OverflowError):

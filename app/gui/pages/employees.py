@@ -164,12 +164,15 @@ class EmployeeForm(tk.Frame):
 
 class EmployeesPage(PlaceholderPage):
     def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None, term_operation=None,
-                 audit_loader=None, authorize_audit=None, card_operation=None, lock_factory=None, attendance_opener=None, calendar_loader=None, edit_operation=None, substitution_operation=None):
+                 audit_loader=None, authorize_audit=None, card_operation=None, lock_factory=None, attendance_opener=None, calendar_loader=None, edit_operation=None, substitution_operation=None,comparison_loader=None,attendance_factory=None):
         self.operation = operation
         self.attendance_opener = attendance_opener
         self.edit_operation = edit_operation
         self.substitution_operation = substitution_operation
         self.calendar_loader = calendar_loader
+        self.comparison_loader=comparison_loader
+        self.attendance_factory=attendance_factory
+        self.monthly=None
         self.calendar_view = None
         self._calendar_origin = None
         self.authorize = authorize
@@ -205,6 +208,9 @@ class EmployeesPage(PlaceholderPage):
         toolbar.columnconfigure(0, weight=1)
         self.branch_label = label(toolbar, theme, "", font="section", bg=WHITE)
         self.branch_label.grid(row=0, column=0, sticky="w", padx=10, pady=8)
+        if comparison_loader is not None:
+            self.monthly_button=button(toolbar,"월별 대타",self.open_monthly,variant="secondary",width=10)
+            self.monthly_button.grid(row=0,column=3,padx=(0,8))
         self.new_button = button(toolbar, "직원 신규 등록", self.open_new)
         self.new_button.grid(row=0, column=2, sticky="e", padx=10, pady=8)
         self.terms_button = None
@@ -286,11 +292,33 @@ class EmployeesPage(PlaceholderPage):
         self.next_button.grid(row=0, column=2)
         self._buttons()
 
+    def open_monthly(self):
+        if not self._list_live() or self.form is not None or self._delete_pending:return False
+        try:self.authorize()
+        except AuthError:
+            self._auth_failed()
+            return False
+        from app.gui.pages.monthly_substitutions import MonthlyRoster
+        self.monthly=MonthlyRoster(self)
+        self.list_panel.grid_remove()
+        self.monthly.grid(row=0,column=0,sticky="nsew")
+        return self.monthly.refresh()
+
+    def close_monthly(self):
+        if self.__dict__.get("monthly") is not None:
+            self.monthly.close_child()
+            self.monthly.destroy()
+            self.monthly=None
+            self.list_panel.grid()
+            if self._visible:
+                try:self.authorize()
+                except AuthError:self._auth_failed()
+
     def _live(self):
         return self._visible and self.operation is not None
 
     def _list_live(self):
-        return (self._live() and getattr(self, "terms_view", None) is None
+        return (self._live() and self.__dict__.get("monthly") is None and getattr(self, "terms_view", None) is None
                 and self.__dict__.get("calendar_view") is None)
 
     def _buttons(self):
@@ -616,6 +644,8 @@ class EmployeesPage(PlaceholderPage):
         from app.gui.pages.employee_schedule_calendar import EmployeeScheduleCalendar
         child=EmployeeScheduleCalendar(self,self.theme,self.spec,self.navigate,
                 employee_id=employee_id,query_loader=self.calendar_loader,authorize=self.authorize,
+                comparison_loader=self.__dict__.get("comparison_loader"),
+                attendance_factory=self.__dict__.get("attendance_factory"),
                 substitution_operation=self.__dict__.get("substitution_operation"),
                 on_back=self._return_from_calendar,edit_operation=self.__dict__.get("edit_operation"))
         self.calendar_view=child
@@ -909,6 +939,7 @@ class EmployeesPage(PlaceholderPage):
 
     def on_hide(self):
         self._visible = False
+        self.close_monthly()
         self._delete_pending = None
         if self.operation is not None:
             self._close_card_dialog()
