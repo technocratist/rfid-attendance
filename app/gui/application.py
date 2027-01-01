@@ -132,6 +132,11 @@ class AdminApplication(tk.Frame):
             if self._employee_service is not None:
                 self._factories["employees"] = partial(
                     self._factories["employees"], attendance_opener=self.open_employee_attendance)
+        if context is not None and session.role is not None and "attendance_review" not in overrides:
+            from app.services.attendance_review_service import AttendanceReviewService
+            self._factories["attendance_review"] = partial(
+                self._factories["attendance_review"], service=AttendanceReviewService(self.session_access),
+                run=self._load_protected)
         self._audit_service = None
         if context is not None and session.role == SUPER_ADMIN and "audit" not in overrides:
             from app.services.admin_audit_query import AdminAuditQueryService

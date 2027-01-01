@@ -136,20 +136,8 @@ python attendance_gui_entry.py --config .\cli_config.json --check
 // 직원용 GUI
 python attendance_gui.py --config .\cli_config.json
 
-// 퇴근 누락 처리 결과 검증
-// 001은 실제 테스트 직원 사번으로 변경합니다.
-python -m scripts.next_day_hardware_test verify --db data/attendance_dev_test.db --branch-code BR --employee-code 001
-
-PASS: previous REVIEW + current OPEN + HID event + system audit
-
-// 추가 기능 — 하루를 기다리지 않고 실물 카드 테스트
-// 전날 퇴근 누락 상황을 바로 재현할 수 있도록 선택적인 테스트 도구도 추가했습니다.
-$demo = python -m scripts.next_day_hardware_test prepare
-
-// 출근 버튼을 누르고 동일 카드를 태그합니다. 프로그램 종료 후 검증합니다.
-python -m scripts.next_day_hardware_test verify --db (Join-Path (Split-Path $demo) demo.db) --employee-code 001
-
 git commit -m "feat(attendance): support next-day check-in with missing checkout recovery" `
 -m "Introduce schedule-aware attendance session policies for CLI and GUI." `
 -m "Preserve unresolved checkout records and create new sessions atomically." `
--m "Add employee notifications, system audit logs and crash recovery tests."
+-m "Add employee notifications, system audit logs and crash recovery tests." `
+-m "Add isolated hardware test tooling for RFID check-in recovery."
