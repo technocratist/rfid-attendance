@@ -27,6 +27,10 @@ CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관
               "work_schedules": "근무 일정 관리", "work_day_status": "휴무·일별 근태",
               "work_schedule_substitutions": "대타근무 관리"}
 SCHEDULE_GROUP = "schedule_all"
+ATTENDANCE_TABLES={"attendance_records":"근무 기록","attendance_event_reviews":"태그 검토",
+                   "employee_leaves":"휴가·승인 결근","attendance_allocations":"실적 배분",
+                   "weekly_attendance_confirmations":"주별 근태"}
+CATEGORIES.update(ATTENDANCE_TABLES)
 CATEGORIES[SCHEDULE_GROUP]="일정·휴무·대타 전체"
 SCHEDULE_TABLES=("work_schedules","work_day_status","work_schedule_substitutions")
 SUB_EVENTS = {"SUBSTITUTION_CREATE": ("대타 등록","success"),
@@ -34,6 +38,8 @@ SUB_EVENTS = {"SUBSTITUTION_CREATE": ("대타 등록","success"),
               "SUBSTITUTION_REPLACE": ("대타 교체","warning"),
               "SUBSTITUTION_CANCEL": ("대타 취소","ended")}
 EVENTS = {
+    "CONFIRM": ("근태 확정","success"), "REVOKE": ("확정 해제","warning"),
+    "VOID": ("근무 무효","ended"), "REVIEW": ("근무 검토","warning"),
     "LOGIN_SUCCESS": ("로그인 성공", "success"),
     "LOGIN_FAILED": ("로그인 실패", "failure"),
     "LOGIN_LOCKED": ("로그인 잠금", "warning"),
@@ -458,6 +464,47 @@ def _successors(conn,branch,logs):
         (branch,branch,*keys)))
 
 
+def _attendance_snapshot(raw):
+    obj = _object(raw)
+    if not obj:
+        return "—"
+    parts = []
+    for key in ("work_date","first","last","week_start","week_end"):
+        day = obj.get(key)
+        try:
+            parts.append(("종료일 제외 " if key=="week_end" else "")+date.fromisoformat(day).isoformat())
+        except (ValueError,TypeError):
+            pass
+    for key in ("status","attendance_status","kind","leave_type","resolution"):
+        value = obj.get(key)
+        if value in ("OPEN","COMPLETED","REVIEW","VOID","PENDING","APPROVED","CANCELLED","PAID_LEAVE",
+                     "UNPAID","APPROVED_ABSENCE","OTHER","WORKED","ABSENT","APPROVED_LEAVE","NOT_REQUIRED",
+                     "LINKED","IGNORED","REOPENED","NOTE"):
+            parts.append(value)
+    for key,title in (("check_in_at","출근"),("check_out_at","퇴근"),("confirmed_at","확정"),("revoked_at","해제")):
+        if key in obj:
+            parts.append(title+" "+_time(obj[key]))
+    for key,title in (("late_seconds","지각 초"),("early_leave_seconds","조퇴 초"),("revision","버전"),
+                      ("counts_as_attended","출근 인정"),("no_break_confirmed","휴게 없음"),("counts","출근 인정")):
+        if type(obj.get(key)) is int:
+            parts.append(title+" "+str(obj[key]))
+    for key in ("breaks","allocations"):
+        rows=obj.get(key)
+        if isinstance(rows,list):
+            parts.append(("휴게 " if key=="breaks" else "배분 ")+str(len(rows))+"건")
+            for r in rows[:20]:
+                if isinstance(r,dict):
+                    k=r.get("kind")
+                    name=k if k in ("NORMAL","EXTRA","SUBSTITUTE") else "휴게"
+                    rest=r.get("rest",r.get("duration_seconds"))
+                    parts.append(name+" "+_time(r.get("start",r.get("start_at")))+" ~ "+
+                        _time(r.get("end",r.get("end_at")))+(f" ({rest}초)" if type(rest) is int else ""))
+    summary=obj.get("summary")
+    if isinstance(summary,dict) and type(summary.get("seconds")) is int:
+        parts.append(f"배분 합계 {summary['seconds']}초")
+    return " · ".join(parts) or "—"
+
+
 def _project(log, accounts, successors=None):
     actor = "SYSTEM (시스템)" if log.actor_type == "SYSTEM" else _identity(log.admin_id, accounts)
     event, status = EVENTS.get(log.action, ("기타 이벤트", "warning"))
@@ -478,6 +525,11 @@ def _project(log, accounts, successors=None):
         reason = TERM_REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
         if reason in ("근로계약 갱신", "근로계약 조건 변경"):
             event = reason
+    elif log.target_table in ATTENDANCE_TABLES or (log.target_table=="work_day_status" and
+          (log.action in ("CONFIRM","REVOKE") or "observed_late_seconds" in _object(log.after_json))):
+        target=CATEGORIES[log.target_table]+" "+_id(log.target_id)
+        event={"CREATE":"등록","UPDATE":"변경"}.get(log.action,event)
+        reason="처리 사유 기록됨 (원문 비공개)" if log.reason else "—"
     elif log.target_table in ("work_schedules","work_day_status"):
         target_id=_id(log.target_id)
         target=("일별 근태 " if log.target_table=="work_day_status" else "근무 일정 ")+(target_id[:8]+"…" if target_id!="—" else "")
@@ -529,6 +581,10 @@ def _project(log, accounts, successors=None):
     elif log.target_table == "employment_terms":
         detail.extend(("변경 전: " + _term_snapshot(log.before_json),
                        "변경 후: " + _term_snapshot(log.after_json)))
+    elif log.target_table in ATTENDANCE_TABLES or (log.target_table=="work_day_status" and
+          (log.action in ("CONFIRM","REVOKE") or "observed_late_seconds" in _object(log.after_json))):
+        detail.extend(("변경 전: "+_attendance_snapshot(log.before_json),
+                       "변경 후: "+_attendance_snapshot(log.after_json)))
     elif log.target_table in ("work_schedules","work_day_status"):
         detail.extend(("변경 전: "+_schedule_snapshot(log.before_json),
                        "변경 후: "+_schedule_snapshot(log.after_json)))

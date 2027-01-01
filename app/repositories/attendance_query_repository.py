@@ -100,13 +100,20 @@ class AttendanceQueryRepository:
         # card holder with a historical event. Additional break checks use
         # scalar subqueries/EXISTS, not a 1:N JOIN.
         no_break = "r.no_break_confirmed" if self.conn.execute("PRAGMA user_version").fetchone()[0]==11 else "0"
+        day_join = ""
+        confirmation = "r.confirmed_at,r.confirmed_by"
+        if no_break != "0":
+            day_join = """LEFT JOIN work_day_status ds ON ds.employee_id=r.employee_id
+                         AND ds.work_date=r.work_date AND r.status='COMPLETED'"""
+            confirmation = """coalesce(r.confirmed_at,ds.confirmed_at) AS confirmed_at,
+                             coalesce(r.confirmed_by,ds.confirmed_by) AS confirmed_by"""
         cte = f"""WITH base AS (
             SELECT {no_break} AS no_break_confirmed,
               r.record_id,r.branch_id,b.branch_code,r.employee_id,
               e.employee_code,e.name AS employee_name,e.workplace_code,
               e.status AS employee_status,e.deleted_at IS NOT NULL AS employee_deleted,
               r.work_date,r.check_in_at,r.check_out_at,r.status AS persisted_status,
-              r.review_reason,r.confirmed_at,r.confirmed_by,r.revision,
+              r.review_reason,{confirmation},r.revision,
               r.check_in_event_id,r.check_out_event_id,ci.clock_quality AS check_in_clock_quality,
               co.clock_quality AS check_out_clock_quality,
               s.gross_seconds AS recorded_gross,s.break_seconds,s.worked_seconds AS recorded_worked,
@@ -137,7 +144,7 @@ class AttendanceQueryRepository:
                       AND x.start_at<y.end_at AND y.start_at<x.end_at
                       WHERE x.record_id=r.record_id)
                 THEN 1 ELSE 0 END AS invalid_break
-            FROM attendance_records r
+            FROM attendance_records r {day_join}
             JOIN v_attendance_summary s ON s.record_id=r.record_id AND s.branch_id=r.branch_id
             JOIN employees e ON e.employee_id=r.employee_id AND e.branch_id=r.branch_id
             JOIN branches b ON b.branch_id=r.branch_id

@@ -83,9 +83,9 @@ class AttendanceReviewPage(PlaceholderPage):
         button(tools,"+ 근무 수동 등록",self.create,variant="secondary").pack(side="right",padx=6)
         actions=tk.Frame(self,bg=self.cget("bg"))
         actions.grid(row=2,sticky="ew",pady=(0,6))
-        for title,key in (("실적 배분","allocate"),("휴가·승인 결근","leave"),("일별 근태 판정","judge")):
+        for title,key in (("실적 배분","allocate"),("휴가·승인 결근","leave"),("일별 근태 판정","judge"),("근태 확정","confirm")):
             button(actions,title,lambda k=key:self.decision(k),variant="secondary").pack(side="left",padx=(0,6))
-        label(actions,theme,"실적 배분 후 일별 판정 · 확정 전",fg=MUTED).pack(side="left")
+        label(actions,theme,"배분 → 판정 → 일·주 확정",fg=MUTED).pack(side="left")
         self.rowconfigure(2,weight=0)
         self.rowconfigure(3,weight=1)
         self.table=DataTable(self,[TableColumn("c"+str(i),t,w) for i,(t,w) in enumerate(COLUMNS)])
@@ -228,7 +228,8 @@ class AttendanceReviewPage(PlaceholderPage):
                 self.dialog=WorkAllocationDialog(self,item,snap)
             else:
                 self.run(lambda:None)
-                self.dialog=(LeaveDialog if mode=="leave" else JudgmentDialog)(self,item)
+                from app.gui.components.attendance_confirmation import AttendanceConfirmPanel
+                self.dialog=(AttendanceConfirmPanel if mode=="confirm" else LeaveDialog if mode=="leave" else JudgmentDialog)(self,item)
                 if not self.dialog.winfo_exists():
                     self.dialog=None
         except AuthError:

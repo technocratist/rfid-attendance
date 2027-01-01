@@ -239,6 +239,20 @@ class AuditRepository:
                         WHERE l.substitution_id=audit_logs.target_id AND a.branch_id=audit_logs.branch_id
                         AND b.branch_id=audit_logs.branch_id AND ? IN (o.employee_id,r.employee_id))))"""
                 params.append(employee_id)
+            if schema_version(self.conn)==11:
+                clauses[-1] = "(" + clauses[-1] + """ OR
+                 (target_table IN ('attendance_records','attendance_allocations') AND EXISTS(
+                  SELECT 1 FROM attendance_records r WHERE r.record_id=audit_logs.target_id AND
+                  r.branch_id=audit_logs.branch_id AND r.employee_id=?)) OR
+                 (target_table='employee_leaves' AND EXISTS(SELECT 1 FROM employee_leaves l
+                  WHERE l.leave_id=audit_logs.target_id AND l.employee_id=?)) OR
+                 (target_table='weekly_attendance_confirmations' AND EXISTS(
+                  SELECT 1 FROM weekly_attendance_confirmations w WHERE w.confirmation_id=audit_logs.target_id
+                  AND w.employee_id=?)) OR (target_table='attendance_event_reviews' AND EXISTS(
+                  SELECT 1 FROM attendance_event_reviews v JOIN attendance_events e USING(event_id)
+                  JOIN card_assignments c USING(assignment_id) WHERE v.review_id=audit_logs.target_id
+                  AND e.branch_id=audit_logs.branch_id AND c.employee_id=?)))"""
+                params.extend([employee_id]*4)
         if admin_search is not None:
             if not isinstance(admin_search, str) or not 1 <= len(admin_search) <= 100:
                 raise ValueError("Invalid administrator search")

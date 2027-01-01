@@ -1,0 +1,143 @@
+STEP 23 PART 5. 근태 확정 및 통합 테스트 개발 완료
+기존 STEP 23 PART 4를 기반으로 일별·주별 근태 확정, 확정 해제, 급여 마감 보호 및 STEP 24 수당 계산용 확정 근태 조회 기능을 구현했습니다.
+
+1. 주요 개발 내용
+STEP	개발 항목	상태
+23.17-A	일별 근태 확정 Service	완료
+23.17-B	개별·일괄 근태 확정 GUI	완료
+23.17-C	확정 해제 및 주별 연쇄 해제	완료
+23.18-A	계약 기준 주별 근태 집계	완료
+23.18-B	주별 근태 확정 및 관리자 기록	완료
+23.18-C	주별 근태 확정 GUI	완료
+23.18-D	STEP 24 확정 근태 조회 및 버전 관리	완료
+23.21-B	관리자 감사 로그 조회 확장	완료
+23.23-A	전체 업무 흐름 테스트	통과
+23.23-B	기존 데이터 보호 테스트	통과
+23.T-D	회귀 및 성능 테스트	실행 가능 항목 통과
+
+2. 관리자 GUI 변경 사항
+기존 [근태 관리] 화면에 [근태 확정] 버튼을 추가했습니다.
+
+근태 확정 화면
+- 직원 이름 및 사번 검색
+- 계약 기준일 달력 선택
+- 계약상 주 시작 요일에 따른 7일 자동 조회
+- 일별 근태 판정 및 실적 배분 시간 표시
+- 정상·대타·추가 근무시간 구분
+- 미확정 항목 및 확정 불가 사유 표시
+- 미해결 RFID 태그 검토 종료
+- 주간 근무일수·결근·휴가·근무시간 집계
+
+처리 작업
+작업	동작
+선택 일자 확정	선택한 날짜만 확정
+가능 일자 일괄 확정	조회한 직원의 해당 주에서 확정 가능한 날짜 일괄 처리
+선택 일자 해제	선택한 날짜와 연결된 주별 확정 해제
+주별 확정	일별 확정 완료 여부 검증 후 주 확정
+주별 해제	일별 확정을 유지하면서 주별 확정 해제
+
+Ctrl 또는 Shift를 이용한 복수 날짜 선택도 지원합니다.
+
+3. 근태 확정 정책
+일별 확정 차단 조건
+다음 항목이 존재하면 확정을 차단합니다.
+- 예정 근무 종료 전
+- 미퇴근 및 검토 상태 기록
+- 실제 휴게시간 미확인
+- 실적 배분 누락 또는 합계 불일치
+- 일정 변경으로 기존 배분이 유효하지 않은 경우
+- 근태 판정 미완료
+- 승인 대기 중인 휴가
+- 미해결 RFID 검토 이벤트 및 근태 알림
+- 급여 마감 기간
+
+관리자가 직접 판정한 결근은 확정할 수 있습니다.
+
+확정 단계별 수정 권한
+근태 상태	기록 수정	확정 해제
+검토 대기	가능	불필요
+일별 확정	차단	가능
+주별 확정	차단	관련 주별 확정 연쇄 해제
+급여 확정	차단	STEP 25 정정 절차 필요
+확정과 해제 모두 처리 사유를 필수로 입력하도록 구성했습니다.
+
+주별 확정 기준
+이번 구현에서는 계약 기간 내 휴무일도 NOT_REQUIRED로 판정하고 일별 확정하도록 설정했습니다.
+
+입사·퇴직·계약 기간 경계에서는 실제 재직 및 계약 기간에 포함되는 날짜만 확정 대상으로 처리합니다.
+
+월말이나 연말을 넘는 주도 7일 단위로 유지합니다.
+
+4. STEP 24 수당 계산 연동 기반
+ConfirmedAttendanceQueryService를 추가했습니다.
+
+주별 근태 확정 시 다음 정보를 확정 당시의 데이터로 보존합니다.
+저장 정보	활용 목적
+확정 버전 UUID	재확정 및 재계산 여부 검증
+근로계약 조건	적용 시급 및 소정근로시간 확인
+일별 근태 상태	개근 여부 판정
+출근 인정 여부	주휴수당 및 인센티브 판정
+정상 근무시간	기본 근무 실적
+대타근무시간	대타 실적 분리
+추가 근무시간	추가 근무 실적 구분
+지각·조퇴 인정 시간	근태 판정 근거
+확정 관리자 및 시각	변경 이력 추적
+
+확정 해제 후 재확정하면 새로운 버전 UUID가 생성됩니다. 이전 버전을 기준으로 수당을 계산하려는 경우 재계산을 요구합니다.
+
+확정 당시의 상세 데이터는 기존 감사 로그에 저장하므로 향후 감사 로그 보존 정책에서도 해당 자료를 유지해야 합니다.
+
+5. 프로젝트 변경 사항
+파일	구분
+app/services/attendance_confirmation.py	신규
+app/repositories/weekly_attendance.py	신규
+app/gui/components/attendance_confirmation.py	신규
+app/gui/pages/attendance_review.py	수정
+app/gui/pages/audit.py	수정
+app/services/admin_audit_query.py	수정
+app/repositories/audit_repository.py	수정
+app/repositories/attendance_query_repository.py	수정
+tests/test_admin_attendance_confirmation.py	신규
+STEP23_PART5_README.md	신규
+STEP23_PART5_TEST_RESULTS.txt	신규
+
+DB 변경 사항
+추가 마이그레이션은 필요 없습니다.
+항목	변경 여부
+SQLite 스키마	v11 유지
+기존 RFID 원본 이벤트	보존
+기존 출퇴근 기록	보존
+기존 근로계약 및 일정	보존
+추가 패키지 설치	불필요
+직원용 CLI 재빌드	이번 패치로는 불필요
+직원용 GUI 재빌드	이번 패치로는 불필요
+기존 v11의 work_day_status, weekly_attendance_confirmations, v_attendance_locks, audit_logs를 활용했습니다.
+
+// PART 5 단일
+python -m unittest discover -s tests -p "test_admin_attendance_confirmation.py" -v
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+
+// 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+이미 종료된 과거 근무 주간을 선택하여 테스트하는 것을 권장합니다.
+
+번호	테스트 항목	기대 결과
+01	근태 관리 → 근태 확정	확정 창 표시
+02	직원 검색 및 기준일 선택	해당 계약 기준 7일 조회
+03	미퇴근 기록 확정 시도	차단
+04	휴게 미확인 기록 확정 시도	차단
+05	실적 배분 후 근태 판정	확정 가능 표시
+06	개별 날짜 확정	해당 날짜 확정
+07	가능 일자 일괄 확정	확정 가능한 날짜만 처리
+08	미확정 날짜가 있는 주 확정	차단
+09	모든 대상 일자 확정 후 주별 확정	정상 확정
+10	확정된 출퇴근 기록 수정	차단
+11	확정된 근무 일정 수정	차단
+12	사유 없이 확정 해제	차단
+13	주별 확정 이후 특정 일자 해제	관련 주별 확정 자동 해제
+14	기록 수정 후 재확정	새로운 버전 생성
+15	최고 관리자 감사 로그 조회	변경 전후 및 처리 관리자 표시
+16	프로그램 재시작	확정 상태 유지
+
+git commit -m "feat(attendance): implement daily and weekly attendance confirmation with payroll safeguards" -m "Add attendance validation, batch confirmation, cascading revocation, versioned allowance inputs, audit integration and regression tests"
