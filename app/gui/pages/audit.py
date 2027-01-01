@@ -11,11 +11,12 @@ from app.gui.pages.placeholder import PlaceholderPage
 from app.gui.styles import BG, WHITE, INK, MUTED, SUCCESS, DANGER, NOTE_INK, NOTE
 from app.models.auth import AuthError
 from app.services.admin_audit_query import (
-    AuditQuery, AuditQueryError, AuditQueryUnavailable, CATEGORIES, EVENTS, CARD_EVENTS, PAGE_SIZE,
+    AuditQuery, AuditQueryError, AuditQueryUnavailable, CATEGORIES, EVENTS, CARD_EVENTS, SUB_EVENTS, PAGE_SIZE,
 )
 
 EVENT_OPTIONS = {"": "전체"} | {key: value[0] for key, value in EVENTS.items()} | {"CREATE": "등록 (공통)", "UPDATE": "변경 (공통)"}
 EVENT_OPTIONS.update({k:v[0] for k,v in CARD_EVENTS.items()})
+EVENT_OPTIONS.update({k:v[0] for k,v in SUB_EVENTS.items()})
 EVENT_OPTIONS.update(CREATE="등록 (공통)", UPDATE="변경 (공통)")
 COLORS = {
     "success": (SUCCESS, "#EDF9F1"),
@@ -68,7 +69,7 @@ class AuditPage(PlaceholderPage):
             widget.grid(row=row, column=col+1, sticky="ew", padx=(0, 8), pady=4)
 
         categories = CATEGORIES if employee_id is None else {
-            key: CATEGORIES[key] for key in ("", "employees", "employment_terms", "card_assignments", "work_schedules", "work_day_status")}
+            key: CATEGORIES[key] for key in ("", "employees", "employment_terms", "card_assignments", "work_schedules", "work_day_status", "work_schedule_substitutions")}
         self.category_box = combobox(filters, theme, values=categories.values(),
                                      textvariable=self.category, width=11)
         self.action_box = combobox(filters, theme, values=EVENT_OPTIONS.values(),
@@ -101,7 +102,7 @@ class AuditPage(PlaceholderPage):
         if on_back is not None:
             scope = tk.Frame(filters, bg=WHITE)
             scope.grid(row=3, column=0, columnspan=4, sticky="ew", padx=8, pady=(0, 8))
-            label(scope, theme, "선택 직원의 정보·근로계약·카드 할당·근무 일정 변경 이력", bg=WHITE).pack(side="left")
+            label(scope, theme, "선택 직원의 정보·근로계약·카드 할당·근무 일정·대타 변경 이력", bg=WHITE).pack(side="left")
             self.back_button = button(scope, "직원 상세", on_back, variant="secondary")
             self.back_button.pack(side="right")
 

@@ -1,7 +1,8 @@
 """Authorized v10 write boundary. A revision is a cancellation + linked successor."""
 from contextlib import contextmanager
+from dataclasses import replace
 from uuid import uuid4
-from app.models.substitution import SubstitutionSnapshot, SubstitutionPreview
+from app.models.substitution import SubstitutionInput, SubstitutionSnapshot, SubstitutionPreview, SubstitutionEmployee
 from app.models.work_schedule import (WorkScheduleConflict, WorkScheduleNotFound,
                                      WorkScheduleValidationError)
 from app.repositories.substitution_repository import SubstitutionRepository
@@ -22,6 +23,28 @@ class SubstitutionService:
         with self.editor._gateway._scope(write=write) as ctx:
             sync = ctx[0]
             yield ctx, SubstitutionRepository(sync.conn, sync.branch)
+
+    def people(self):
+        """Only the fields required by the two pickers and the history list."""
+        with self._scope() as (ctx, _):
+            sync, repo, _ = ctx
+            people = []
+            while True:
+                page = repo.search(sync.branch, limit=500, offset=len(people))
+                people.extend(SubstitutionEmployee(e.employee_id, e.employee_code, e.name,
+                                                    e.workplace_code, e.status) for e in page.items)
+                if not page.items or len(people) >= page.total:
+                    return tuple(people)
+
+    def originals(self, employee_id, day):
+        """Normal shifts starting on this date. No employee notes in the UI."""
+        with self._scope() as (ctx, _):
+            parse_day(day)
+            sync, repo, session = ctx
+            self.editor._gateway._employee(repo, session, employee_id)
+            return tuple(replace(row, note=None) for row in
+                         sync.repo.calendar_rows(sync.branch, (employee_id,), day, day)
+                         if row.status == "PLANNED" and row.schedule_kind == "CONTRACTED")
 
     def search(self, *, employee_id=None, start_date=None, end_date=None, status=None):
         """Inclusive replacement start dates. Employee matches either side."""
@@ -88,6 +111,7 @@ class SubstitutionService:
             self._protect(sync,old.employee_id,previous,previous)
         if command is None:
             return old, previous, None
+        command = self._carry_detail(links, old, command)
         Policy.validate(orig,command)
         day = orig.work_date if command.work_date is None else command.work_date
         term = self._eligible(ctx,command.employee_id,day)
@@ -100,6 +124,13 @@ class SubstitutionService:
             raise WorkScheduleConflict("대타근무자의 다른 일정과 겹칩니다.")
         full = (orig.start_at,orig.end_at)==(data.start_at,data.end_at)
         return old, previous, SubstitutionPreview(data,coverage,full)
+
+    @staticmethod
+    def _carry_detail(links, old, command):
+        if (old and isinstance(command, SubstitutionInput) and isinstance(command.detail, str)
+                and not command.detail.strip() and command.reason_code == old.reason_code):
+            return replace(command, detail=links.previous_detail(old.substitution_id))
+        return command
 
     def preview(self, expected, command, *, substitution_id=None):
         with self._scope() as (ctx, links):
@@ -130,6 +161,7 @@ class SubstitutionService:
             if command is None and action!="CANCEL":
                 raise WorkScheduleValidationError("대타 입력값이 필요합니다.")
             old, previous, plan = self._prepare(ctx,links,expected,target,command)
+            command = self._carry_detail(links, old, command)
             original = expected.original.schedule_id
             label = "SUBSTITUTION_" + action
             if old:

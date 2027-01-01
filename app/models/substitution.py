@@ -5,6 +5,15 @@ from app.models.calendar_query import TimeSegment
 
 
 @dataclass(frozen=True)
+class SubstitutionEmployee:
+    employee_id: str
+    employee_code: str
+    name: str
+    workplace_code: str | None
+    status: str
+
+
+@dataclass(frozen=True)
 class SubstitutionInput:
     employee_id: str
     workplace_code: str

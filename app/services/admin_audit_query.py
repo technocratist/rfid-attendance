@@ -24,7 +24,12 @@ from app.services.audit_service import AuditService
 CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관리자 계정",
               "employees": "직원 관리", "employment_terms": "근로계약 관리",
               "rfid_cards": "RFID 카드 관리", "card_assignments": "RFID 카드 할당",
-              "work_schedules": "근무 일정 관리", "work_day_status": "휴무·일별 근태"}
+              "work_schedules": "근무 일정 관리", "work_day_status": "휴무·일별 근태",
+              "work_schedule_substitutions": "대타근무 관리"}
+SUB_EVENTS = {"SUBSTITUTION_CREATE": ("대타 등록","success"),
+              "SUBSTITUTION_MODIFY": ("대타 수정","warning"),
+              "SUBSTITUTION_REPLACE": ("대타 교체","warning"),
+              "SUBSTITUTION_CANCEL": ("대타 취소","ended")}
 EVENTS = {
     "LOGIN_SUCCESS": ("로그인 성공", "success"),
     "LOGIN_FAILED": ("로그인 실패", "failure"),
@@ -135,7 +140,7 @@ class AuditQuery:
     employee_id: str | None = None
 
     def filters(self):
-        if self.category not in CATEGORIES or (self.action and self.action not in EVENTS and self.action not in CARD_EVENTS):
+        if self.category not in CATEGORIES or (self.action and self.action not in EVENTS and self.action not in CARD_EVENTS and self.action not in SUB_EVENTS):
             raise AuditQueryError("조회할 업무 유형 및 이벤트를 확인하세요.")
         if not isinstance(self.search, str) or len(self.search.strip()) > 100:
             raise AuditQueryError("관리자 검색어는 100자 이내로 입력하세요.")
@@ -153,10 +158,16 @@ class AuditQuery:
             raise AuditQueryError("시작일은 종료일보다 늦을 수 없습니다.")
         def midnight(day):
             return int(datetime.combine(day, datetime.min.time(), KST).timestamp())
-        return dict(target_tables=CARD_TABLES if self.action in CARD_EVENTS else tuple(key for key in CATEGORIES if key),
+        tables = tuple(key for key in CATEGORIES if key)
+        if self.action in CARD_EVENTS:
+            tables = CARD_TABLES
+        if self.action in SUB_EVENTS:
+            tables = ("work_schedule_substitutions",)
+        by_reason = self.action in CARD_EVENTS or self.action in SUB_EVENTS
+        return dict(target_tables=tables,
                     target_table=self.category or None,
-                    action=None if self.action in CARD_EVENTS else self.action or None,
-                    **({"reason":self.action} if self.action in CARD_EVENTS else {}),
+                    action=None if by_reason else self.action or None,
+                    **({"reason":self.action} if by_reason else {}),
                     admin_search=self.search.strip() or None,
                     start_at=midnight(first) if first else None,
                     end_at=midnight(last + timedelta(days=1)) if last else None,
@@ -446,6 +457,7 @@ def _project(log, accounts):
         target_id=_id(log.target_id)
         target=("일별 근태 " if log.target_table=="work_day_status" else "근무 일정 ")+(target_id[:8]+"…" if target_id!="—" else "")
         allowed={"계약 일정 동기화: 기존 일정 취소":"일정 취소","계약 일정 동기화: 정상 근무 생성":"일정 생성"}
+        allowed.update({k:v[0]+" · 일정" for k,v in SUB_EVENTS.items()})
         event=allowed.get(log.reason,"기타 일정 변경")
         status="success" if log.action=="CREATE" else "warning"
         reason=allowed.get(log.reason,"등록되지 않은 사유 (원문 비공개)")
@@ -454,6 +466,10 @@ def _project(log, accounts):
             label="일정 복원"
         if sep and label in ("일정 추가","일정 수정","일정 취소","일정 복원","휴무 지정","휴무 해제","휴무 지정 취소분"):
             event,reason=label,_text(note,300)
+    elif log.target_table == "work_schedule_substitutions":
+        event,status = SUB_EVENTS.get(log.reason, ("대타 이력","warning"))
+        target = "대타 연결 " + _id(log.target_id)[:8]
+        reason = "상세 사유 비공개"
     elif log.target_table in CARD_TABLES:
         target_id = _id(log.target_id)
         target = ("카드 " if log.target_table=="rfid_cards" else "할당 ") + (
@@ -491,6 +507,17 @@ def _project(log, accounts):
     elif log.target_table in ("work_schedules","work_day_status"):
         detail.extend(("변경 전: "+_schedule_snapshot(log.before_json),
                        "변경 후: "+_schedule_snapshot(log.after_json)))
+    elif log.target_table == "work_schedule_substitutions":
+        for title, raw in (("변경 전",log.before_json),("변경 후",log.after_json)):
+            obj = _object(raw)
+            code = obj.get("workplace_code")
+            site = WORKPLACES.get(code,"미지정") if isinstance(code,str) else "미지정"
+            state = "예정" if obj.get("status")=="ACTIVE" else "취소" if obj.get("status")=="CANCELLED" else "—"
+            detail.append(f"{title} · {state} / {site}" if obj else title+" · —")
+        obj = _object(log.after_json)
+        detail.extend(("원래 일정 "+_id(obj.get("original_schedule_id")),
+                       "대타 일정 "+_id(obj.get("replacement_schedule_id")),
+                       "이전 연결 "+_id(obj.get("previous_substitution_id"))))
     elif log.target_table in CARD_TABLES:
         detail.extend(("변경 전: "+_card_snapshot(log.before_json,accounts),
                        "변경 후: "+_card_snapshot(log.after_json,accounts),

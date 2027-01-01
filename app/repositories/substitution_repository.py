@@ -45,6 +45,13 @@ class SubstitutionRepository:
             return None
         return next(iter(self.search(substitution_id=substitution_id)), None)
 
+    def previous_detail(self, ident):
+        """Private write-side lookup. Never project free text into list or preview DTOs."""
+        if self.get(ident) is None:
+            raise WorkScheduleConflict("변경할 대타 배정을 다시 조회하세요.")
+        return self.conn.execute("SELECT reason FROM work_schedule_substitutions WHERE substitution_id=?",
+                                 (ident,)).fetchone()[0]
+
     def insert(self, ident, original, replacement, command, admin_id, previous=None):
         if not self.conn.in_transaction:
             raise RuntimeError("transaction required")

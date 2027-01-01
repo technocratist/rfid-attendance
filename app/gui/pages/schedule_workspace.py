@@ -10,7 +10,7 @@ from app.models.auth import AuthError
 
 
 class ScheduleWorkspacePage(BasePage):
-    def __init__(self,parent,theme,spec,navigate,*,operation,query_loader,authorize,edit_operation=None):
+    def __init__(self,parent,theme,spec,navigate,*,operation,query_loader,authorize,edit_operation=None,substitution_operation=None):
         super().__init__(parent,theme,spec,navigate)
         self.operation,self.query_loader,self.authorize=operation,query_loader,authorize
         self.edit_operation=edit_operation
@@ -26,6 +26,11 @@ class ScheduleWorkspacePage(BasePage):
         self.calendar_button.pack(side="left",padx=(0,5))
         self.generation_button=button(tabs,"일정 생성 관리",lambda:self.show_tab("generation"),variant="secondary")
         self.generation_button.pack(side="left")
+        self.substitution_operation=substitution_operation
+        self._substitution_page=None
+        if substitution_operation is not None:
+            self.substitution_button=button(tabs,"대타근무 관리",lambda:self.show_tab("substitution"),variant="secondary")
+            self.substitution_button.pack(side="left",padx=5)
         self.body=tk.Frame(self,bg=BG)
         self.body.grid(row=1,column=0,sticky="nsew")
         self.body.columnconfigure(0,weight=1)
@@ -35,6 +40,11 @@ class ScheduleWorkspacePage(BasePage):
     def _page(self,key):
         if key=="calendar":return self.calendar
         if key=="employee":return self.__dict__.get("_employee_page")
+        if key=="substitution":
+            if self._substitution_page is None:
+                from app.gui.pages.substitutions import SubstitutionListView
+                self._substitution_page=SubstitutionListView(self.body,self.theme,self.substitution_operation)
+            return self._substitution_page
         if key=="generation":
             if self._generation_page is None:
                 self._generation_page=SchedulesPage(self.body,self.theme,self.spec,self.navigate,
@@ -43,7 +53,8 @@ class ScheduleWorkspacePage(BasePage):
         return None
 
     def show_tab(self,key):
-        if not self._visible or key not in ("calendar","generation"):return False
+        if not self._visible or key not in ("calendar","generation","substitution"):return False
+        if key=="substitution" and not self.__dict__.get("substitution_operation"):return False
         try:self.authorize()
         except AuthError:
             self.on_hide()
@@ -61,6 +72,8 @@ class ScheduleWorkspacePage(BasePage):
         target.grid(row=0,column=0,sticky="nsew")
         target.on_show()  # returning to calendar reloads fresh DB data
         self.calendar_button.configure(style="Admin.Primary.TButton" if key=="calendar" else "Admin.Secondary.TButton")
+        if self.__dict__.get("substitution_button") is not None:
+            self.substitution_button.configure(style="Admin.Primary.TButton" if key=="substitution" else "Admin.Secondary.TButton")
         self.generation_button.configure(style="Admin.Primary.TButton" if key=="generation" else "Admin.Secondary.TButton")
         return True
 
@@ -104,4 +117,5 @@ class ScheduleWorkspacePage(BasePage):
     def on_close(self):
         self.on_hide()
         self.calendar.on_close()
+        if self._substitution_page is not None:self._substitution_page.on_hide()
         if self._generation_page is not None:self._generation_page.on_close()

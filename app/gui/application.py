@@ -83,17 +83,20 @@ class AdminApplication(tk.Frame):
         self._schedule_service = None
         self._calendar_service = None
         self._editor_service = None
+        self._substitution_service = None
         if context is not None and session.role is not None and "schedules" not in overrides:
             from app.services.schedule_generation_service import ScheduleGenerationService
             from app.services.calendar_query_service import CalendarQueryService
             from app.gui.pages.schedule_workspace import ScheduleWorkspacePage
             from app.services.schedule_editor_service import ScheduleEditorService
+            from app.services.substitution_service import SubstitutionService
+            self._substitution_service = SubstitutionService(self.session_access)
             self._editor_service = ScheduleEditorService(self.session_access)
             self._schedule_service = ScheduleGenerationService(self.session_access)
             self._calendar_service = CalendarQueryService(self.session_access)
             self._factories["schedules"] = partial(ScheduleWorkspacePage,
                 operation=self.schedule_operation, query_loader=self.refresh_schedule_calendar,
-                edit_operation=self.edit_schedule,
+                edit_operation=self.edit_schedule, substitution_operation=self.substitution_operation,
                 authorize=self._require_access)
             if self._employee_service is not None:
                 self._factories["employees"] = partial(
@@ -342,6 +345,21 @@ class AdminApplication(tk.Frame):
                 self._deny_access(exc)
                 raise
         return self._load_protected(call)
+
+    def substitution_operation(self, method, *args, **kwargs):
+        self._require_access()
+        reads = ("people", "originals", "load", "preview", "search")
+        if self._substitution_service is None or method not in reads + ("register","modify","replace","cancel"):
+            raise SessionRequired("대타근무 관리에 접근할 수 없습니다.")
+        def call():
+            return getattr(self._substitution_service, method)(*args, **kwargs)
+        if method in reads:
+            return self._load_protected(call)
+        try:
+            return call()
+        except AuthError as exc:
+            self._deny_access(exc)
+            raise
 
     def edit_schedule(self, method, *args, **kwargs):
         self._require_access()
