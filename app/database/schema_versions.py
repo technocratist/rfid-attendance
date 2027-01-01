@@ -2,9 +2,12 @@
 from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 LEGACY_SCHEMA_VERSION = 1
 ADMIN_ROLE_SCHEMA_VERSION = 2
-CURRENT_SCHEMA_VERSION = 8
-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
-ROLE_SCHEMA_VERSIONS = frozenset({2, 3, 4, 5, 6, 7, 8})
+CURRENT_SCHEMA_VERSION = 9
+SUPPORTED_SCHEMA_VERSIONS = frozenset(range(1, CURRENT_SCHEMA_VERSION + 1))
+ROLE_SCHEMA_VERSIONS = frozenset(v for v in SUPPORTED_SCHEMA_VERSIONS if v >= 2)
+EMPLOYEE_SCHEMA_VERSIONS = frozenset(v for v in SUPPORTED_SCHEMA_VERSIONS if v >= 3)
+PROFILE_SCHEMA_VERSIONS = frozenset(v for v in SUPPORTED_SCHEMA_VERSIONS if v >= 4)
+ATTENDANCE_QUERY_SCHEMA_VERSIONS = frozenset(v for v in SUPPORTED_SCHEMA_VERSIONS if v >= 8)
 ADMIN_ROLE_COLUMNS = frozenset({"role", "deleted_at", "deleted_by"})
 ROLE_OBJECTS = frozenset({
     ("index", "ux_single_super_admin"),
@@ -62,7 +65,8 @@ def supports_attendance_schema(conn):
              and (version < 5 or conditions_schema_complete(conn))
              and (version < 6 or schedule_schema_complete(conn))
              and (version < 7 or variable_schema_complete(conn))
-             and (version < 8 or card_state_schema_complete(conn))))
+             and (version < 8 or card_state_schema_complete(conn))
+             and (version < 9 or work_schedule_schema_complete(conn))))
 
 
 CONDITION_COLUMNS = frozenset({"daily_scheduled_seconds", "daily_break_seconds", "conditions_confirmed"})
@@ -148,3 +152,22 @@ def card_state_schema_complete(conn):
     return (indexes.get("uq_card_canonical_uid")== (1,0)
             and sql is not None and "upper(trim(uid,char(32)||char(9)||char(13)||char(10)))" in "".join(sql[0].lower().split())
             and all(token in guard[0] and token in table[0] for token in ("'DAMAGED'","'DEFECTIVE'")))
+
+
+def work_schedule_schema_complete(conn):
+    from app.database.work_schedule_schema import (WORK_SCHEDULE_COLUMNS, SUBSTITUTION_COLUMNS,
+                                                   WORK_SCHEDULE_OBJECTS)
+    from app.models.work_schedule import WEEKDAY_TEMPLATE_FIELDS
+    if not (_complete(conn, "work_schedules", WORK_SCHEDULE_COLUMNS, WORK_SCHEDULE_OBJECTS)
+            and _complete(conn, "work_schedule_templates", frozenset(("term_id", *WEEKDAY_TEMPLATE_FIELDS)), frozenset())
+            and _complete(conn, "work_schedule_substitutions", SUBSTITUTION_COLUMNS, frozenset())):
+        return False
+    def fields(name):
+        return tuple(r[0] for r in conn.execute("SELECT name FROM pragma_index_info(?) ORDER BY seqno", (name,)))
+    def unique_partial(table, name):
+        return any(r[1]==name and r[2]==1 and r[4]==1 for r in conn.execute(f"PRAGMA index_list({table})"))
+    return (fields("ix_event_reviews_record")==("record_id",)
+            and fields("uq_work_schedule_active_interval")==("employee_id","start_at","end_at")
+            and unique_partial("work_schedules","uq_work_schedule_active_interval")
+            and fields("uq_work_substitution_active_replacement")==("replacement_schedule_id",)
+            and unique_partial("work_schedule_substitutions","uq_work_substitution_active_replacement"))

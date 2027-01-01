@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 
 from app.database.connection import get_connection
+from app.database.schema_versions import ROLE_SCHEMA_VERSIONS, SUPPORTED_SCHEMA_VERSIONS, work_schedule_schema_complete
 from app.database.schema_versions import schema_version, role_schema_complete, employee_schema_complete, profile_schema_complete, conditions_schema_complete, schedule_schema_complete, variable_schema_complete, card_state_schema_complete
 from app.database.admin_roles_schema import ROLE_COLUMNS_SQL, ROLE_GUARDS_SQL
 from app.infrastructure.password_hasher import check_hash_format
@@ -31,20 +32,20 @@ class MigrationResult:
 
 
 def integrity(conn, *, version):
-    if schema_version(conn) != version:
+    if version not in SUPPORTED_SCHEMA_VERSIONS or schema_version(conn) != version:
         raise MigrationError("지원하지 않는 DB 스키마입니다.")
     source = Path(__file__).with_name("schema_v1.sql").read_text(encoding="utf-8")
     required = {(kind.lower(), name) for kind, name in re.findall(
         r"^CREATE\s+(?:UNIQUE\s+)?(TABLE|VIEW|INDEX|TRIGGER)\s+([a-zA-Z_][a-zA-Z_0-9]*)",
         source, re.MULTILINE)}
     actual = {tuple(row) for row in conn.execute("SELECT type,name FROM sqlite_schema")}
-    if not required <= actual or (version in (2, 3, 4, 5, 6, 7, 8) and not role_schema_complete(conn)) or (version >= 3 and not employee_schema_complete(conn)) or (version >= 4 and not profile_schema_complete(conn)) or (version >= 5 and not conditions_schema_complete(conn)) or (version >= 6 and not schedule_schema_complete(conn)) or (version >= 7 and not variable_schema_complete(conn)) or (version >= 8 and not card_state_schema_complete(conn)):
+    if not required <= actual or (version in ROLE_SCHEMA_VERSIONS and not role_schema_complete(conn)) or (version >= 3 and not employee_schema_complete(conn)) or (version >= 4 and not profile_schema_complete(conn)) or (version >= 5 and not conditions_schema_complete(conn)) or (version >= 6 and not schedule_schema_complete(conn)) or (version >= 7 and not variable_schema_complete(conn)) or (version >= 8 and not card_state_schema_complete(conn)) or (version >= 9 and not work_schedule_schema_complete(conn)):
         raise MigrationError("필수 DB 스키마가 누락되었습니다.")
     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"]:
         raise MigrationError("DB 무결성 검사 실패.")
     if conn.execute("PRAGMA foreign_key_check").fetchone():
         raise MigrationError("DB 외래키 검사 실패.")
-    if version in (2, 3, 4, 5, 6, 7, 8):
+    if version in ROLE_SCHEMA_VERSIONS:
         count, supers, invalid = conn.execute("""SELECT count(*),
            coalesce(sum(role='SUPER_ADMIN' AND is_active=1 AND deleted_at IS NULL),0),
            coalesce(sum((deleted_at IS NULL)<>(deleted_by IS NULL) OR

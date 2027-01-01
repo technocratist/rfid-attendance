@@ -8,6 +8,7 @@ from dataclasses import replace
 import sqlite3
 from uuid import uuid4
 
+from app.database.schema_versions import PROFILE_SCHEMA_VERSIONS
 from app.database.schema_versions import card_schema_complete, profile_schema_complete, schema_version, supports_attendance_schema
 from app.infrastructure.system_clock import capture_clock, local_datetime
 from app.models.audit import AuditActor
@@ -41,7 +42,7 @@ class RfidCardService:
     def _scope(self, *, write=False):
         with self._access.authorized_connection(write=write) as (conn, session):
             try:
-                if (session.role not in (ADMIN,SUPER_ADMIN) or schema_version(conn) not in (4,5,6,7,8)
+                if (session.role not in (ADMIN,SUPER_ADMIN) or schema_version(conn) not in PROFILE_SCHEMA_VERSIONS
                         or not profile_schema_complete(conn) or not supports_attendance_schema(conn)
                         or not card_schema_complete(conn)):
                     raise RfidCardUnavailable("RFID 카드 관리 DB 구조 또는 버전을 확인하세요.")

@@ -1,0 +1,112 @@
+ 관리자 계정 관리 모듈 전체
+python -m unittest discover -s tests -p test_admin_account_management.py -v
+
+여전히 PART 1 테스트 중, // 관리자 계정 관리 모듈 전체
+python -m unittest discover -s tests -p "test_admin_account_management.py" -v
+
+실패. 크리티컬한 에러인가?
+
+ERROR: test_two_admins_self_disable_at_once_only_one_succeeds (test_admin_account_management.AccountManagementServiceTests.test_two_admins_self_disable_at_once_only_one_succeeds)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "E:\dev_python_projects\A. RFID_Attendance_Agent\tests\test_admin_account_management.py", line 255, in test_two_admins_self_disable_at_once_only_one_succeeds
+    self.assertEqual(sorted((a.result(timeout=10), b.result(timeout=10))), [False, True])
+                             ~~~~~~~~^^^^^^^^^^^^
+  File "C:\Python\Lib\concurrent\futures\_base.py", line 462, in result
+    raise TimeoutError()
+TimeoutError
+
+----------------------------------------------------------------------
+Ran 977 tests in 773.964s
+
+FAILED (errors=1)
+
+실서비스의 치명적인 결함이라고 단정할 단계는 아니지만, 반복적으로 발생하고 있으므로 수정하고 넘어가는 것이 맞다.
+
+1. 오류 심각도 분석
+검토 항목	판단
+DB 데이터 손상	확인되지 않음
+관리자 계정 무결성 위반	확인되지 않음
+v9 마이그레이션 결함	직접적인 연관성 확인되지 않음
+동시성 처리 지연	발생
+통합 테스트 안정성	개선 필요
+종합 심각도	Medium — 중간
+
+이번 TimeoutError는 관리자 비활성화 처리의 결과가 10초 이내에 반환되지 않았다는 의미다. 두 관리자 계정이 모두 비활성화되었다는 의미는 아니다.
+
+다만 마지막 활성 관리자 계정을 보호하는 중요한 테스트이므로 무시해서는 안 된다.
+
+2. 지금까지의 오류 발생 패턴
+개발 단계	실패 내용
+STEP 21 PART 4	관리자 동시 비활성화 오류
+STEP 20.15 Hotfix 1	SQLite BUSY
+STEP 20.15 Hotfix 2	Write Gate Timeout
+STEP 20.15 Hotfix 3	GC 격리 적용 후 통과
+STEP 22-A PART 1 최초	관리자 상호 비활성화 Timeout
+STEP 22-A PART 1 현재	관리자 자기 비활성화 Timeout
+
+앞선 카드 관리 테스트에서 발생한 문제와 유사하다. Tkinter 잔여 객체가 작업 스레드에서 GC에 의해 정리되면서 동시성 처리가 지연되는 현상을 가장 유력하게 의심하고 있다.
+
+그리고 로그상 977건은 관리자 계정 관리 모듈 단독 테스트가 아니라 관리자 GUI 통합 테스트의 실행 규모다. 실제 실행한 명령도 다시 확인할 필요가 있다.
+
+3. 권장 Hotfix
+tests/test_admin_account_management.py의 다음 두 테스트에 메인 스레드 GC 정리 처리를 적용하는 것을 권장한다.
+
+- test_two_admins_cross_disable_at_once_cannot_disable_both
+- test_two_admins_self_disable_at_once_only_one_succeeds
+
+import gc
+
+# 작업 스레드 생성 전 메인 스레드에서 GC 수행
+gc.collect()
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+    ...
+
+다음 항목은 변경하지 않는다.
+- 기존 10초 Timeout 제한
+- 동시성 검증 조건
+- 관리자 계정 보호 정책
+- AuthService 비즈니스 로직
+- SQLite 트랜잭션 및 Write Gate
+- v9 DB 스키마
+
+4. 결론
+현 단계에서 무작정 Timeout을 10초에서 30초로 늘리거나 인증 서비스 로직을 다시 수정할 필요는 없다.
+
+STEP 22-A PART 1 Test Isolation Hotfix를 작성하여 테스트 격리를 먼저 개선하고, 관리자 GUI 통합 테스트를 재검증하는 것이 합리적이다.
+
+패치 이후에도 동일한 문제가 발생한다면 그때는 실제 인증 서비스의 동시성 처리 경로까지 다시 분석해야 한다. 이번에는 반복 발생한 만큼 확실히 정리하고 PART 2로 넘어가는 것을 추천한다.
+
+
+STEP 22-A PART 1 — Test Isolation Hotfix
+
+1. 개선 사항
+수정 대상: tests/test_admin_account_management.py
+수정 항목	주요 내용
+import gc	GC 모듈 추가
+관리자 상호 비활성화 테스트	스레드 생성 전 GC 실행
+관리자 자기 비활성화 테스트	스레드 생성 전 GC 실행
+Tkinter 잔여 객체	메인 스레드에서 사전 정리
+Timeout	기존 10초 유지
+동시성 검증	기존 검증 조건 유지
+
+핵심 변경 코드:
+import gc
+
+두 동시성 테스트의 ThreadPoolExecutor 실행 직전에 다음 코드를 추가했다.
+# Collect remaining Tkinter objects on the main thread.
+gc.collect()
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+
+운영 프로그램의 서비스 로직, 인증 정책, SQLite 잠금 처리 및 DB 스키마는 변경하지 않았다.
+
+// 관리자 계정 관리 모듈 전체
+python -m unittest discover -s tests -p "test_admin_account_management.py" -v
+// 관리자 GUI 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+// 전체 프로젝트 회귀 테스트
+python -m unittest discover -s tests -v
+
+git commit -m "fix(tests): isolate Tkinter garbage collection before concurrent admin account tests"

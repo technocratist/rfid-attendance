@@ -4,6 +4,7 @@ from dataclasses import replace
 import sqlite3
 from uuid import uuid4
 
+from app.database.schema_versions import PROFILE_SCHEMA_VERSIONS, work_schedule_schema_complete
 from app.database.schema_versions import schema_version, profile_schema_complete, conditions_schema_complete, CONDITION_COLUMNS, SCHEDULE_COLUMNS, schedule_schema_complete, variable_schema_complete
 from app.infrastructure.system_clock import today_kst
 from app.models.audit import AuditActor
@@ -40,17 +41,18 @@ class EmploymentTermService:
     @contextmanager
     def _scope(self, *, write=False):
         with self._access.authorized_connection(write=write) as (conn, session):
-            if (session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in (4, 5, 6, 7, 8)
+            if (session.role not in (ADMIN, SUPER_ADMIN) or schema_version(conn) not in PROFILE_SCHEMA_VERSIONS
                     or not profile_schema_complete(conn)
                     or (schema_version(conn) >= 5 and not conditions_schema_complete(conn))
                     or (schema_version(conn) >= 6 and not schedule_schema_complete(conn))
-                    or (schema_version(conn) >= 7 and not variable_schema_complete(conn))):
+                    or (schema_version(conn) >= 7 and not variable_schema_complete(conn))
+                    or (schema_version(conn) >= 9 and not work_schedule_schema_complete(conn))):
                 raise EmploymentTermUnavailable("근로계약 관리에는 v4 이상 DB가 필요합니다.")
             try:
                 columns = {r[1] for r in conn.execute("PRAGMA table_info(employment_terms)")}
                 guards = {r[0] for r in conn.execute(
                     "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='employment_terms'")}
-                if not (set(EmploymentTerm.__dataclass_fields__) - {"variable_shifts"} - (CONDITION_COLUMNS if schema_version(conn) == 4 else set()) - (SCHEDULE_COLUMNS if schema_version(conn) < 6 else set())) <= columns or not {
+                if not (set(EmploymentTerm.__dataclass_fields__) - {"variable_shifts", "weekday_templates"} - (CONDITION_COLUMNS if schema_version(conn) == 4 else set()) - (SCHEDULE_COLUMNS if schema_version(conn) < 6 else set())) <= columns or not {
                     "employment_terms_overlap_insert", "employment_terms_overlap_update",
                 } <= guards:
                     raise EmploymentTermUnavailable("근로계약 DB 구조가 올바르지 않습니다.")
@@ -213,6 +215,8 @@ class EmploymentTermService:
             before, employee = self._existing(repo, branch, term_id)
             self._expect(before, expected)
             data = normalize_term(data)
+            if before.weekday_templates and not data.weekday_templates:
+                raise EmploymentTermStateError("요일별 시간표 계약은 STEP 22 전용 편집 기능으로 변경하세요.")
             validate_employee_period(employee, data)
             if before.as_input() == data:
                 return before
@@ -242,6 +246,8 @@ class EmploymentTermService:
             before, employee = self._existing(repo, branch, term_id)
             self._expect(before, expected)
             data = normalize_term(data)
+            if before.weekday_templates and not data.weekday_templates:
+                raise EmploymentTermStateError("요일별 시간표 계약은 STEP 22 전용 편집 기능으로 변경하세요.")
             validate_employee_period(employee, data)
             if data.effective_from <= before.effective_from:
                 raise EmploymentTermValidationError("effective_from", "새 계약 시작일은 기존 계약 시작일보다 늦어야 합니다.")

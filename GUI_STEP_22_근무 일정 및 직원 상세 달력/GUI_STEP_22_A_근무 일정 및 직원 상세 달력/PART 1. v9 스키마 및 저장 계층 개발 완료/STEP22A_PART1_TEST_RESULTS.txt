@@ -1,0 +1,52 @@
+STEP 22-A PART 1 — TEST RESULTS
+Environment: Linux, Python 3.13.5, SQLite 3.46.1.
+All tests use isolated temporary fixtures; no user DB was migrated.
+
+New storage/migration tests (final module):
+11 tests OK, 0 skipped (final code; includes v8 variable shift data preservation,
+audit rollback, v9 card assignment + real AttendanceService check-in/out,
+dashboard, backup and schema completeness).
+New scale benchmark: 1 test OK, 0 skipped (unchanged benchmark; separate run).
+Total new tests: 12 passed.
+
+Benchmark:
+  Employees: 60
+  Year: 2026; evenly sampled 240 weekdays per employee
+  attendance_records: 14,400
+  attendance_events: 14,400
+  attendance_event_reviews: 14,400
+  December records: 1,260
+  Query: real STEP 21 AttendanceQueryRepository.page, all pages (size 500)
+         and complete per-page aggregate summaries.
+  v8 before ix_event_reviews_record: 64.901 s
+  v9 after ix_event_reviews_record:   0.253 s
+  Exact ordered row comparison: PASS
+  Exact aggregate comparison: PASS
+  EXPLAIN QUERY PLAN selected ix_event_reviews_record: PASS
+  v9 <= 2 seconds: PASS
+  Results are measured in this test environment; Windows/hardware not benchmarked.
+
+Existing project regression (six isolated module groups, excluding new tests):
+  Group 0: 243 tests, 28 skipped, passed.
+  Group 1: 241 tests, 21 skipped, initially 1 error (v1 audit schema test).
+  Group 2: 244 tests, 28 skipped, passed.
+  Group 3: 244 tests, 19 skipped, passed.
+  Group 4: 243 tests, 26 skipped, passed.
+  Group 5: 243 tests, 27 skipped, passed.
+  Initial total: 1458 tests, 149 skipped, 1 error.
+  Fix: separate v9-only audit target registry from v1-compatible targets.
+  Re-run: all 23 test_audit_service tests + new substitution audit test passed.
+  Final 11 new migration/storage tests rerun successfully.
+  Existing tests including targeted fix: 1309 passed, 149 skipped, 0 outstanding
+  failures. This is a combined result of the initial full run and targeted
+  rerun; the entire 1458-test suite was not restarted after the correction.
+  Combined old + new: 1470 distinct tests, 1321 passed, 149 skipped,
+  0 outstanding errors/failures.
+  GUI/display- and platform-dependent skipped tests must be run on Windows.
+  Hardware USB HID, Windows PyInstaller EXE, startup and actual user DB
+  migration have NOT been executed here.
+
+Windows tests:
+python -m unittest discover -s tests -p "test_admin_work_schedule_storage.py" -v
+python -m scripts.run_admin_gui_tests --require-gui
+python -m unittest discover -s tests -v

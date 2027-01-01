@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from app.models.employee import Employee
 from app.models.variable_schedule import VariableShift
+from app.models.work_schedule import WeekdayTemplate
 
 SCHEDULE_TYPES = frozenset({"FIXED", "VARIABLE"})
 
@@ -31,6 +32,7 @@ class EmploymentTermInput:
     break_start_minute: int | None = None
     break_end_minute: int | None = None
     variable_shifts: tuple[VariableShift, ...] = ()
+    weekday_templates: tuple[WeekdayTemplate, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,7 @@ class EmploymentTerm:
     break_start_minute: int | None = None
     break_end_minute: int | None = None
     variable_shifts: tuple[VariableShift, ...] = ()
+    weekday_templates: tuple[WeekdayTemplate, ...] = ()
 
     @property
     def daily_net_seconds(self):
@@ -68,6 +71,17 @@ class EmploymentTerm:
     @property
     def has_schedule_details(self):
         return self.work_weekday_mask is not None
+
+    @property
+    def effective_weekday_templates(self):
+        """Explicit v9 pattern, or a lossless view of the v6 uniform fields."""
+        if self.weekday_templates:
+            return self.weekday_templates
+        if self.has_schedule_details and self.recurring_pattern_enabled:
+            return tuple(WeekdayTemplate(i,self.work_start_minute,self.work_end_minute,
+                       self.break_start_minute,self.break_end_minute)
+                       for i in range(7) if self.work_weekday_mask & (1<<i))
+        return ()
 
     @property
     def recurring_pattern_enabled(self):

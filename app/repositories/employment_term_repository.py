@@ -1,17 +1,21 @@
 """Branch-scoped employment_terms persistence. No commits or auth bypasses.
 
-The repository accepts v4 through v7 connections. The caller owns authentication and
+The repository accepts v4 through v9 connections. The caller owns authentication and
 the transaction. Reads include deleted employees' terms for historical
 consumers; writes always require a visible employee.
 """
 from app.database.schema_versions import schema_version, CONDITION_COLUMNS, SCHEDULE_COLUMNS
 from app.models.variable_schedule import VariableShift, VARIABLE_SHIFT_FIELDS
+from app.models.work_schedule import WeekdayTemplate, WEEKDAY_TEMPLATE_FIELDS
+from app.services.weekday_template_policy import normalize_weekday_templates
+from contextlib import contextmanager
+from uuid import uuid4
 from app.models.employment_term import (
     EmploymentTerm, EmploymentTermPage, EmploymentTermConflict,
     EmploymentTermNotFound, EmploymentTermUnavailable,
 )
 
-_FIELDS = tuple(f for f in EmploymentTerm.__dataclass_fields__ if f != "variable_shifts")
+_FIELDS = tuple(f for f in EmploymentTerm.__dataclass_fields__ if f not in ("variable_shifts","weekday_templates"))
 _INPUT_FIELDS = tuple(f for f in _FIELDS if f not in ("term_id", "employee_id", "created_at"))
 
 _SCOPE = " WHERE e.branch_id=?"
@@ -23,13 +27,30 @@ class EmploymentTermRepository:
         self.conn = conn
         version = schema_version(conn)
         self._variable = version >= 7
+        self._weekday = version >= 9
         fields = tuple(f for f in _FIELDS
                        if (version >= 5 or f not in CONDITION_COLUMNS)
                        and (version >= 6 or f not in SCHEDULE_COLUMNS))
         self._select = "SELECT " + ",".join("t." + f for f in fields) + " FROM employment_terms t JOIN employees e ON e.employee_id=t.employee_id"
         self._input_fields = tuple(f for f in _INPUT_FIELDS if f in fields)
 
+    @contextmanager
+    def _savepoint(self):
+        # Parent+child writes are atomic even if an outer caller catches an error.
+        name="term_"+uuid4().hex
+        self.conn.execute(f"SAVEPOINT {name}")
+        try:
+            yield
+        except BaseException:
+            self.conn.execute(f"ROLLBACK TO {name}")
+            raise
+        finally:
+            self.conn.execute(f"RELEASE {name}")
+
     def _check_data_version(self, data):
+        if data.weekday_templates and not self._weekday:
+            raise EmploymentTermUnavailable("요일별 시간표에는 v9 DB 마이그레이션이 필요합니다.")
+        normalize_weekday_templates(data)
         if data.variable_shifts and not self._variable:
             raise EmploymentTermUnavailable("날짜별 근무 일정 저장에는 v7 DB 마이그레이션이 필요합니다.")
         if "work_weekday_mask" not in self._input_fields and any(
@@ -49,7 +70,33 @@ class EmploymentTermRepository:
             shifts = tuple(VariableShift(*r) for r in self.conn.execute(
                 "SELECT " + ",".join(VARIABLE_SHIFT_FIELDS) + " FROM employment_variable_shifts WHERE term_id=? ORDER BY work_date",
                 (row["term_id"],)))
-        return EmploymentTerm(**dict(row), variable_shifts=shifts)
+        templates = self._weekday_rows((row["term_id"],)).get(row["term_id"], ())
+        return EmploymentTerm(**dict(row), variable_shifts=shifts,weekday_templates=templates)
+
+    def _weekday_rows(self, term_ids):
+        result={}
+        if self._weekday and term_ids:
+            placeholders=",".join("?" for _ in term_ids)
+            fields=",".join(WEEKDAY_TEMPLATE_FIELDS)
+            for row in self.conn.execute(f"SELECT term_id,{fields} FROM work_schedule_templates "
+                    f"WHERE term_id IN ({placeholders}) ORDER BY term_id,weekday",tuple(term_ids)):
+                result.setdefault(row["term_id"],[]).append(WeekdayTemplate(*(row[f] for f in WEEKDAY_TEMPLATE_FIELDS)))
+        return {k:tuple(v) for k,v in result.items()}
+
+    def _insert_weekdays(self, term_id, data):
+        if self._weekday and data.weekday_templates:
+            self.conn.executemany("INSERT INTO work_schedule_templates(term_id,"+
+                    ",".join(WEEKDAY_TEMPLATE_FIELDS)+") VALUES(?,?,?,?,?,?)",
+                    ((term_id,*(getattr(t,k) for k in WEEKDAY_TEMPLATE_FIELDS)) for t in normalize_weekday_templates(data)))
+
+    def weekday_templates(self, branch_id, term_id):
+        """Effective template view, None for inaccessible/missing contract."""
+        term=self.get(branch_id,term_id)
+        return None if term is None else term.effective_weekday_templates
+
+    def template_history(self, branch_id, employee_id, *, limit=100, offset=0):
+        """Historical pattern versions use the parent term's exclusive dates."""
+        return self.history(branch_id,employee_id,limit=limit,offset=offset)
 
     def _insert_shifts(self, term_id, shifts):
         if self._variable and shifts:
@@ -123,7 +170,9 @@ class EmploymentTermRepository:
                 tuple(by_term),
             ):
                 by_term[row["term_id"]].append(VariableShift(*(row[f] for f in VARIABLE_SHIFT_FIELDS)))
-        terms = {employee_id: EmploymentTerm(**dict(row), variable_shifts=tuple(by_term[row["term_id"]]))
+        templates=self._weekday_rows(tuple(by_term))
+        terms = {employee_id: EmploymentTerm(**dict(row), variable_shifts=tuple(by_term[row["term_id"]]),
+                    weekday_templates=templates.get(row["term_id"],()))
                  for employee_id, row in matches.items()}
         return terms, frozenset(ambiguous)
 
@@ -152,6 +201,10 @@ class EmploymentTermRepository:
 
     def insert(self, branch_id, employee_id, term_id, data):
         self._require_write()
+        with self._savepoint():
+            return self._insert(branch_id,employee_id,term_id,data)
+
+    def _insert(self, branch_id, employee_id, term_id, data):
         self._check_data_version(data)
         # Scope is enforced in the INSERT itself, not only in the service.
         cursor = self.conn.execute("INSERT INTO employment_terms(term_id,employee_id,"
@@ -162,10 +215,15 @@ class EmploymentTermRepository:
         if cursor.rowcount != 1:
             raise EmploymentTermNotFound()
         self._insert_shifts(term_id, data.variable_shifts)
+        self._insert_weekdays(term_id,data)
         return self.get(branch_id, term_id)
 
     def update(self, branch_id, term_id, data, *, expected):
         self._require_write()
+        with self._savepoint():
+            return self._update(branch_id,term_id,data,expected=expected)
+
+    def _update(self, branch_id, term_id, data, *, expected):
         self._check_data_version(data)
         # No revision column: compare the complete immutable snapshot
         # under the same write transaction before applying an update.
@@ -177,6 +235,8 @@ class EmploymentTermRepository:
         if not self.conn.execute("SELECT 1 FROM employees WHERE employee_id=? AND branch_id=? AND deleted_at IS NULL",
                                  (before.employee_id,branch_id)).fetchone():
             raise EmploymentTermNotFound()
+        if self._weekday:
+            self.conn.execute("DELETE FROM work_schedule_templates WHERE term_id=?", (term_id,))
         if self._variable:
             # Verified branch scope and immutable snapshot; delete child rows
             # first to allow tightening parent date range/type, then reinsert.
@@ -190,4 +250,5 @@ class EmploymentTermRepository:
         if cursor.rowcount != 1:
             raise EmploymentTermNotFound()
         self._insert_shifts(term_id, data.variable_shifts)
+        self._insert_weekdays(term_id,data)
         return self.get(branch_id, term_id)

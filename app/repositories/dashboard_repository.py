@@ -1,4 +1,5 @@
 """Read-only branch-scoped aggregate query; no DDL, changes, or commits."""
+from app.database.schema_versions import PROFILE_SCHEMA_VERSIONS
 from app.database.schema_versions import schema_version
 from app.models.dashboard import DashboardSummary, kst_day_bounds
 
@@ -14,7 +15,7 @@ class DashboardRepository:
         # Each subquery is correlated only to the authenticated branch.
         # DISTINCT is intentional: multiple shifts on the same civil day count
         # one employee, including checkouts from yesterday's overnight shift.
-        visible = " AND e.deleted_at IS NULL" if schema_version(self.conn) in (4, 5, 6, 7, 8) else ""
+        visible = " AND e.deleted_at IS NULL" if schema_version(self.conn) in PROFILE_SCHEMA_VERSIONS else ""
         row = self.conn.execute(f"""
             SELECT b.branch_code, b.name,
               (SELECT count(*) FROM employees e

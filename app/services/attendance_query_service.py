@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from dataclasses import fields
 import sqlite3
 
+from app.database.schema_versions import ATTENDANCE_QUERY_SCHEMA_VERSIONS
 from app.database.schema_versions import schema_version, supports_attendance_schema
 from app.infrastructure.system_clock import capture_clock, local_datetime
 from app.models.auth import ADMIN, SUPER_ADMIN, SessionRequired
@@ -71,8 +72,8 @@ class AttendanceQueryService:
             if session.role not in (ADMIN,SUPER_ADMIN):
                 raise AttendanceQueryPermissionDenied()
             try:
-                if schema_version(conn)!=8 or not supports_attendance_schema(conn):
-                    raise AttendanceQueryUnavailable("출퇴근 조회에는 SQLite v8 스키마가 필요합니다.")
+                if schema_version(conn) not in ATTENDANCE_QUERY_SCHEMA_VERSIONS or not supports_attendance_schema(conn):
+                    raise AttendanceQueryUnavailable("출퇴근 조회에는 SQLite v8 이상 스키마가 필요합니다.")
                 branch = conn.execute("SELECT timezone FROM branches WHERE branch_id=?",
                                       (session.branch_id,)).fetchone()
                 if branch is None or branch[0]!="Asia/Seoul":

@@ -1,0 +1,234 @@
+STEP 22-A PART 1. v9 스키마 및 저장 계층 개발 완료
+기존 STEP 20.15의 HOTFIX 3 및 STEP 21 PART 4.1까지 반영된 프로젝트를 기반으로 개발했습니다.
+
+1. 주요 개발 내용
+STEP	세부 개발 항목	구현 내용	상태
+22.1-A	v9 스키마 확장	요일별 시간표, 대타근무 연결, 예정 근무 일정 확장, 인덱스 추가	완료
+22.1-B	마이그레이션	v8 사전 백업, 무결성 검사, 트랜잭션 및 롤백	완료
+22.1-C	버전 검사 수정	v9 호환성 및 필수 DB 객체 검증	완료
+22.2-A	요일 시간표 Repository	계약별 시간표 저장·조회 및 이력 관리, 감사 로그 연동	완료
+22.2-B	WorkSchedule Repository	일정 등록·조회·수정·취소 및 시간 충돌 검사	완료
+22.T-A	저장 계층 테스트	데이터 보존, 롤백, 중복 차단, 성능 및 기존 기능 검증	완료
+이번 단계에서는 데이터베이스와 저장 계층을 완성하고, 근무 일정 자동 생성 Service와 GUI는 다음 단계에서 개발합니다.
+
+2. SQLite v9 스키마 변경 사항
+2.1. work_schedule_templates 테이블 신규 작성
+직원별 근로계약에 연결되는 요일별 정상 근무 패턴을 저장합니다.
+
+컬럼	자료형	설명
+term_id	TEXT	근로계약 UUID
+weekday	INTEGER	월요일 0 ~ 일요일 6
+work_start_minute	INTEGER	출근 예정 시각
+work_end_minute	INTEGER	퇴근 예정 시각
+break_start_minute	INTEGER	휴게 시작 시각
+break_end_minute	INTEGER	휴게 종료 시각
+
+예를 들어, 다음과 같이 요일마다 다른 근무시간을 저장할 수 있습니다.
+
+정상 근무 요일	출근	퇴근	휴게시간	순근로시간
+월요일	18:00	23:30	20:00~20:30	5시간
+목요일	14:00	22:00	18:00~19:00	7시간
+금요일	19:00	익일 03:00	23:00~23:30	7시간 30분
+합계			2시간	19시간 30분
+
+직원 정보 및 적용 기간은 기존 employment_terms 테이블을 참조하므로 중복 저장하지 않습니다.
+
+2.2. work_schedules 테이블 확장
+기존 테이블에 다음 컬럼을 추가했습니다.
+
+추가 컬럼	용도
+term_id	근무 일정의 근거가 되는 근로계약
+source	근무 일정 생성 출처
+break_start_at	예정 휴게 시작 시각
+break_end_at	예정 휴게 종료 시각
+revision	일정 변경 버전 관리
+
+일정 생성 출처는 다음과 같이 구분합니다.
+
+값	설명
+LEGACY	기존 v8에서 보존된 일정
+GENERATED	근로계약을 기반으로 자동 생성하는 일정
+MANUAL	관리자가 직접 등록하는 일정
+
+기존 일정은 삭제하거나 재생성하지 않고 그대로 보존합니다.
+
+2.3. work_schedule_substitutions 테이블 신규 작성
+향후 STEP 22-C 대타근무 관리에 사용할 저장 구조를 마련했습니다.
+
+컬럼	설명
+substitution_id	대타근무 관계 UUID
+original_schedule_id	원래 근무자의 일정
+replacement_schedule_id	대타근무자의 일정
+status	활성·취소 상태
+reason	대타근무 사유
+created_at	등록 시각
+created_by	등록 관리자
+cancelled_at	취소 시각
+cancelled_by	취소 관리자
+
+대타근무 등록 GUI와 업무 처리 Service는 STEP 22-C에서 구현합니다.
+
+2.4. 데이터 구조
+
+근로계약, 반복 근무 패턴, 날짜별 예정 일정, 실제 RFID 출퇴근 기록을 분리하는 설계를 유지했습니다.
+
+3. 출퇴근 조회 성능 개선
+기존 STEP 21 출퇴근 조회 시 검토 이력 검색에 사용할 인덱스를 추가했습니다.
+CREATE INDEX ix_event_reviews_record
+ON attendance_event_reviews(record_id);
+
+성능 테스트 조건
+항목	데이터 규모
+직원	60명
+직원별 연간 근무일	240일
+출퇴근 기록	14,400건
+RFID 이벤트	14,400건
+출퇴근 검토 이력	14,400건
+월별 조회 대상	1,260건
+
+4. WorkSchedule Repository 작성
+WorkScheduleRepository를 신규 작성했습니다.
+메서드	주요 기능
+get()	특정 근무 일정 조회
+search()	직원·기간·상태·계약별 일정 조회
+conflicts()	실제 근무시간 구간 충돌 검사
+insert()	신규 일정 등록
+update()	기존 일정 수정
+cancel()	일정 취소 및 이력 보존
+link_substitution()	대타근무 연결
+get_substitution()	대타근무 연결 상세 조회
+substitutions()	대타근무 연결 이력 조회
+cancel_substitution()	대타근무 연결 취소
+
+주요 데이터 보호 정책
+- 동일 직원의 중복 근무 일정 등록 차단
+- 자정 교차 근무의 시간 충돌 검사
+- 근무시간 범위를 벗어난 휴게시간 차단
+- 근로계약 적용 기간 외 일정 등록 차단
+- 다른 직원의 근로계약 연결 차단
+- 이미 변경된 일정의 중복 수정 방지
+- 취소된 일정의 수정 및 물리적 삭제 차단
+- 활성 대타근무 연결의 임의 변경 차단
+- Repository와 DB 제약 조건을 통한 이중 검증
+
+확정 근태 및 확정 급여에 따른 일정 변경 제한 정책은 PART 2에서 추가합니다.
+
+5. 기존 데이터 보존 정책
+기존 데이터	마이그레이션 처리
+관리자 계정 및 비밀번호	유지
+직원 정보	유지
+RFID 카드 및 할당 정보	유지
+출퇴근 기록 및 이벤트	유지
+기존 고정근무 계약	유지
+기존 변동근무 달력 데이터	유지
+기존 휴게시간	유지
+감사 로그	유지
+기존 예정 근무 일정	유지
+
+기존 v6 고정근무 시간표와 v7 변동근무 달력 데이터를 그대로 활용할 수 있도록 구성했습니다.
+
+마이그레이션 과정에서 기존 데이터를 임의로 수정하거나 날짜별 근무 일정을 자동 생성하지 않습니다.
+
+6. 프로젝트 변경 사항
+RFID_Attendance_Agent/
+├── app/
+│   ├── database/
+│   │   ├── schema_v9.sql                  # 신규
+│   │   ├── work_schedule_schema.py        # 신규
+│   │   ├── work_schedule_migration.py     # 신규
+│   │   ├── schema_versions.py             # 수정
+│   │   └── admin_roles_migration.py       # 수정
+│   ├── models/
+│   │   ├── work_schedule.py               # 신규
+│   │   └── employment_term.py             # 수정
+│   ├── repositories/
+│   │   ├── work_schedule_repository.py    # 신규
+│   │   ├── employment_term_repository.py  # 수정
+│   │   ├── audit_repository.py            # 수정
+│   │   ├── dashboard_repository.py        # 수정
+│   │   └── employee_repository.py         # 수정
+│   └── services/
+│       ├── weekday_template_policy.py     # 신규
+│       ├── employment_term_policy.py      # 수정
+│       ├── employment_term_service.py     # 수정
+│       ├── attendance_query_service.py    # 수정
+│       ├── employee_service.py            # 수정
+│       └── rfid_card_service.py            # 수정
+├── scripts/
+│   └── migrate_work_schedules.py          # 신규
+├── tests/
+│   ├── test_admin_work_schedule_storage.py # 신규
+│   └── test_admin_integration.py           # 수정
+├── STEP22A_PART1_README.md
+└── STEP22A_PART1_TEST_RESULTS.txt
+
+7. DB 마이그레이션 및 적용 방법
+STEP 1. 실행 중인 프로그램 종료
+마이그레이션 전에 다음 프로그램을 모두 정상 종료합니다.
+- 관리자 GUI
+- 직원용 CLI
+- 직원용 GUI
+- 자동 재실행 Supervisor
+- DBeaver 등 SQLite 연결 프로그램
+
+// 개발용 DB 마이그레이션 사전 검사
+python -m scripts.migrate_work_schedules --db data/attendance_dev_test.db --check
+MIGRATION_CHECK_OK schema=8 schedules=0 (no migration)
+
+// v9 마이그레이션
+python -m scripts.migrate_work_schedules --db data/attendance_dev_test.db --apply 하니까 MIGRATION_ERROR: DB 상태·잠금·파일 권한을 확인하세요. 생성된 백업은 보존됩니다. 뜬다?
+
+// 잘 됬니
+python -m scripts.migrate_work_schedules --db data/attendance_dev_test.db --check
+MIGRATION_CHECK_OK schema=9 schedules=0 (no migration)
+
+// 22-A PART 1 전용 테스트
+python -m unittest discover -s tests -p "test_admin_work_schedule_storage.py" -v
+// 관리자 GUI 통합 테스트
+python -m scripts.run_admin_gui_tests --require-gui
+
+FAIL
+
+// 관리자 계정 동시성 테스트
+python -m unittest discover -s tests -p "tet_admin_account_management.py" -k 
+//  관리자 GUI 화면 전환 및 크기 조절 테스트
+test_two_admins_cross_disable_at_once_cannot_disable_both -v
+python -m unittest discover -s tests -p "test_admin_integration.py" -k test_operational_home_system_resize_and_footer -v
+// 관리자 계정 관리 모듈 전체
+python -m unittest discover -s tests -p "test_admin_account_management.py" -v
+FAIL
+// 전체 프로젝트 회귀 테스트
+python -m unittest discover -s tests -v
+
+// 수동 테스트
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+번호	테스트 항목	기대 결과
+01	v8 → v9 마이그레이션	정상 완료
+02	마이그레이션 백업 확인	기존 v8 백업 생성
+03	관리자 로그인	정상 로그인
+04	기존 직원 명부 조회	기존 데이터 유지
+05	기존 근로계약 조회	기존 계약 유지
+06	고정근무 계약 신규 등록	정상 저장
+07	변동근무 계약 신규 등록	정상 저장
+08	근로계약 변경·갱신	정상 처리
+09	RFID 카드 관리	기존 기능 유지
+10	출퇴근 기록 조회	정상 조회
+11	출퇴근 기록 실시간 갱신	기존 기능 유지
+12	감사 로그 조회	정상 조회
+13	DB 스키마 버전 표시	v9 표시
+
+git commit -m "feat(schedule): add v9 schedule schema, transactional migration and repositories" -m "- Introduce per-weekday work schedule templates
+- Extend work schedules with contract references and revision tracking
+- Add substitution schedule relationship management
+- Implement transactional SQLite v8 to v9 migration
+- Preserve existing employment and attendance data
+- Add schedule overlap and integrity constraints
+- Extend employment term and audit repositories
+- Optimize attendance review queries with a database index
+- Centralize schema version compatibility checks
+- Add migration, repository and performance regression tests"
+
+// 운영용 DB도 업데이트 해야하는데 운영용은 22-A 전체 개발 완료 후 업데이트 하자.
+// 기존 v8까지만 지원하는 직원용 CLI·GUI EXE와의 버전 호환성을 고려해야 하기 때문입니다.
+python -m scripts.migrate_work_schedules --db data/attendance.db --check
+python -m scripts.migrate_work_schedules --db data/attendance.db --apply

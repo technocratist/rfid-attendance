@@ -9,7 +9,9 @@ from uuid import uuid4
 
 from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 from app.models.variable_schedule import VARIABLE_SHIFT_FIELDS
+from app.models.work_schedule import WEEKDAY_TEMPLATE_FIELDS
 from app.models.audit import AuditActor, AuditLog
+from app.database.schema_versions import EMPLOYEE_SCHEMA_VERSIONS, PROFILE_SCHEMA_VERSIONS
 from app.database.schema_versions import schema_version, ROLE_SCHEMA_VERSIONS
 
 
@@ -52,6 +54,10 @@ TARGETS = {
     "admin_users": spec("admin_id", "is_active", "username display_name password_hash", scope="NULL"),
     "branches": spec("branch_id", "branch_code timezone currency", "name"),
 }
+V9_TARGETS = {
+    "work_schedule_substitutions": spec("substitution_id", "original_schedule_id replacement_schedule_id status created_at created_by cancelled_at cancelled_by", "reason",
+        "JOIN work_schedules s ON s.schedule_id=t.original_schedule_id JOIN employees p ON p.employee_id=s.employee_id", "p.branch_id"),
+}
 NUMERIC_SETTINGS = {"duplicate_window_seconds", "review_session_max_seconds", "backup_retention_days"}
 OTHER_SETTINGS = {"timezone", "sync_enabled"}
 CLOCK_REASONS = {"CLOCK_REVERSED", "CLOCK_REVERSED_DB", "CLOCK_DRIFT", "MONOTONIC_REVERSED", "BEFORE_PREVIOUS_END"}
@@ -78,14 +84,16 @@ class AuditRepository:
         if table == "app_settings":
             return self._setting_snapshot(branch_id, target_id)
         rule = TARGETS.get(table)
+        if rule is None and schema_version(self.conn)>=9:
+            rule = V9_TARGETS.get(table)
         if rule is None:
             raise ValueError("Unsupported audit target table")
         if table == "admin_users" and schema_version(self.conn) in ROLE_SCHEMA_VERSIONS:
             rule = spec("admin_id", "is_active role deleted_at deleted_by",
                         "username display_name password_hash", scope="NULL")
-        if table == "employees" and schema_version(self.conn) in (3, 4, 5, 6, 7, 8):
+        if table == "employees" and schema_version(self.conn) in EMPLOYEE_SCHEMA_VERSIONS:
             rule = spec("employee_id", "hired_on resigned_on status", "employee_code name phone position")
-            if schema_version(self.conn) in (4, 5, 6, 7, 8):
+            if schema_version(self.conn) in PROFILE_SCHEMA_VERSIONS:
                 rule = spec("employee_id", "hired_on resigned_on status workplace_code deleted_at deleted_by",
                             "employee_code name phone position")
         if table == "employment_terms" and schema_version(self.conn) >= 5:
@@ -93,6 +101,8 @@ class AuditRepository:
                               rule.private, rule.join, rule.scope)
         if table == "employment_terms" and schema_version(self.conn) >= 6:
             rule = TargetSpec(rule.pk, rule.fields + SCHEDULE_DETAIL_FIELDS, rule.private, rule.join, rule.scope)
+        if table == "work_schedules" and schema_version(self.conn) >= 9:
+            rule = TargetSpec(rule.pk,rule.fields+("term_id","source","break_start_at","break_end_at","revision"),rule.private,rule.join,rule.scope)
         cols = rule.fields + rule.private
         select = ", ".join("t." + field for field in cols)
         # rule, table and field names are all from the static registry above.
@@ -109,6 +119,9 @@ class AuditRepository:
             public["variable_shifts"] = [dict(r) for r in self.conn.execute(
                 "SELECT " + ",".join(VARIABLE_SHIFT_FIELDS) + " FROM employment_variable_shifts WHERE term_id=? ORDER BY work_date",
                 (target_id,))]
+        if table == "employment_terms" and schema_version(self.conn) >= 9:
+            public["weekday_templates"] = [dict(r) for r in self.conn.execute(
+                "SELECT " + ",".join(WEEKDAY_TEMPLATE_FIELDS) + " FROM work_schedule_templates WHERE term_id=? ORDER BY weekday", (target_id,))]
         return Snapshot(public, {k: row[k] for k in rule.private})
 
     def _setting_snapshot(self, branch_id, key):
