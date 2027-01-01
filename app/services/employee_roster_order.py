@@ -28,6 +28,13 @@ def sort_value(item, key):
     if t is None:
         return None
     confirmed = t.conditions_confirmed == 1
+    templates=t.effective_weekday_templates
+    work=tuple((x.weekday,x.work_start_minute,x.work_end_minute) for x in templates) or None
+    breaks=tuple((x.weekday,x.break_start_minute,x.break_end_minute) for x in templates
+                 if x.break_start_minute is not None) or None
+    # Per-day durations have no single scalar; sort by the tuple in weekday order.
+    daily=tuple(x.net_seconds for x in templates) if templates else (
+        (t.daily_net_seconds,) if t.daily_net_seconds is not None else None)
     return {
         "wage": t.hourly_wage_krw,
         "contract_start": t.effective_from,
@@ -35,9 +42,9 @@ def sort_value(item, key):
         "contract_end": t.effective_to,
         "schedule_type": {"FIXED": "고정근무", "VARIABLE": "변동근무"}.get(t.schedule_type) if confirmed else None,
         "weekly": t.weekly_contract_seconds if t.weekly_conditions_ready else None,
-        "work_hours": (t.work_start_minute, t.work_end_minute) if t.has_schedule_details else None,
-        "break_hours": (t.break_start_minute, t.break_end_minute) if t.break_start_minute is not None else None,
-        "daily": t.daily_net_seconds if confirmed else None,
+        "work_hours": work,
+        "break_hours": breaks,
+        "daily": daily if confirmed else None,
     }[key]
 
 

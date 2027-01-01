@@ -8,6 +8,7 @@ from app.models.work_schedule import WorkScheduleConflict,WorkScheduleNotFound,W
 from app.repositories.employee_repository import EmployeeRepository
 from app.services.admin_session_access import AdminSessionAccess
 from app.services.schedule_sync_policy import ScheduleSyncPolicy
+from app.services.schedule_generation_policy import date_range
 
 class ScheduleGenerationService:
     def __init__(self,access):
@@ -34,6 +35,25 @@ class ScheduleGenerationService:
         if employee is None:
             raise WorkScheduleNotFound("직원을 찾을 수 없습니다.")
         return employee
+
+    def targets(self,start_date,end_date):
+        """All visible employees whose employment dates intersect the requested period.
+        The caller previews/applies each independently; never trusts a GUI branch ID.
+        """
+        with self._scope() as (sync,repo,session):
+            date_range(start_date,end_date)
+            # Stable read transaction and complete pagination including former staff
+            # if the requested range actually intersects employment.
+            results=[]
+            offset=0
+            while True:
+                page=repo.search(session.branch_id,limit=500,offset=offset)
+                results.extend((e.employee_id,e.employee_code,e.name) for e in page.items
+                    if e.hired_on<=end_date and (e.resigned_on is None or e.resigned_on>=start_date))
+                offset+=len(page.items)
+                if offset>=page.total or not page.items:
+                    break
+            return tuple(results)
 
     def preview(self,employee_id,start_date,end_date):
         with self._scope() as (sync,repo,session):

@@ -80,6 +80,12 @@ class AdminApplication(tk.Frame):
                 authorize=self._require_access, term_operation=self.employment_term_operation,
                 audit_loader=self.refresh_audit if session.role == SUPER_ADMIN and "audit" not in overrides else None,
                 authorize_audit=self.authorize_audit_detail if session.role == SUPER_ADMIN and "audit" not in overrides else None)
+        self._schedule_service = None
+        if context is not None and session.role is not None and "schedules" not in overrides:
+            from app.services.schedule_generation_service import ScheduleGenerationService
+            self._schedule_service = ScheduleGenerationService(self.session_access)
+            self._factories["schedules"] = partial(self._factories["schedules"],
+                operation=self.schedule_operation, authorize=self._require_access)
         self._card_service = None
         if context is not None and session.role is not None:
             from app.services.rfid_card_service import RfidCardService
@@ -310,13 +316,27 @@ class AdminApplication(tk.Frame):
         """Session-bound contract operations for STEP 19.10/11."""
         self._require_access()
         if self._employment_term_service is None or method not in (
-                "overview", "roster", "register", "update", "change", "renew"):
+                "overview", "roster", "register", "update", "change", "renew",
+                "preview_register", "preview_update", "preview_change", "preview_renew"):
             raise SessionRequired("근로계약 관리 기능에 접근할 수 없습니다.")
         call = lambda: getattr(self._employment_term_service, method)(*args, **kwargs)
         if method in ("register", "update", "change", "renew"):
             try:
                 # Do not re-read session state after a committed mutation and
                 # mistakenly report it as failed. The service validates at commit.
+                return call()
+            except AuthError as exc:
+                self._deny_access(exc)
+                raise
+        return self._load_protected(call)
+
+    def schedule_operation(self, method, *args, **kwargs):
+        self._require_access()
+        if self._schedule_service is None or method not in ("targets","preview","apply"):
+            raise SessionRequired("근무 일정 관리 기능에 접근할 수 없습니다.")
+        call=lambda:getattr(self._schedule_service,method)(*args,**kwargs)
+        if method=="apply":
+            try:
                 return call()
             except AuthError as exc:
                 self._deny_access(exc)

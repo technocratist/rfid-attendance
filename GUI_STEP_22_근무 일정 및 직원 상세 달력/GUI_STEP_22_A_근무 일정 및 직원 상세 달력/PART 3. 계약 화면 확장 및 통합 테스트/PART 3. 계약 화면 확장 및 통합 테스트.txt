@@ -144,7 +144,6 @@ git commit -m "feat(schedule): integrate weekday contract editor and schedule ge
 -m "Preserve protected schedules and integrate contract history with audit logs" `
 -m "Add schedule GUI integration and regression tests"
 
-
 // 운영 DB v9로 업데이트
 python -m scripts.migrate_work_schedules --db data/attendance.db --check
 python -m scripts.migrate_work_schedules --db data/attendance.db --apply

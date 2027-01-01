@@ -334,8 +334,7 @@ class RealContractGuiTests(Fixture):
         self.assertEqual(self.query("SELECT effective_to FROM employment_terms"),[(None,)])
         self.assertIn("없음",view.summary.cget("text"))
         term_id,=view.table.tree.get_children()
-        self.assertEqual(view.table.tree.item(term_id,"values")[-1],"시작 예정")
-
+        self.assertEqual(view.table.tree.set(term_id, "status"), "시작 예정")
     def test_cancel_overlap_and_conflict(self):
         app,_,view=self.open_contracts()
         self.fill_new(view)

@@ -23,7 +23,8 @@ from app.services.audit_service import AuditService
 
 CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관리자 계정",
               "employees": "직원 관리", "employment_terms": "근로계약 관리",
-              "rfid_cards": "RFID 카드 관리", "card_assignments": "RFID 카드 할당"}
+              "rfid_cards": "RFID 카드 관리", "card_assignments": "RFID 카드 할당",
+              "work_schedules": "근무 일정 관리"}
 EVENTS = {
     "LOGIN_SUCCESS": ("로그인 성공", "success"),
     "LOGIN_FAILED": ("로그인 실패", "failure"),
@@ -86,7 +87,7 @@ TERM_REASONS = {s: s for s in (
     "근로계약 조건 변경 (이전 계약 종료)", "근로계약 갱신", "근로계약 갱신 (이전 계약 종료)",
 )}
 TERM_FIELD_LABELS = {
-    "variable_shifts": "날짜별 예정 근무",
+    "variable_shifts": "날짜별 예정 근무", "weekday_templates": "요일별 시간표",
     "effective_from": "적용 시작일", "effective_to": "적용 종료일 (미포함)",
     "hourly_wage_krw": "계약 시급", "schedule_type": "근무 유형",
     "weekly_contract_seconds": "주 순근로시간", "weekly_contract_days": "주 소정근로일수",
@@ -329,6 +330,16 @@ def _term_snapshot(raw):
     for key in ("work_start_minute","work_end_minute","break_start_minute","break_end_minute"):
         if key in obj:
             fields.append(TERM_FIELD_LABELS[key] + ": " + (clock_label(obj[key]) or "미지정"))
+    templates=obj.get("weekday_templates")
+    if isinstance(templates,list) and templates:
+        for row in templates[:7]:
+            if not isinstance(row,dict) or type(row.get("weekday")) is not int or not 0<=row["weekday"]<=6:
+                continue
+            a,b=clock_label(row.get("work_start_minute")),clock_label(row.get("work_end_minute"))
+            c,d=clock_label(row.get("break_start_minute")),clock_label(row.get("break_end_minute"))
+            if a and b:
+                fields.append(f"요일별 시간표: {('월','화','수','목','금','토','일')[row['weekday']]} {a}~{b}" +
+                              (f" (휴게 {c}~{d})" if c and d else " (휴게 없음)"))
     shifts = obj.get("variable_shifts")
     if isinstance(shifts,list):
         fields.append(f"날짜별 예정 근무: {len(shifts)}일")
@@ -386,6 +397,27 @@ def _card_snapshot(raw, accounts):
     return " / ".join(fields) or "—"
 
 
+def _schedule_snapshot(raw):
+    obj=_object(raw)
+    fields=[]
+    day=obj.get("work_date")
+    try:
+        if isinstance(day,str) and date.fromisoformat(day).isoformat()==day:
+            fields.append("근무일: "+day)
+    except ValueError:
+        pass
+    status=obj.get("status")
+    if status in ("PLANNED","CANCELLED"):
+        fields.append("상태: "+("예정" if status=="PLANNED" else "취소"))
+    for key,title in (("start_at","출근 예정"),("end_at","퇴근 예정"),
+                      ("break_start_at","휴게 시작"),("break_end_at","휴게 종료")):
+        if type(obj.get(key)) is int:
+            fields.append(title+": "+_time(obj[key]))
+    if type(obj.get("planned_break_seconds")) is int and 0<=obj["planned_break_seconds"]<86400:
+        fields.append(f"휴게: {obj['planned_break_seconds']//60}분")
+    return " / ".join(fields) or "—"
+
+
 def _project(log, accounts):
     actor = "SYSTEM (시스템)" if log.actor_type == "SYSTEM" else _identity(log.admin_id, accounts)
     event, status = EVENTS.get(log.action, ("기타 이벤트", "warning"))
@@ -406,6 +438,13 @@ def _project(log, accounts):
         reason = TERM_REASONS.get(log.reason, "등록되지 않은 사유 (원문 비공개)")
         if reason in ("근로계약 갱신", "근로계약 조건 변경"):
             event = reason
+    elif log.target_table=="work_schedules":
+        target_id=_id(log.target_id)
+        target="근무 일정 "+(target_id[:8]+"…" if target_id!="—" else "")
+        allowed={"계약 일정 동기화: 기존 일정 취소":"일정 취소","계약 일정 동기화: 정상 근무 생성":"일정 생성"}
+        event=allowed.get(log.reason,"기타 일정 변경")
+        status="success" if log.action=="CREATE" else "warning"
+        reason=allowed.get(log.reason,"등록되지 않은 사유 (원문 비공개)")
     elif log.target_table in CARD_TABLES:
         target_id = _id(log.target_id)
         target = ("카드 " if log.target_table=="rfid_cards" else "할당 ") + (
@@ -440,6 +479,9 @@ def _project(log, accounts):
     elif log.target_table == "employment_terms":
         detail.extend(("변경 전: " + _term_snapshot(log.before_json),
                        "변경 후: " + _term_snapshot(log.after_json)))
+    elif log.target_table=="work_schedules":
+        detail.extend(("변경 전: "+_schedule_snapshot(log.before_json),
+                       "변경 후: "+_schedule_snapshot(log.after_json)))
     elif log.target_table in CARD_TABLES:
         detail.extend(("변경 전: "+_card_snapshot(log.before_json,accounts),
                        "변경 후: "+_card_snapshot(log.after_json,accounts),

@@ -6,7 +6,7 @@ scrolling available without squeezing all Korean labels into narrow cells.
 """
 from app.gui.components.table import TableColumn
 from app.gui.employment_term_policy import (
-    condition_label, daily_label, end_label, start_label, wage_label, weekly_label,
+    condition_label, daily_label, end_label, start_label, wage_label, weekly_label, weekday_ranges,
 )
 from app.models.contract_schedule import clock_label
 from app.models.employee import WORKPLACES
@@ -56,7 +56,9 @@ def row_values(item, *, contract_available=True):
     elif term is None:
         contract = (EMPTY, "현재 적용 없음" if contract_available else "조회 불가", *([EMPTY] * 7))
     else:
-        if term.has_schedule_details:
+        if term.weekday_templates:
+            work,rest=weekday_ranges(term)
+        elif term.has_schedule_details:
             work = _clock_range(term.work_start_minute, term.work_end_minute)
             rest = (_clock_range(term.break_start_minute, term.break_end_minute)
                     if term.break_start_minute is not None else "휴게 없음")

@@ -6,6 +6,8 @@ from app.gui.components import button, checkbutton, combobox, entry, label, pane
 from app.gui.components.date_picker import DatePicker, MAX_DATE
 from app.gui.components.dialogs import confirm_save
 from app.gui.components.variable_calendar import VariableCalendar, friendly_duration
+from app.gui.components.weekly_schedule_editor import WeeklyScheduleEditor, CLOCK_KEYS
+from app.gui.components.schedule_preview import SchedulePreviewDialog
 from app.gui.variable_schedule_draft import valid_period
 from app.gui.components.table import DataTable, TableColumn
 from app.gui.employment_term_policy import (
@@ -14,7 +16,7 @@ from app.gui.employment_term_policy import (
     prepare_term, start_label, wage_label, SCHEDULE_LABELS, WEEKDAYS,
     duration_label, condition_label, weekly_label, daily_label, parse_days, parse_duration,
     PRESERVE_UNCONFIRMED, initial_condition_values, schedule_options, existing_weekly_summary,
-    unconfirmed_hint,
+    unconfirmed_hint, weekday_ranges,
 )
 from app.gui.styles import BG, WHITE, MUTED, DANGER, SUCCESS, NOTE_INK, BLUE, INK
 from app.infrastructure.system_clock import today_kst
@@ -41,6 +43,7 @@ CONDITIONS_COLUMNS = (
     TableColumn("weekly", "주 소정시간 / 일수·요일", 245, 145),
     TableColumn("daily", "일 순근무 / 휴게", 155, 100),
     COLUMNS[-1],
+    TableColumn("weekday_times", "요일별 근무 / 휴게", 440, 170),
 )
 MODE_LABELS = {
     "new": "신규 근로계약",
@@ -53,13 +56,15 @@ MODE_LABELS = {
 class EmploymentTermForm(tk.Frame):
     """Ephemeral fields, no DB/session ownership. The parent manages saves."""
 
-    def __init__(self, parent, theme, *, employee, mode, original, save, cancel, before_calendar, supports_conditions=False, supports_schedule_details=False, supports_variable_schedule=False):
+    def __init__(self, parent, theme, *, employee, mode, original, save, cancel, before_calendar, supports_conditions=False, supports_schedule_details=False, supports_variable_schedule=False, supports_weekday_templates=False):
         super().__init__(parent, bg=WHITE, highlightthickness=1, highlightbackground="#DCE3ED")
         self.mode, self.original, self.employee = mode, original, employee
         self.saving = False
         self.supports_conditions = supports_conditions
         self.supports_schedule_details = supports_schedule_details
         self.supports_variable_schedule = supports_variable_schedule
+        self.supports_weekday_templates = supports_weekday_templates
+        self.weekly_editor = None
         self.variable_calendar = None
         self._calendar_traces = []
         self._combined = supports_conditions and mode in REVISION_OPTIONS
@@ -317,6 +322,9 @@ class EmploymentTermForm(tk.Frame):
     def _build_schedule_conditions(self, body, theme, original):
         """Detailed fixed pattern; variable and legacy contracts keep their own summary input."""
         mask = getattr(original, "work_weekday_mask", None)
+        templates = getattr(original, "weekday_templates", ())
+        if templates:
+            mask = sum(1 << t.weekday for t in templates)
         self._legacy_fixed = bool(original and original.schedule_type == "FIXED" and mask is None)
         self._legacy_details = tk.BooleanVar(self, value=not self._legacy_fixed)
         self.uniform = tk.BooleanVar(self, bool(original and original.daily_scheduled_seconds is not None))
@@ -356,7 +364,17 @@ class EmploymentTermForm(tk.Frame):
         self.day_summary = label(self.fixed_panel, theme, "", fg=BLUE, font="body", bg=WHITE)
         self.day_summary.grid(row=2,column=0,sticky="w",padx=10,pady=(4,8))
 
-        clocks = tk.Frame(self.fixed_panel,bg=WHITE)
+        self.separate_times = tk.BooleanVar(self, value=bool(templates))
+        if self.supports_weekday_templates:
+            self.separate_box=checkbutton(self.fixed_panel,"요일별 시간 다르게",variable=self.separate_times,
+                                         command=self._sync_schedule_conditions)
+            self.separate_box.grid(row=9,column=0,sticky="w",padx=10,pady=4)
+            self.weekly_editor=WeeklyScheduleEditor(self.fixed_panel,theme,weekday_vars=self.weekday_vars,original=templates)
+            self.weekly_editor.grid(row=10,column=0,sticky="ew",padx=10,pady=(0,8))
+            if templates and len({tuple(getattr(t,k) for k in CLOCK_KEYS) for t in templates})==1:
+                for k in CLOCK_KEYS:
+                    self.condition_values[k].set(clock_label(getattr(templates[0],k),annotate=False))
+        clocks = self.common_clocks = tk.Frame(self.fixed_panel,bg=WHITE)
         clocks.grid(row=3,column=0,sticky="ew",padx=10)
         clocks.columnconfigure(0,weight=1,uniform="clock")
         clocks.columnconfigure(2,weight=1,uniform="clock")
@@ -373,11 +391,12 @@ class EmploymentTermForm(tk.Frame):
               font="small",fg=MUTED,bg=WHITE,wraplength=420).grid(row=8,column=0,sticky="w",padx=10,pady=4)
         self.clock_summary = label(self.fixed_panel,theme,"",font="small",fg=BLUE,bg=WHITE,wraplength=420)
         self.clock_summary.grid(row=5,column=0,sticky="w",padx=10,pady=(0,5))
-        totals = tk.Frame(self.fixed_panel,bg=WHITE)
+        totals = self.common_totals = tk.Frame(self.fixed_panel,bg=WHITE)
         totals.grid(row=6,column=0,sticky="ew",padx=10,pady=(2,10))
         totals.columnconfigure(0,weight=1,uniform="totals")
         totals.columnconfigure(1,weight=1,uniform="totals")
-        ttk.Separator(self.fixed_panel,orient="horizontal").grid(row=4,column=0,sticky="ew",padx=10)
+        self.common_separator=ttk.Separator(self.fixed_panel,orient="horizontal")
+        self.common_separator.grid(row=4,column=0,sticky="ew",padx=10)
         self.calculated = {}
         for i, (key, caption) in enumerate((
             ("daily_scheduled_seconds","일 근무시간 (휴게 포함)"),
@@ -392,6 +411,19 @@ class EmploymentTermForm(tk.Frame):
             self.calculated[key]=widget
         self.schedule_error = label(self.fixed_panel,theme,"",font="small",fg=DANGER,bg=WHITE,wraplength=420)
         self.schedule_error.grid(row=7,column=0,sticky="ew",padx=10,pady=(0,6))
+        if self.weekly_editor is not None:
+            self.separate_box.grid_configure(row=3)
+            self.common_clocks.grid_configure(row=4)
+            self.common_separator.grid_configure(row=5)
+            self.clock_summary.grid_configure(row=6)
+            self.common_totals.grid_configure(row=7)
+            self.schedule_error.grid_configure(row=8)
+            # The common hint stays at row 8 as constructed; move it below the
+            # clock error and the editor itself so they never occupy one cell.
+            for widget in self.fixed_panel.grid_slaves(row=8):
+                if widget is not self.schedule_error:
+                    widget.grid_configure(row=10)
+            self.weekly_editor.grid_configure(row=4)
 
         if self.supports_variable_schedule:
             self.variable_calendar = VariableCalendar(section,theme,
@@ -502,6 +534,14 @@ class EmploymentTermForm(tk.Frame):
             self.fixed_panel.grid()
             mask = self._weekday_mask()
             self.day_summary.configure(text="주 " + weekday_label(mask) if mask else "정상 근무 요일을 선택하세요.")
+            if self.__dict__.get("weekly_editor") is not None:
+                separate=self.separate_times.get()
+                for widget in (self.common_clocks,self.common_totals,self.common_separator,self.clock_summary,self.schedule_error):
+                    widget.grid_remove() if separate else widget.grid()
+                self.weekly_editor.grid() if separate else self.weekly_editor.grid_remove()
+                self.weekly_editor.sync(separate, tuple(values[k].get() for k in CLOCK_KEYS))
+                if separate:
+                    return
             try:
                 data = parse_fixed_schedule(mask, *(values[k].get() for k in (
                     "work_start_minute","work_end_minute","break_start_minute","break_end_minute")))
@@ -573,6 +613,8 @@ class EmploymentTermForm(tk.Frame):
                           "uniform": self.uniform.get()}
             if self.supports_schedule_details:
                 conditions.update(schedule_details=self._details_enabled(), work_weekday_mask=self._weekday_mask())
+                if (self.__dict__.get("weekly_editor") is not None and self._details_enabled() and self.separate_times.get()):
+                    conditions["weekday_templates"]=self.weekly_editor.collect()
         shifts=None
         if self.supports_variable_schedule:
             if conditions["schedule_type"]=="변동근무":
@@ -697,7 +739,7 @@ class EmploymentTermsPanel(tk.Frame):
         self.table=DataTable(self.list_panel,CONDITIONS_COLUMNS,height=5)
         self.table.tree.configure(displaycolumns=tuple(c.key for c in COLUMNS))
         self.table.grid(row=3,column=0,sticky="nsew")
-        self.table.tree.bind("<<TreeviewSelect>>",lambda _e:self._buttons(),add="+")
+        self.table.tree.bind("<<TreeviewSelect>>",lambda _e:self._selection_changed(),add="+")
         for state,color in (("current",SUCCESS),("future",BLUE),("expired",MUTED),
                             ("resigned",MUTED),("review",DANGER)):
             self.table.tree.tag_configure(state,foreground=color)
@@ -711,7 +753,19 @@ class EmploymentTermsPanel(tk.Frame):
         self.prev_button.grid(row=0,column=1,padx=4)
         self.next_button=button(footer,"다음",lambda:self.turn_page(1),variant="secondary")
         self.next_button.grid(row=0,column=2)
+        self.selected_schedule=label(footer,theme,"",font="small",fg=MUTED,wraplength=400)
+        self.selected_schedule.grid(row=1,column=0,columnspan=3,sticky="ew",pady=(4,0))
+        self.selected_schedule.bind("<Configure>",lambda e:self.selected_schedule.configure(wraplength=max(100,e.width-4)))
         self._buttons()
+
+    def _selection_changed(self):
+        self._buttons()
+        t=self._selected()
+        if t is not None and t.weekday_templates:
+            work,rest=weekday_ranges(t)
+            self.selected_schedule.configure(text=f"선택 계약 · 근무 {work}\n휴게 {rest}")
+        else:
+            self.selected_schedule.configure(text="")
 
     def _buttons(self):
         if self._closed:
@@ -747,6 +801,8 @@ class EmploymentTermsPanel(tk.Frame):
         self.summary.configure(text="",fg=MUTED)
         self.summary_detail.configure(text="")
         self.table.set_rows(())
+        if self.__dict__.get("selected_schedule") is not None:
+            self.selected_schedule.configure(text="")
         self._buttons()
 
     def _auth_failed(self):
@@ -788,7 +844,7 @@ class EmploymentTermsPanel(tk.Frame):
             return False
         self._overview=view
         self.table.tree.configure(displaycolumns=tuple(c.key for c in (
-            CONDITIONS_COLUMNS if view.supports_conditions else COLUMNS)))
+            (CONDITIONS_COLUMNS if getattr(view,"supports_weekday_templates",False) else CONDITIONS_COLUMNS[:-1]) if view.supports_conditions else COLUMNS)))
         self._offset,self._total=view.history.offset,view.history.total
         self._rows={t.term_id:t for t in view.history.items}
         title = "직원 상세" if getattr(self,"detail_mode",False) else "근로계약 관리"
@@ -815,7 +871,10 @@ class EmploymentTermsPanel(tk.Frame):
             detail=f"{start_label(current.effective_from)} ~ {end_label(current.effective_to)} · 기준일 {view.as_of}"
             if view.supports_conditions:
                 detail+=f"\n{condition_label(current)} · 주 {weekly_label(current)} · 일 {daily_label(current)}"
-                if current.work_weekday_mask is not None:
+                if current.weekday_templates:
+                    work,rest=weekday_ranges(current)
+                    detail+=f"\n근무 {work}\n휴게 {rest}"
+                elif current.work_weekday_mask is not None:
                     detail+=f"\n근무 {clock_label(current.work_start_minute)} ~ {clock_label(current.work_end_minute)}"
                     if current.break_start_minute is not None:
                         detail+=f" · 휴게 {clock_label(current.break_start_minute)} ~ {clock_label(current.break_end_minute)}"
@@ -826,7 +885,8 @@ class EmploymentTermsPanel(tk.Frame):
             state=period_status(t,view.employee,view.as_of,review_required=view.current_review_required)
             rows.append((t.term_id,(start_label(t.effective_from),end_label(t.effective_to),
                                   "무기한" if t.effective_to is None else "기간제",
-                                  wage_label(t.hourly_wage_krw),condition_label(t),weekly_label(t),daily_label(t),STATUS_LABELS[state])))
+                                  wage_label(t.hourly_wage_krw),condition_label(t),weekly_label(t),daily_label(t),STATUS_LABELS[state],
+                                  " · 휴게 ".join(weekday_ranges(t)) if t.weekday_templates else "—")))
             tags[t.term_id]=state
         self.table.set_rows(rows)
         for term_id,state in tags.items():
@@ -852,7 +912,8 @@ class EmploymentTermsPanel(tk.Frame):
                                      mode=mode,original=original,save=self.save,cancel=self.cancel,
                                      before_calendar=self._before_calendar, supports_conditions=self._overview.supports_conditions,
                                      supports_schedule_details=self._overview.supports_schedule_details,
-                                     supports_variable_schedule=self._overview.supports_variable_schedule)
+                                     supports_variable_schedule=self._overview.supports_variable_schedule,
+                                     supports_weekday_templates=getattr(self._overview,"supports_weekday_templates",False))
         self.list_panel.grid_remove()
         self.form.grid(row=0,column=0,sticky="nsew" if self._overview.supports_conditions else "new")
         self.form.fields["hourly_wage_krw"].focus_set()
@@ -950,17 +1011,30 @@ class EmploymentTermsPanel(tk.Frame):
                     prompt += f"\n정상 근무: {weekday_label(data.work_weekday_mask)} · {clock_label(data.work_start_minute)} ~ {clock_label(data.work_end_minute)}"
                     if data.break_start_minute is not None:
                         prompt += f"\n휴게: {clock_label(data.break_start_minute)} ~ {clock_label(data.break_end_minute)}"
-            if not confirm_save(form,self.theme,prompt):
+            preview=None
+            op="register" if mode=="new" else "update" if mode=="correct" else mode
+            if form.__dict__.get("supports_weekday_templates") is True:
+                if data.weekday_templates:
+                    work,rest=weekday_ranges(data)
+                    prompt+=f"\n요일별 근무: {work}\n휴게: {rest}"
+                preview=(self.operation("preview_"+op,self.employee_id,data) if mode=="new"
+                         else self.operation("preview_"+op,original.term_id,data,expected=original))
+                if not SchedulePreviewDialog(form,self.theme,preview.plan,prompt=prompt).show():
+                    return False
+                if not preview.plan.can_apply:
+                    return False
+            elif not confirm_save(form,self.theme,prompt):
                 return False
             # Modal confirmation may have processed a logout or navigation.
             if self._closed or self.form is not form:
                 return False
             self.authorize()
+            options={"expected_preview":preview} if preview is not None else {}
             if mode=="new":
-                result=self.operation("register",self.employee_id,data)
+                result=self.operation("register",self.employee_id,data,**options)
             else:
                 result=self.operation("update" if mode=="correct" else mode,
-                                      original.term_id,data,expected=original)
+                                      original.term_id,data,expected=original,**options)
         except AuthError:
             self._auth_failed()
             return False

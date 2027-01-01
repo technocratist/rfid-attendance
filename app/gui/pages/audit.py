@@ -68,7 +68,7 @@ class AuditPage(PlaceholderPage):
             widget.grid(row=row, column=col+1, sticky="ew", padx=(0, 8), pady=4)
 
         categories = CATEGORIES if employee_id is None else {
-            key: CATEGORIES[key] for key in ("", "employees", "employment_terms", "card_assignments")}
+            key: CATEGORIES[key] for key in ("", "employees", "employment_terms", "card_assignments", "work_schedules")}
         self.category_box = combobox(filters, theme, values=categories.values(),
                                      textvariable=self.category, width=11)
         self.action_box = combobox(filters, theme, values=EVENT_OPTIONS.values(),
@@ -101,7 +101,7 @@ class AuditPage(PlaceholderPage):
         if on_back is not None:
             scope = tk.Frame(filters, bg=WHITE)
             scope.grid(row=3, column=0, columnspan=4, sticky="ew", padx=8, pady=(0, 8))
-            label(scope, theme, "선택 직원의 정보·근로계약·카드 할당 변경 이력", bg=WHITE).pack(side="left")
+            label(scope, theme, "선택 직원의 정보·근로계약·카드 할당·근무 일정 변경 이력", bg=WHITE).pack(side="left")
             self.back_button = button(scope, "직원 상세", on_back, variant="secondary")
             self.back_button.pack(side="right")
 

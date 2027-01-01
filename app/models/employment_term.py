@@ -117,6 +117,7 @@ class EmploymentTermOverview:
     supports_conditions: bool = False
     supports_schedule_details: bool = False
     supports_variable_schedule: bool = False
+    supports_weekday_templates: bool = False
 
 
 class EmploymentTermError(Exception):

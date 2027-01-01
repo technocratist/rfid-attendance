@@ -226,8 +226,8 @@ class EmploymentTermService:
             try:
                 current = self._applicable(repo, branch, employee, day)
             except EmploymentTermUnavailable:
-                return EmploymentTermOverview(employee, day, history, None, True, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6, schema_version(repo.conn) >= 7)
-            return EmploymentTermOverview(employee, day, history, current, False, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6, schema_version(repo.conn) >= 7)
+                return EmploymentTermOverview(employee, day, history, None, True, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6, schema_version(repo.conn) >= 7, schema_version(repo.conn) >= 9)
+            return EmploymentTermOverview(employee, day, history, current, False, schema_version(repo.conn) >= 5, schema_version(repo.conn) >= 6, schema_version(repo.conn) >= 7, schema_version(repo.conn) >= 9)
 
     def current(self, employee_id):
         """KST calendar date; independent of the host's local timezone."""
