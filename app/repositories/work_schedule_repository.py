@@ -112,6 +112,24 @@ class WorkScheduleRepository:
         rows=self.conn.execute(_SELECT+where+" ORDER BY s.work_date,s.start_at,s.schedule_id LIMIT ? OFFSET ?",(*args,limit,offset))
         return WorkSchedulePage(tuple(WorkSchedule(**dict(r)) for r in rows),total,limit,offset)
 
+    def calendar_rows(self,branch_id,employee_ids,start_date,end_date):
+        """All planned/cancelled rows for visible scoped employees, no truncation."""
+        _date(start_date)
+        _date(end_date)
+        if end_date < start_date:
+            raise WorkScheduleValidationError("조회 날짜 순서를 확인하세요.")
+        ids=tuple(dict.fromkeys(employee_ids))
+        result=[]
+        for i in range(0,len(ids),400):
+            part=ids[i:i+400]
+            marks=",".join("?" for _ in part)
+            rows=self.conn.execute(_SELECT+f""" WHERE e.branch_id=? AND e.deleted_at IS NULL
+                AND s.employee_id IN ({marks}) AND s.work_date>=? AND s.work_date<=?
+                ORDER BY s.work_date,s.start_at,s.schedule_id""",
+                (branch_id,*part,start_date,end_date))
+            result.extend(WorkSchedule(**dict(r)) for r in rows)
+        return tuple(sorted(result,key=lambda r:(r.work_date,r.start_at,r.schedule_id)))
+
     def conflicts(self,branch_id,employee_id,start_at,end_at,*,exclude_schedule_id=None):
         """All active intervals intersecting [start,end), regardless of work_date."""
         _interval(start_at,end_at)

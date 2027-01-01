@@ -1,5 +1,5 @@
 """Pure calendar and draft operations shared by Tk UI and headless tests."""
-from calendar import Calendar
+from app.services.calendar_dates import month_cells
 from datetime import date
 from app.models.contract_schedule import clock_label
 from app.models.employment_term import EmploymentTermValidationError
@@ -22,11 +22,6 @@ def valid_period(start,last_day,indefinite):
 
 def in_period(day,period):
     return bool(period and day>=period[0] and (period[1] is None or day<=period[1]))
-
-
-def month_cells(year,month):
-    weeks=Calendar(firstweekday=6).monthdayscalendar(year,month)
-    return tuple(n for week in weeks for n in week)+(0,)*(42-len(weeks)*7)
 
 
 def shift_clocks(shift):

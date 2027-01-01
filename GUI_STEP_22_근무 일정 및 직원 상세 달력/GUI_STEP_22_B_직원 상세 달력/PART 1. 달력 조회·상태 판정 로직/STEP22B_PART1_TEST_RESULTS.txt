@@ -1,0 +1,27 @@
+STEP 22-B PART 1 — automated tests
+Environment: Linux, Python 3.12.16, SQLite 3.55.0; no graphical display.
+
+Dedicated: test_admin_calendar_query.py
+16 run, 16 passed, 0 skipped, 0 failures/errors.
+Real temporary v9 databases plus v8 rejection, scope, leap years, month boundaries,
+overnight carry-in, regular off / designated off / missing / cancelled,
+mid-month contracts, daily multi-shift counts, active substitute coverage,
+untimed break ranges, 60 employee month and read-only data verification.
+
+Related regression (independent processes):
+test_admin_contract_acceptance: 9 run, 2 skipped
+test_admin_contract_schedule: 16 run, 1 skipped
+test_admin_employee_contract_integration: 9 run, 2 skipped
+test_admin_employee_roster: 15 run, 2 skipped
+test_admin_employee_roster_navigation: 13 run, 2 skipped
+test_admin_schedule_gui_integration: 17 run, 2 skipped
+test_admin_schedule_sync: 23 run, 0 skipped
+test_admin_variable_schedule: 12 run, 1 skipped
+test_admin_work_schedule_storage.MigrationTests: 5 run, 0 skipped
+test_admin_work_schedule_storage.StorageTests: 6 run, 0 skipped
+Total regression scope: 125 run, 113 passed, 12 skipped, 0 failures/errors.
+Combined: 141 run, 129 passed, 12 skipped, 0 failures/errors.
+
+Full-project regression and the previous 14400 attendance-record benchmark were
+not rerun in this stage. Actual Windows GUI and physical RFID device were not tested.
+No production DB, configuration files, EXEs, or migration files were modified.

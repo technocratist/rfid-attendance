@@ -176,6 +176,34 @@ class EmploymentTermRepository:
                  for employee_id, row in matches.items()}
         return terms, frozenset(ambiguous)
 
+    def overlapping_many(self, branch_id, employee_ids, start_date, end_date):
+        """All terms crossing a closed date range; full child data, batched and scoped."""
+        employee_ids = tuple(dict.fromkeys(employee_ids))
+        result = []
+        for i in range(0, len(employee_ids), 400):
+            ids = employee_ids[i:i+400]
+            marks = ",".join("?" for _ in ids)
+            rows = self.conn.execute(self._select + _SCOPE + _VISIBLE +
+                f" AND t.employee_id IN ({marks})"
+                " AND t.effective_from<=? AND (t.effective_to IS NULL OR ?<t.effective_to)"
+                " ORDER BY t.employee_id,t.effective_from,t.term_id",
+                (branch_id, *ids, end_date, start_date)).fetchall()
+            for j in range(0, len(rows), 400):
+                batch = rows[j:j+400]
+                shifts = {r["term_id"]: [] for r in batch}
+                marks = ",".join("?" for _ in shifts)
+                if self._variable:
+                    fields = ",".join(VARIABLE_SHIFT_FIELDS)
+                    for r in self.conn.execute(
+                        f"SELECT term_id,{fields} FROM employment_variable_shifts"
+                        f" WHERE term_id IN ({marks}) ORDER BY term_id,work_date", tuple(shifts)):
+                        shifts[r["term_id"]].append(VariableShift(*(r[f] for f in VARIABLE_SHIFT_FIELDS)))
+                templates = self._weekday_rows(tuple(shifts))
+                result.extend(EmploymentTerm(**dict(r),
+                    variable_shifts=tuple(shifts[r["term_id"]]),
+                    weekday_templates=templates.get(r["term_id"], ())) for r in batch)
+        return tuple(result)
+
     def overlaps(self, branch_id, employee_id, start, end, *, exclude_term_id=None):
         return self.conn.execute("""SELECT 1 FROM employment_terms t
               JOIN employees e ON e.employee_id=t.employee_id
