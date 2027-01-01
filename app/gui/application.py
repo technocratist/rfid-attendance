@@ -81,11 +81,16 @@ class AdminApplication(tk.Frame):
                 audit_loader=self.refresh_audit if session.role == SUPER_ADMIN and "audit" not in overrides else None,
                 authorize_audit=self.authorize_audit_detail if session.role == SUPER_ADMIN and "audit" not in overrides else None)
         self._schedule_service = None
+        self._calendar_service = None
         if context is not None and session.role is not None and "schedules" not in overrides:
             from app.services.schedule_generation_service import ScheduleGenerationService
+            from app.services.calendar_query_service import CalendarQueryService
+            from app.gui.pages.schedule_workspace import ScheduleWorkspacePage
             self._schedule_service = ScheduleGenerationService(self.session_access)
-            self._factories["schedules"] = partial(self._factories["schedules"],
-                operation=self.schedule_operation, authorize=self._require_access)
+            self._calendar_service = CalendarQueryService(self.session_access)
+            self._factories["schedules"] = partial(ScheduleWorkspacePage,
+                operation=self.schedule_operation, query_loader=self.refresh_schedule_calendar,
+                authorize=self._require_access)
         self._card_service = None
         if context is not None and session.role is not None:
             from app.services.rfid_card_service import RfidCardService
@@ -329,6 +334,12 @@ class AdminApplication(tk.Frame):
                 self._deny_access(exc)
                 raise
         return self._load_protected(call)
+
+    def refresh_schedule_calendar(self, criteria):
+        self._require_access()
+        if self._calendar_service is None:
+            raise SessionRequired("근무 달력 기능에 접근할 수 없습니다.")
+        return self._load_protected(lambda:self._calendar_service.month(criteria))
 
     def schedule_operation(self, method, *args, **kwargs):
         self._require_access()

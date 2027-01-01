@@ -1,0 +1,28 @@
+STEP 22-B PART 2-A test results
+
+Environment: Linux, Python 3.12.16, SQLite 3.55.0.
+No graphical display is available. Real Tk windows require Windows/manual or GUI-enabled automated verification.
+
+Test group                                               Total  Passed  Skip  Fail/Error
+Dedicated overall schedule calendar                         17      15     2           0
+Calendar query, batch GUI, v9 schedule storage              45      43     2           0
+Schedule sync, contract schedule, variable, acceptance      60      56     4           0
+Employment GUI, admin integration, navigation, attendance   54      41    13           0
+TOTAL                                                       176     155    21           0
+
+Commands run from project root (PYTHONPATH=tests:. on Linux):
+python -m unittest test_admin_overall_schedule_calendar -v
+python -m unittest test_admin_calendar_query test_admin_schedule_gui_integration test_admin_work_schedule_storage -v
+python -m unittest test_admin_schedule_sync test_admin_contract_schedule test_admin_variable_schedule test_admin_contract_acceptance -v
+python -m unittest test_admin_employment_term_gui test_admin_integration test_gui_navigation test_admin_attendance_integration -v
+
+The new tests cover pure calendar navigation, date clamping, criteria validation,
+read-only v9 queries, filtering, unique employees, missing schedules, substitute
+and previous-day intervals, unknown break periods, Canvas drawing via mocks,
+session checks, cache clearing, and tab lifecycle. Two real GUI tests are provided
+but skipped here. The 14,400-record storage/query scale regression passed.
+The existing contract GUI test that indexed the last Treeview value now reads
+the named status column. Its real GUI execution is still pending on Windows.
+
+No production database was opened or changed. No CLI/employee GUI executable
+was rebuilt. Full-project regression suite was not re-run here.
