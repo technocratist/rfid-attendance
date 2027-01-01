@@ -28,9 +28,10 @@ COLUMNS=(
 
 
 class OverallScheduleCalendar(BasePage):
-    def __init__(self,parent,theme,spec,navigate,*,query_loader,authorize,today=today_kst):
+    def __init__(self,parent,theme,spec,navigate,*,query_loader,authorize,today=today_kst,show_filters=True,open_employee=None):
         super().__init__(parent,theme,spec,navigate)
         self.query_loader=query_loader
+        self.open_employee=open_employee
         self.authorize=authorize
         self.today=today
         self.nav=CalendarNavigation.at(today())
@@ -46,12 +47,11 @@ class OverallScheduleCalendar(BasePage):
         self.keyword=tk.StringVar(self,"")
         self.include_issues=tk.BooleanVar(self,False)
         filters=panel(self)
+        self.filters_panel=filters
         filters.grid(row=0,column=0,sticky="ew")
         filters.columnconfigure(0,weight=1)
         nav=tk.Frame(filters,bg=WHITE)
         nav.grid(row=0,column=0,sticky="ew",padx=8,pady=(7,3))
-        self.prev=button(nav,"‹ 이전",lambda:self.move(-1),variant="secondary",width=6)
-        self.prev.pack(side="left",padx=(0,4))
         self.year_entry=entry(nav,theme,textvariable=self.year,width=6)
         self.year_entry.pack(side="left")
         label(nav,theme,"년",bg=WHITE).pack(side="left",padx=(3,5))
@@ -59,8 +59,8 @@ class OverallScheduleCalendar(BasePage):
                                 textvariable=self.month,width=3)
         self.month_box.pack(side="left")
         label(nav,theme,"월",bg=WHITE).pack(side="left",padx=(3,4))
-        self.goto=button(nav,"이동",self.go_month,variant="secondary",width=5)
-        self.goto.pack(side="left",padx=(0,4))
+        self.prev=button(nav,"‹ 이전",lambda:self.move(-1),variant="secondary",width=6)
+        self.prev.pack(side="left",padx=(0,4))
         self.next=button(nav,"다음 ›",lambda:self.move(1),variant="secondary",width=6)
         self.next.pack(side="left",padx=(0,4))
         self.today_button=button(nav,"이번 달",self.go_today,variant="secondary")
@@ -68,6 +68,7 @@ class OverallScheduleCalendar(BasePage):
         self.refresh_button=button(nav,"새로고침",self.go_month,variant="secondary")
         self.refresh_button.pack(side="right")
         self.year_entry.bind("<Return>",lambda _e:self.go_month())
+        self.year_entry.bind("<FocusOut>",self._apply_year_on_focus_out,add="+")
         self.month_box.bind("<<ComboboxSelected>>",lambda _e:self.go_month())
 
         fields=tk.Frame(filters,bg=WHITE)
@@ -94,6 +95,10 @@ class OverallScheduleCalendar(BasePage):
         self.search_button.grid(row=0,column=2,padx=(0,4))
         self.reset_button=button(search,"초기화",self.reset_filters,variant="secondary")
         self.reset_button.grid(row=0,column=3)
+
+        if not show_filters:
+            fields.grid_remove()
+            search.grid_remove()
 
         self.message=label(self,theme,"",font="small",fg=MUTED)
         self.message.grid(row=1,column=0,sticky="ew",pady=4)
@@ -129,7 +134,7 @@ class OverallScheduleCalendar(BasePage):
     def _criteria_changed(self,*_):
         if self._visible:
             self._clear()
-            self.message.configure(text="조회 조건 변경 · 검색 또는 이동을 실행하세요.",fg=MUTED)
+            self.message.configure(text="조회 조건 변경 · 입력을 확정하거나 새로고침하세요.",fg=MUTED)
 
     def destroy(self):
         self._visible=False
@@ -163,13 +168,19 @@ class OverallScheduleCalendar(BasePage):
                         disabledforeground=MUTED,justify="center",takefocus=True)
             w.grid(row=i//7+1,column=i%7,sticky="nsew",padx=2,pady=2)
             self.day_buttons.append(w)
-        label(card,self.theme,"정: 정상 · 대: 대타 (추가는 상세에서 확인)",font="small",bg=WHITE,fg=MUTED).grid(
+        label(card,self.theme,self._calendar_hint(),font="small",bg=WHITE,fg=MUTED).grid(
             row=3,column=0,sticky="w",padx=10,pady=(7,3))
         # Status labels are useful without relying on color alone.
         legend=tk.Frame(card,bg=WHITE)
         legend.grid(row=4,column=0,sticky="w",padx=10,pady=(0,8))
-        for i,(key,caption) in enumerate((("work","근무 예정"),("warning","미생성"),("review","검토 필요"))):
-            label(legend,self.theme,caption,font="small",bg=DAY_COLORS[key],padx=5,pady=2).grid(row=0,column=i,padx=(0,5))
+        for i,(caption,color) in enumerate(self._legend_items()):
+            label(legend,self.theme,caption,font="small",bg=color,padx=5,pady=2).grid(row=i//4,column=i%4,padx=(0,5),pady=1,sticky="w")
+
+    def _calendar_hint(self):
+        return "정: 정상 · 대: 대타 (추가는 상세에서 확인)"
+
+    def _legend_items(self):
+        return tuple((caption,DAY_COLORS[key]) for key,caption in (("work","근무 예정"),("warning","미생성"),("review","검토 필요")))
 
     def _build_detail(self):
         card=self.detail_card
@@ -184,10 +195,46 @@ class OverallScheduleCalendar(BasePage):
                     command=self._render_selected).grid(row=3,column=0,sticky="w",padx=10,pady=(0,4))
         self.table=DataTable(card,COLUMNS,height=6)
         self.table.grid(row=4,column=0,sticky="ew",padx=10,pady=(0,8))
+        if self.open_employee is not None:
+            self.employee_button=button(card,"선택 직원 상세 달력",self.open_selected_employee,variant="secondary")
+            self.employee_button.grid(row=3,column=1,sticky="e",padx=10,pady=(0,4))
+            # Keep the action beside the checkbox without reducing the main table width.
+            for child in card.grid_slaves():
+                if int(child.grid_info()["row"])!=3:child.grid_configure(columnspan=2)
+            self.table.tree.bind("<<TreeviewSelect>>",lambda _e:self._employee_button_state(),add="+")
+            self.table.tree.bind("<Double-1>",self._double_click_employee,add="+")
+            self.table.tree.bind("<Return>",lambda _e:self.open_selected_employee(),add="+")
         label(card,self.theme,"시간대별 근무 타임라인",font="section",bg=WHITE).grid(
-            row=5,column=0,sticky="w",padx=10,pady=(2,4))
+            row=5,column=0,columnspan=2,sticky="w",padx=10,pady=(2,4))
         self.timeline=StaffingTimeline(card,self.theme)
-        self.timeline.grid(row=6,column=0,sticky="ew",padx=10,pady=(0,8))
+        self.timeline.grid(row=6,column=0,columnspan=2,sticky="ew",padx=10,pady=(0,8))
+
+    def _selected_employee_id(self):
+        if not self._visible or self._snapshot is None:return None
+        from app.gui.employee_calendar_policy import employee_for_row
+        ids=self.table.selected_ids()
+        if len(ids)!=1:return None
+        return employee_for_row(self._snapshot.days[self.nav.day-1],ids[0])
+
+    def _employee_button_state(self):
+        if self.__dict__.get("employee_button") is not None:
+            self.employee_button.state(["!disabled" if self._selected_employee_id() else "disabled"])
+
+    def open_selected_employee(self):
+        if self.__dict__.get("open_employee") is None:return False
+        try:self.authorize()
+        except AuthError:
+            self._error("관리자 세션이 종료되었습니다.")
+            return False
+        ident=self._selected_employee_id()
+        return bool(ident and self.open_employee(ident,self.nav.selected_date))
+
+    def _double_click_employee(self,event):
+        if self.table.tree.identify_region(event.x,event.y)!="cell":return False
+        iid=self.table.tree.identify_row(event.y)
+        if not iid:return False
+        self.table.tree.selection_set(iid)
+        return self.open_selected_employee()
 
     def _wheel(self,event):
         if getattr(event,"num",None)==4:delta=-1
@@ -247,6 +294,7 @@ class OverallScheduleCalendar(BasePage):
         self.day_issues.configure(text="")
         self.table.set_rows(())
         self.timeline.clear()
+        self._employee_button_state()
 
     def _error(self,message):
         self._clear()
@@ -314,6 +362,7 @@ class OverallScheduleCalendar(BasePage):
         self.day_issues.configure(text=issues or "미생성·검토·미지정 없음",fg=DANGER if issues else MUTED)
         self.table.set_rows(daily_rows(day,include_issues=self.include_issues.get()))
         self.timeline.set_day(day)
+        self._employee_button_state()
         return True
 
     def _change(self,action):
@@ -332,7 +381,21 @@ class OverallScheduleCalendar(BasePage):
         return self.refresh()
 
     def move(self,offset):
-        return self._change(lambda:self.nav.move(offset))
+        def action():
+            year,month=parse_month(self.year.get(),self.month.get())
+            # Compute and validate the whole transition before changing nav.
+            target=CalendarNavigation(self.nav.year,self.nav.month,self.nav.day)
+            target.select_month(year,month)
+            target.move(offset)
+            self.nav.year,self.nav.month,self.nav.day=target.year,target.month,target.day
+        return self._change(action)
+
+    def _apply_year_on_focus_out(self,_event=None):
+        # The year field no longer requires a separate Go button. Avoid
+        # unnecessary queries when keyboard focus leaves an unchanged year.
+        if not self._visible or self.year.get()==str(self.nav.year):
+            return False
+        return self.go_month()
 
     def go_month(self):
         return self._change(lambda:self.nav.select_month(*parse_month(self.year.get(),self.month.get())))

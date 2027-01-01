@@ -3,6 +3,7 @@ import tkinter as tk
 from app.gui.pages.base import BasePage
 from app.gui.pages.overall_schedule_calendar import OverallScheduleCalendar
 from app.gui.pages.schedules import SchedulesPage
+from app.gui.pages.employee_schedule_calendar import EmployeeScheduleCalendar
 from app.gui.components import button
 from app.gui.styles import BG
 from app.models.auth import AuthError
@@ -15,6 +16,7 @@ class ScheduleWorkspacePage(BasePage):
         self._visible=False
         self._active_tab=None
         self._generation_page=None
+        self._employee_page=None
         self.columnconfigure(0,weight=1)
         self.rowconfigure(1,weight=1)
         tabs=tk.Frame(self,bg=BG)
@@ -27,10 +29,11 @@ class ScheduleWorkspacePage(BasePage):
         self.body.grid(row=1,column=0,sticky="nsew")
         self.body.columnconfigure(0,weight=1)
         self.body.rowconfigure(0,weight=1)
-        self.calendar=OverallScheduleCalendar(self.body,theme,spec,navigate,query_loader=query_loader,authorize=authorize)
+        self.calendar=OverallScheduleCalendar(self.body,theme,spec,navigate,query_loader=query_loader,authorize=authorize,open_employee=self.open_employee)
 
     def _page(self,key):
         if key=="calendar":return self.calendar
+        if key=="employee":return self.__dict__.get("_employee_page")
         if key=="generation":
             if self._generation_page is None:
                 self._generation_page=SchedulesPage(self.body,self.theme,self.spec,self.navigate,
@@ -50,11 +53,36 @@ class ScheduleWorkspacePage(BasePage):
             old=self._page(self._active_tab)
             old.on_hide()   # stops queued generation and invalidates previews
             old.grid_remove()
+            if self._active_tab=="employee":
+                old.destroy()
+                self._employee_page=None
         self._active_tab=key
         target.grid(row=0,column=0,sticky="nsew")
         target.on_show()  # returning to calendar reloads fresh DB data
         self.calendar_button.configure(style="Admin.Primary.TButton" if key=="calendar" else "Admin.Secondary.TButton")
         self.generation_button.configure(style="Admin.Primary.TButton" if key=="generation" else "Admin.Secondary.TButton")
+        return True
+
+    def open_employee(self,employee_id,selected_date):
+        if not self._visible or self._active_tab!="calendar":return False
+        try:self.authorize()
+        except AuthError:
+            self.on_hide()
+            return False
+        # Only a row actually present in the current authorized snapshot can open.
+        if self.calendar._selected_employee_id()!=employee_id or self.calendar.nav.selected_date!=selected_date:
+            return False
+        child=EmployeeScheduleCalendar(self.body,self.theme,self.spec,self.navigate,
+                employee_id=employee_id,query_loader=self.query_loader,authorize=self.authorize,
+                initial_date=selected_date,on_back=lambda:self.show_tab("calendar"))
+        self._employee_page=child
+        self.calendar.on_hide()
+        self.calendar.grid_remove()
+        self._active_tab="employee"
+        child.grid(row=0,column=0,sticky="nsew")
+        self.calendar_button.configure(style="Admin.Secondary.TButton")
+        self.generation_button.configure(style="Admin.Secondary.TButton")
+        child.on_show()
         return True
 
     def on_show(self):
@@ -67,6 +95,9 @@ class ScheduleWorkspacePage(BasePage):
             page=self._page(self._active_tab)
             page.on_hide()
             page.grid_remove()
+            if self._active_tab=="employee":
+                page.destroy()
+                self._employee_page=None
         self._active_tab=None
 
     def on_close(self):

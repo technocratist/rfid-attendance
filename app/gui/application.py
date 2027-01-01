@@ -91,6 +91,9 @@ class AdminApplication(tk.Frame):
             self._factories["schedules"] = partial(ScheduleWorkspacePage,
                 operation=self.schedule_operation, query_loader=self.refresh_schedule_calendar,
                 authorize=self._require_access)
+            if self._employee_service is not None:
+                self._factories["employees"] = partial(
+                    self._factories["employees"], calendar_loader=self.refresh_schedule_calendar)
         self._card_service = None
         if context is not None and session.role is not None:
             from app.services.rfid_card_service import RfidCardService

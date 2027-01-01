@@ -1,0 +1,33 @@
+STEP 22-B. 달력 이동 UI 개선
+
+2. 주요 변경 내용
+개발 항목	변경 내용
+이동 버튼	제거
+이전 버튼	연·월 선택 오른쪽으로 이동
+월 선택	즉시 달력 갱신
+연도 입력	Enter 또는 포커스 해제 시 갱신
+이전·다음 버튼	선택한 연월을 기준으로 이동
+이번 달	현재 연월로 복귀
+새로고침	기존 기능 유지
+직원 상세 달력	동일한 UI 개선 적용
+
+3. DB 변경 사항
+없습니다.
+- SQLite v9 스키마 유지
+- 기존 근무 일정 및 근로계약 데이터 유지
+- Repository 및 Service 변경 없음
+- 직원용 CLI·GUI 재빌드 불필요
+- 추가 패키지 설치 불필요
+STEP 22-B PART 2-B 적용 이후 프로젝트 루트에 ZIP을 덮어쓰면 됩니다.
+
+// 달력 이동 UI 개선
+python -m unittest discover -s tests -p "test_admin_calendar_navigation_ui.py" -v
+
+git commit -m "feat(schedule): implement employee calendar and streamline month navigation" `
+-m "- Add employee monthly schedule calendar" `
+-m "- Display daily schedule status and planned working hours" `
+-m "- Integrate employee roster and overall schedule calendar" `
+-m "- Preserve search filters and navigation state" `
+-m "- Support overnight shifts and monthly schedule statistics" `
+-m "- Remove redundant month navigation button" `
+-m "- Add unit and integration tests"

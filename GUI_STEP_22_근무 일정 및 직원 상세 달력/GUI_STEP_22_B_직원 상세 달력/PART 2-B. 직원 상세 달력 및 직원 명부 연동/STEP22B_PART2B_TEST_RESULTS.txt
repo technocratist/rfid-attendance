@@ -1,0 +1,28 @@
+STEP 22-B PART 2-B automated test results
+Environment: Linux, Python 3.12.16, SQLite 3.55.0.
+No graphical display; real Tk GUI tests skipped.
+
+Group                                                 Total  Passed  Skip  Fail/Error
+Employee calendar dedicated                              17      15     2           0
+Calendar query, overall calendar, schedule GUI           50      46     4           0
+Employee roster and contract integration/GUI             42      34     8           0
+Attendance, card employee, admin, navigation             66      55    11           0
+TOTAL                                                   175     150    25           0
+
+Executed with PYTHONPATH=tests:. from project root:
+python -m unittest test_admin_employee_schedule_calendar -v
+python -m unittest test_admin_calendar_query test_admin_overall_schedule_calendar test_admin_schedule_gui_integration -v
+python -m unittest test_admin_employee_roster_navigation test_admin_employee_contract_integration test_admin_employment_term_gui -v
+python -m unittest test_admin_attendance_integration test_admin_card_employee_integration test_admin_integration test_gui_navigation test_page_navigator -v
+
+Dedicated tests: exact ID, wrong scope rejection, employee branch and role
+access, no-contract month, expected/missing vs rest, active partial/full
+substitutions, cancelled schedules, multiple shifts, known/unknown breaks,
+month-end overnight carry-in and no double counting, calendar navigation,
+source filter/offset and selected contract restoration, logout and stale
+snapshot clearing. Real GUI tests for workspace and employee routes are
+included but skipped in this environment. Existing 60-employee calendar
+and schedule batch tests passed.
+
+Production databases and employee CLI/GUI EXEs are unchanged.
+No full-project test suite, Windows or real graphical verification was run.

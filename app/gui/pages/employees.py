@@ -164,9 +164,12 @@ class EmployeeForm(tk.Frame):
 
 class EmployeesPage(PlaceholderPage):
     def __init__(self, parent, theme, spec, navigate, *, operation=None, authorize=None, term_operation=None,
-                 audit_loader=None, authorize_audit=None, card_operation=None, lock_factory=None, attendance_opener=None):
+                 audit_loader=None, authorize_audit=None, card_operation=None, lock_factory=None, attendance_opener=None, calendar_loader=None):
         self.operation = operation
         self.attendance_opener = attendance_opener
+        self.calendar_loader = calendar_loader
+        self.calendar_view = None
+        self._calendar_origin = None
         self.authorize = authorize
         self.card_operation,self.lock_factory=card_operation,lock_factory
         self.card_dialog=None
@@ -250,6 +253,9 @@ class EmployeesPage(PlaceholderPage):
         self.edit_button.pack(side="right",padx=5)
         self.detail_button = button(actions,"직원 상세",self.open_detail,variant="secondary")
         self.detail_button.pack(side="right")
+        if calendar_loader is not None:
+            self.calendar_button = button(actions,"직원 상세 달력",self.open_selected_calendar,variant="secondary")
+            self.calendar_button.pack(side="right",padx=5)
         self.table = DataTable(self.list_panel, COLUMNS, height=10)
         # The natural Treeview width is the sum of all 17 columns. Do not
         # propagate that width into the root's screen-based minimum; the
@@ -282,7 +288,8 @@ class EmployeesPage(PlaceholderPage):
         return self._visible and self.operation is not None
 
     def _list_live(self):
-        return self._live() and getattr(self, "terms_view", None) is None
+        return (self._live() and getattr(self, "terms_view", None) is None
+                and self.__dict__.get("calendar_view") is None)
 
     def _buttons(self):
         ready = self._list_live() and self._branch is not None and self.form is None
@@ -295,6 +302,8 @@ class EmployeesPage(PlaceholderPage):
         enable(self.next_button, ready and self._offset + PAGE_LIMIT < self._total)
         if self.terms_button is not None:
             enable(self.terms_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
+        if self.__dict__.get("calendar_button") is not None:
+            enable(self.calendar_button, ready and self._delete_pending is None and any(i in self._rows for i in self.table.selected_ids()))
         # Leave refresh enabled for a corrected/migrated DB, while visible.
         enable(self.search_button, self._list_live() and self.form is None)
         if hasattr(self, "reset_button"):
@@ -327,6 +336,7 @@ class EmployeesPage(PlaceholderPage):
         self._reset_controls()
         self._close_card_dialog()
         self._close_audit()
+        self._close_calendar()
         self._close_terms()
         self._close_form()
         self._clear_list()
@@ -499,7 +509,8 @@ class EmployeesPage(PlaceholderPage):
     def _open_employee_cards(self):
         view=self.terms_view
         if (not self._live() or view is None or view.form is not None or self.form is not None
-                or self.audit_view is not None or self.card_dialog is not None):
+                or self.audit_view is not None or self.card_dialog is not None
+                or self.__dict__.get("calendar_view") is not None):
             return False
         try:
             self.authorize()
@@ -569,18 +580,85 @@ class EmployeesPage(PlaceholderPage):
                                     detail=detail, on_edit=self._edit_from_detail if detail else None,
                                     on_audit=self._open_employee_audit if detail and self.audit_loader is not None else None,
                                     **({"on_cards":self._open_employee_cards} if detail and self.__dict__.get("card_operation") is not None else {}),
-                                    **({"on_attendance":self._open_employee_attendance} if detail and self.__dict__.get("attendance_opener") is not None else {}))
+                                    **({"on_attendance":self._open_employee_attendance} if detail and self.__dict__.get("attendance_opener") is not None else {}),
+                                    **({"on_calendar":self._open_detail_calendar} if detail and self.__dict__.get("calendar_loader") is not None else {}))
         self.terms_view = view
         self.list_panel.grid_remove()
         view.grid(row=0,column=0,sticky="nsew")
         self._buttons()
         return view.refresh()
 
+    def open_selected_calendar(self):
+        if (not self._list_live() or self._branch is None or self.form is not None
+                or self._delete_pending is not None or self.__dict__.get("calendar_loader") is None
+                or self.card_dialog is not None):
+            return False
+        ids=self.table.selected_ids()
+        if len(ids)!=1 or ids[0] not in self._rows:return False
+        return self._open_calendar(ids[0],"list")
+
+    def _open_detail_calendar(self):
+        view=self.terms_view
+        if (not self._live() or view is None or not view.detail_mode or view._overview is None
+                or view.form is not None or self.form is not None or self.audit_view is not None
+                or self.card_dialog is not None or self.__dict__.get("calendar_view") is not None
+                or self.__dict__.get("calendar_loader") is None):
+            return False
+        return self._open_calendar(view.employee_id,"detail")
+
+    def _open_calendar(self,employee_id,origin):
+        try:self.authorize()
+        except AuthError:
+            self._auth_failed()
+            return False
+        from app.gui.pages.employee_schedule_calendar import EmployeeScheduleCalendar
+        child=EmployeeScheduleCalendar(self,self.theme,self.spec,self.navigate,
+                employee_id=employee_id,query_loader=self.calendar_loader,authorize=self.authorize,
+                on_back=self._return_from_calendar)
+        self.calendar_view=child
+        self._calendar_origin=origin
+        if origin=="detail":self.terms_view.grid_remove()
+        else:self.list_panel.grid_remove()
+        child.grid(row=0,column=0,sticky="nsew")
+        self._buttons()
+        child.on_show()
+        return True
+
+    def _close_calendar(self):
+        child=self.__dict__.get("calendar_view")
+        if child is not None:
+            self.calendar_view=None
+            self._calendar_origin=None
+            child.on_close()
+            child.destroy()
+            if self.terms_view is not None:self.terms_view.grid()
+            else:self.list_panel.grid()
+
+    def _return_from_calendar(self):
+        child=self.__dict__.get("calendar_view")
+        if not self._live() or child is None:return False
+        try:self.authorize()
+        except AuthError:
+            self._auth_failed()
+            return False
+        employee_id=child.employee_id
+        origin=self._calendar_origin
+        self._close_calendar()
+        if origin=="detail" and self.terms_view is not None:
+            ids=self.terms_view.table.selected_ids()
+            return self.terms_view._load(self.terms_view._offset,selected=ids[0] if ids else None)
+        loaded=self._load(*self._filters,self._offset,**self._criteria)
+        if loaded and employee_id in self._rows:
+            self.table.tree.selection_set(employee_id)
+            self.table.tree.see(employee_id)
+        return loaded
+
     def _open_employee_attendance(self):
         view=self.terms_view
         if (not self._live() or view is None or not view.detail_mode or view._overview is None
                 or self.form is not None or view.form is not None or self.audit_view is not None
-                or self.card_dialog is not None or self.attendance_opener is None):
+                or self.card_dialog is not None or self.attendance_opener is None
+                or self.__dict__.get("calendar_view") is not None):
             return False
         try:
             self.authorize()
@@ -594,7 +672,7 @@ class EmployeesPage(PlaceholderPage):
 
     def _edit_from_detail(self):
         view = self.terms_view
-        if not self._live() or view is None or self.audit_view is not None or self.form is not None or view.form is not None:
+        if not self._live() or view is None or self.audit_view is not None or self.form is not None or view.form is not None or self.__dict__.get("calendar_view") is not None:
             return False
         try:
             employee = self.operation("get", view.employee_id)
@@ -612,7 +690,8 @@ class EmployeesPage(PlaceholderPage):
     def _open_employee_audit(self):
         view = self.terms_view
         if (not self._live() or view is None or view.form is not None or self.form is not None
-                or self.audit_view is not None or self.audit_loader is None or self.authorize_audit is None):
+                or self.audit_view is not None or self.audit_loader is None or self.authorize_audit is None
+                or self.__dict__.get("calendar_view") is not None):
             return False
         try:
             self.authorize_audit()
@@ -652,7 +731,7 @@ class EmployeesPage(PlaceholderPage):
             self._buttons()
 
     def _return_from_terms(self):
-        if not self._live() or self.terms_view is None or self.audit_view is not None or self.form is not None:
+        if not self._live() or self.terms_view is None or self.audit_view is not None or self.form is not None or self.__dict__.get("calendar_view") is not None:
             return False
         employee_id = self.terms_view.employee_id
         self._close_terms()
@@ -831,6 +910,7 @@ class EmployeesPage(PlaceholderPage):
         if self.operation is not None:
             self._close_card_dialog()
             self._close_audit()
+            self._close_calendar()
             self._close_terms()
             self._close_form()
             self._branch = None
