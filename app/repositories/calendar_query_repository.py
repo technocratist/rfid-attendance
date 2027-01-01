@@ -84,8 +84,13 @@ class CalendarQueryRepository:
                 JOIN employees oe ON oe.employee_id=o.employee_id
                 JOIN employees re ON re.employee_id=r.employee_id
                 WHERE l.status='ACTIVE' AND
-                ((oe.branch_id=? AND o.schedule_id IN ({marks})) OR (re.branch_id=? AND r.schedule_id IN ({marks})))""",
-                (branch,*part,branch,*part))
+                l.substitution_id IN (
+                    SELECT substitution_id FROM work_schedule_substitutions
+                    WHERE status='ACTIVE' AND original_schedule_id IN ({marks})
+                    UNION ALL SELECT substitution_id FROM work_schedule_substitutions
+                    WHERE status='ACTIVE' AND replacement_schedule_id IN ({marks}))
+                AND (oe.branch_id=? OR re.branch_id=?)""",
+                (*part,*part,branch,branch))
             for r in rows:
                 if r["original_branch"] != branch or r["replacement_branch"] != branch or r["replacement_status"] != "PLANNED":
                     raise CalendarQueryUnavailable("대타 연결의 무결성을 확인하세요.")

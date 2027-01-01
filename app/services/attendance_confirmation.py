@@ -21,6 +21,7 @@ class Row:
     term: dict | None
     issues: tuple
     events: tuple
+    external: tuple = ()
 
     @property
     def saved(self):
@@ -116,6 +117,7 @@ class AttendanceConfirmationService(AttendanceJudgmentService):
             events = db.events(day,day_epoch(dt))
             if events:
                 errors.append("RFID 이벤트 검토 필요")
+            external = list(errors)
             if not contract:
                 if db.one("SELECT 1 FROM attendance_records WHERE employee_id=? AND work_date=? AND status<>'VOID'",day) or db.one(
                     "SELECT 1 FROM work_schedules WHERE employee_id=? AND work_date=? AND status='PLANNED'",day) or (d and (d.leave or d.saved)):
@@ -126,7 +128,8 @@ class AttendanceConfirmationService(AttendanceJudgmentService):
                 errors.extend(AttendanceConfirmationPolicy.blockers(d,today,now))
                 if db.paid(day,day):
                     errors.append("급여 마감")
-            row = Row(day,d,contract,tuple(dict.fromkeys(errors)),events)
+                    external.append("급여 마감")
+            row = Row(day,d,contract,tuple(dict.fromkeys(errors)),events,tuple(external))
             rows.append(row)
             if errors or (contract and not row.confirmed):
                 issues.append(day)
@@ -167,42 +170,45 @@ class AttendanceConfirmationService(AttendanceJudgmentService):
     def apply(self, expected, action, reason, dates=()):
         reason = Validation.reason(reason)
         with self._scope(True) as (repo,s):
-            w = self._week(repo,expected.employee,expected.anchor)
-            if w!=expected:
-                raise CorrectionConflict("조회 후 근태가 변경되었습니다. 다시 조회하세요.")
-            db = WeeklyAttendanceRepository(repo,w.employee)
-            at,admin = int(self.now()),s.admin_id
-            if action=="week":
-                require(not dates,"주별 확정은 한 주 전체에 적용됩니다.")
-                require(not w.active and not w.issues,"주 종료 및 일별 확정·검토 상태를 확인하세요.")
-                row = db.create(w.first,w.end,at,admin)
-                key = row["confirmation_id"]
-                snapshot = dict(row,version=key,format_version=1,summary=w.summary,
-                                days=[r.snapshot() for r in w.rows if r.term])
-                audit(repo,s,WEEK,key,None,snapshot,reason,"CONFIRM")
-                return key
-            require(action in ("days","release","unweek"),"처리 유형 오류")
-            release = action!="days"
-            selected = [r for r in w.rows if r.day in dates]
-            if action!="unweek":
-                require(selected and len(selected)==len(dates),"해당 주의 날짜를 선택하세요.")
-                for r in selected:
-                    require(r.confirmed==release and r.saved and not db.paid(r.day,r.day),
-                            r.day+" · 확정 여부 또는 급여 마감을 확인하세요.")
-                    if not release:
-                        require(r.term and not r.issues and not w.active,r.day+" · 확정 불가")
-            else:
-                require(w.active and not dates,"확정된 주를 선택하세요.")
-            if release and w.active:
-                key = w.active["confirmation_id"]
-                require(not w.paid and db.revoke(key,at,admin,reason)==1,"급여 마감 또는 해제 충돌")
-                audit(repo,s,WEEK,key,w.active,dict(w.active,revoked_at=at,revoked_by=admin),reason,"REVOKE")
+            return self._confirm(repo,s,expected,action,reason,dates)
+
+    def _confirm(self,repo,s,expected,action,reason,dates):
+        w = self._week(repo,expected.employee,expected.anchor)
+        if w!=expected:
+            raise CorrectionConflict("조회 후 근태가 변경되었습니다. 다시 조회하세요.")
+        db = WeeklyAttendanceRepository(repo,w.employee)
+        at,admin = int(self.now()),s.admin_id
+        if action=="week":
+            require(not dates,"주별 확정은 한 주 전체에 적용됩니다.")
+            require(not w.active and not w.issues,"주 종료 및 일별 확정·검토 상태를 확인하세요.")
+            row = db.create(w.first,w.end,at,admin)
+            key = row["confirmation_id"]
+            snapshot = dict(row,version=key,format_version=1,summary=w.summary,
+                            days=[r.snapshot() for r in w.rows if r.term])
+            audit(repo,s,WEEK,key,None,snapshot,reason,"CONFIRM")
+            return key
+        require(action in ("days","release","unweek"),"처리 유형 오류")
+        release = action!="days"
+        selected = [r for r in w.rows if r.day in dates]
+        if action!="unweek":
+            require(selected and len(selected)==len(dates),"해당 주의 날짜를 선택하세요.")
             for r in selected:
-                new = db.set_day(r.saved,None if release else at,None if release else admin)
-                require(new,"일별 확정 충돌")
-                public = lambda x:{k:v for k,v in x.items() if k!="reason"}
-                audit(repo,s,DAY,new["day_status_id"],public(r.saved),public(new),reason,
-                      "REVOKE" if release else "CONFIRM")
+                require(r.confirmed==release and r.saved and not db.paid(r.day,r.day),
+                        r.day+" · 확정 여부 또는 급여 마감을 확인하세요.")
+                if not release:
+                    require(r.term and not r.issues and not w.active,r.day+" · 확정 불가")
+        else:
+            require(w.active and not dates,"확정된 주를 선택하세요.")
+        if release and w.active:
+            key = w.active["confirmation_id"]
+            require(not w.paid and db.revoke(key,at,admin,reason)==1,"급여 마감 또는 해제 충돌")
+            audit(repo,s,WEEK,key,w.active,dict(w.active,revoked_at=at,revoked_by=admin),reason,"REVOKE")
+        for r in selected:
+            new = db.set_day(r.saved,None if release else at,None if release else admin)
+            require(new,"일별 확정 충돌")
+            public = lambda x:{k:v for k,v in x.items() if k!="reason"}
+            audit(repo,s,DAY,new["day_status_id"],public(r.saved),public(new),reason,
+                  "REVOKE" if release else "CONFIRM")
 
 
 class ConfirmedAttendanceQueryService(AttendanceConfirmationService):

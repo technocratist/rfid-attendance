@@ -19,7 +19,7 @@ from app.services.attendance_correction_service import CorrectionError
 
 def health(at,interval):
     if not at:
-        return "검사 이력 없음 · 별도 검사기 실행 필요"
+        return "검사 이력 없음 · 직원용 CLI·GUI 실행 확인"
     age=time.time()-at
     return ("검사 지연 · " if age>interval*2+5 or age<0 else "")+"최근 검사 "+stamp(at)
 

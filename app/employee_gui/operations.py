@@ -7,6 +7,7 @@ from threading import Lock
 
 from app.cli.error_handler import classify_error, log_error, log_result
 from app.infrastructure.backup_worker import BackupWorker
+from app.infrastructure.embedded_alert_worker import EmbeddedAlertWorker
 from app.infrastructure.logging_config import configure_logging, close_logging
 from app.employee_gui.operational_feedback import OperationalFeedback
 
@@ -33,6 +34,7 @@ class GuiOperations:
     def __init__(self, config, *, sound=True, backup=True, backup_factory=BackupWorker,
                  audio_factory=OperationalFeedback):
         self.config, self.backup_enabled, self.backup_factory = config, backup, backup_factory
+        self.alerts = EmbeddedAlertWorker()
         self.logger = self.backup_worker = None
         self._lock = Lock()
         self._backup_state = "WAITING" if backup else "OFF"
@@ -68,6 +70,7 @@ class GuiOperations:
     def committed(self, result, scan_no):
         self._try_log(lambda logger: log_result(logger, result, scan_no))
         if result.clock_quality == "SUSPECT" and not self.clock_hold:
+            self.alerts.stop()
             self.clock_hold = True
             self.warning("CLOCK_HOLD_ACTIVE")
 
@@ -108,6 +111,9 @@ class GuiOperations:
                   "ON" if self.audio.enabled else "OFF")
         if self.clock_hold:
             self.warning("CLOCK_HOLD_ACTIVE")
+        if getattr(session, "schema_version", 1) == 11:
+            self.alerts.start(self.config.db, self.config.branch, session.input_source,
+                              session.schema_version, self.clock_hold, self)
         if not self.backup_enabled:
             self.warning("BACKUP_DISABLED")
             return
@@ -159,6 +165,7 @@ class GuiOperations:
         # No background thread is allowed to access the window.
         # Existing STEP14 worker owns its own snapshot connection and lock.
         try:
+            self.alerts.close()
             if self.backup_worker is not None:
                 self.backup_worker.close()
         finally:

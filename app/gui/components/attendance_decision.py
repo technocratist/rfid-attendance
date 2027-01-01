@@ -46,7 +46,8 @@ class Editor(tk.Toplevel):
         self.reason=entry(bar,self.theme,width=22)
         self.reason.pack(side="left",fill="x",expand=True,padx=8)
         button(bar,"닫기",self.close,variant="secondary",width=6).pack(side="right")
-        button(bar,"저장",lambda:self.guard(self.save),width=7).pack(side="right",padx=4)
+        self.save_button=button(bar,"저장",lambda:self.guard(self.save),width=7)
+        self.save_button.pack(side="right",padx=4)
         self.bar=bar
         self.update_idletasks()
         self.grab_set()

@@ -27,6 +27,7 @@ def self_test(*, tk_factory=None):
     from app.employee_gui.session import open_session
     from app.employee_gui.controller import AttendanceController
     from app.employee_gui.operations import GuiOperations
+    from app.infrastructure.attendance_alert_worker import AttendanceAlertWorker  # frozen import smoke only
     if os.name == "nt":
         import winsound
     if sqlite3.sqlite_version_info < (3, 38, 0):

@@ -37,7 +37,11 @@ def check(repo,emp,first,last):
 
 
 def shifts(repo,emp,a,b):
-    q=CalendarQueryRepository(repo.conn)
+    # The repository is scoped to one authorized SQLite transaction. Reuse schema
+    # checks only, never cache mutable schedules across reads.
+    q=getattr(repo,"calendar_reader",None)
+    if q is None:
+        q=repo.calendar_reader=CalendarQueryRepository(repo.conn)
     rows=q.schedules.calendar_rows(repo.branch,[emp],a.isoformat(),b.isoformat())
     links=q.active_links(repo.branch,tuple(r.schedule_id for r in rows))
     return tuple(sorted((p for p in shift_views(rows,links) if p.segments),key=lambda p:p.start_at))
@@ -204,28 +208,31 @@ class WorkAllocationService(AttendanceCorrectionService):
     def save(self,expected,parts,reason,*,release=False):
         reason=Validation.reason(reason)
         with self._scope(True) as (repo,s):
-            current=distribution(repo,expected.record.record_id)
-            if current!=expected:
-                raise CorrectionConflict("기록·휴게·일정 또는 배분이 변경되었습니다. 다시 조회하세요.")
-            r=current.record
-            last=local_datetime(r.check_out_at-1).date().isoformat()
-            require(r.confirmed_at is None,"확정 기록입니다.")
-            AttendanceLockPolicy.check(repo.conn,r.employee_id,r.work_date,last,None)
-            parts=tuple(parts)
-            if release:
-                require(current.saved and not parts,"해제할 기존 배분을 확인하세요.")
-            else:
-                current.validate(parts)
-            for day in {p.work_date for p in current.plans}|{r.work_date}:
-                AttendanceLockPolicy.check(repo.conn,r.employee_id,day,day,None)
-                invalidate(repo,s,r.employee_id,day,day)
-            db=WorkAllocationRepository(repo.conn,r.record_id)
-            db.replace(parts,s.admin_id)
-            def snap(rows):
-                return dict(employee_id=r.employee_id,record_revision=r.revision,
-                            schedule_versions={p.schedule_id:p.revision for p in current.plans},
-                            allocations=[dict(id=k,**asdict(p)) for k,p in rows])
-            audit(repo,s,"attendance_allocations",r.record_id,snap(current.saved),snap(db.rows()),reason)
+            return self._store_parts(repo,s,expected,parts,reason,release)
+
+    def _store_parts(self,repo,s,expected,parts,reason,release):
+        current=distribution(repo,expected.record.record_id)
+        if current!=expected:
+            raise CorrectionConflict("기록·휴게·일정 또는 배분이 변경되었습니다. 다시 조회하세요.")
+        r=current.record
+        last=local_datetime(r.check_out_at-1).date().isoformat()
+        require(r.confirmed_at is None,"확정 기록입니다.")
+        AttendanceLockPolicy.check(repo.conn,r.employee_id,r.work_date,last,None)
+        parts=tuple(parts)
+        if release:
+            require(current.saved and not parts,"해제할 기존 배분을 확인하세요.")
+        else:
+            current.validate(parts)
+        for day in {p.work_date for p in current.plans}|{r.work_date}:
+            AttendanceLockPolicy.check(repo.conn,r.employee_id,day,day,None)
+            invalidate(repo,s,r.employee_id,day,day)
+        db=WorkAllocationRepository(repo.conn,r.record_id)
+        db.replace(parts,s.admin_id)
+        def snap(rows):
+            return dict(employee_id=r.employee_id,record_revision=r.revision,
+                        schedule_versions={p.schedule_id:p.revision for p in current.plans},
+                        allocations=[dict(id=k,**asdict(p)) for k,p in rows])
+        audit(repo,s,"attendance_allocations",r.record_id,snap(current.saved),snap(db.rows()),reason)
 
 
 @dataclass(frozen=True)
@@ -312,43 +319,46 @@ class AttendanceJudgmentService(AttendanceCorrectionService):
     def save(self,expected,status,counts,late,early,reason):
         reason=Validation.reason(reason)
         with self._scope(True) as (repo,s):
-            emp,day=expected.employee,expected.day
-            d=self._day(repo,emp,day)
-            if expected!=d:
-                raise CorrectionConflict("근태 근거가 변경되었습니다. 다시 조회하세요.")
-            AttendanceLockPolicy.check(repo.conn,emp,day,day,None)
-            require(status in STATES and day<=local_datetime(int(self.now())).date().isoformat(),"판정일 또는 상태를 확인하세요.")
-            require(all(type(v) is int and 0<=v<=86400 for v in (late,early)),"인정 시간은 0~24시간입니다.")
-            if status in ("PENDING","REVIEW"):
-                counts=None
-            else:
-                require(counts in (0,1),"출근 인정 여부를 선택하세요.")
-            if status=="WORKED":
-                require(d.records and all(r.worked_seconds is not None and r.confirmed_at is None for r in d.records),
-                        "완료된 기록과 실제 휴게를 확인하세요.")
-                for dist in d.allocations:
-                    require(not dist.stale,"일정 변경 · 실적 재배분 필요")
-                    dist.validate(tuple(x for _,x in dist.saved))
-                require("일정 종료 전" not in d.issues,"일정 종료 후 판정하세요.")
-            elif status=="ABSENT":
-                require(not d.records and not d.leave and d.plans and not counts and "일정 종료 전" not in d.issues,
-                        "근무 기록·승인 휴가·예정 일정과 출근 인정 여부를 확인하세요.")
-            elif status=="NOT_REQUIRED":
-                require(not d.plans and not d.records and not d.leave,"근무 의무 또는 실적이 있습니다.")
-            elif status in ("APPROVED_LEAVE","PAID_LEAVE"):
-                require(d.leave and d.proposal==status and counts==d.leave.counts,"승인 휴가 및 출근 인정 정보를 확인하세요.")
-            require(status in ("WORKED","REVIEW") or not (late or early),"해당 판정에 지각·조퇴 시간을 입력할 수 없습니다.")
-            days=AttendanceReviewRepository(repo.conn,repo.branch)
-            old=d.saved
-            dtype=old["day_type"] if old else ("CONTRACTED" if any(p.kind=="NORMAL" for p in d.plans)
-                  else "EXTRA" if d.records or d.plans else "OFF")
-            require(days.save(emp,day,dtype,status,revision=old["revision"] if old else None,
-                counts=counts,late=late,early=early,leave=d.leave.kind if d.leave else None)==1,"저장 충돌")
-            repo.conn.execute("""UPDATE work_day_status SET reason=?,reviewed_at=unixepoch(),reviewed_by=?
-                WHERE employee_id=? AND work_date=?""",(reason,s.admin_id,emp,day))
-            new=days.search(day,day,employee=emp)[0]
-            def public(row):
-                return {k:v for k,v in row.items() if k!="reason"} if row else None
-            audit(repo,s,"work_day_status",new["day_status_id"],public(old),
-                  dict(public(new),observed_late_seconds=d.late,observed_early_seconds=d.early),
-                  reason,"UPDATE" if old else "CREATE")
+            return self._store_day(repo,s,expected,status,counts,late,early,reason)
+
+    def _store_day(self,repo,s,expected,status,counts,late,early,reason):
+        emp,day=expected.employee,expected.day
+        d=self._day(repo,emp,day)
+        if expected!=d:
+            raise CorrectionConflict("근태 근거가 변경되었습니다. 다시 조회하세요.")
+        AttendanceLockPolicy.check(repo.conn,emp,day,day,None)
+        require(status in STATES and day<=local_datetime(int(self.now())).date().isoformat(),"판정일 또는 상태를 확인하세요.")
+        require(all(type(v) is int and 0<=v<=86400 for v in (late,early)),"인정 시간은 0~24시간입니다.")
+        if status in ("PENDING","REVIEW"):
+            counts=None
+        else:
+            require(counts in (0,1),"출근 인정 여부를 선택하세요.")
+        if status=="WORKED":
+            require(d.records and all(r.worked_seconds is not None and r.confirmed_at is None for r in d.records),
+                    "완료된 기록과 실제 휴게를 확인하세요.")
+            for dist in d.allocations:
+                require(not dist.stale,"일정 변경 · 실적 재배분 필요")
+                dist.validate(tuple(x for _,x in dist.saved))
+            require("일정 종료 전" not in d.issues,"일정 종료 후 판정하세요.")
+        elif status=="ABSENT":
+            require(not d.records and not d.leave and d.plans and not counts and "일정 종료 전" not in d.issues,
+                    "근무 기록·승인 휴가·예정 일정과 출근 인정 여부를 확인하세요.")
+        elif status=="NOT_REQUIRED":
+            require(not d.plans and not d.records and not d.leave,"근무 의무 또는 실적이 있습니다.")
+        elif status in ("APPROVED_LEAVE","PAID_LEAVE"):
+            require(d.leave and d.proposal==status and counts==d.leave.counts,"승인 휴가 및 출근 인정 정보를 확인하세요.")
+        require(status in ("WORKED","REVIEW") or not (late or early),"해당 판정에 지각·조퇴 시간을 입력할 수 없습니다.")
+        days=AttendanceReviewRepository(repo.conn,repo.branch)
+        old=d.saved
+        dtype=old["day_type"] if old else ("CONTRACTED" if any(p.kind=="NORMAL" for p in d.plans)
+              else "EXTRA" if d.records or d.plans else "OFF")
+        require(days.save(emp,day,dtype,status,revision=old["revision"] if old else None,
+            counts=counts,late=late,early=early,leave=d.leave.kind if d.leave else None)==1,"저장 충돌")
+        repo.conn.execute("""UPDATE work_day_status SET reason=?,reviewed_at=unixepoch(),reviewed_by=?
+            WHERE employee_id=? AND work_date=?""",(reason,s.admin_id,emp,day))
+        new=days.search(day,day,employee=emp)[0]
+        def public(row):
+            return {k:v for k,v in row.items() if k!="reason"} if row else None
+        audit(repo,s,"work_day_status",new["day_status_id"],public(old),
+              dict(public(new),observed_late_seconds=d.late,observed_early_seconds=d.early),
+              reason,"UPDATE" if old else "CREATE")

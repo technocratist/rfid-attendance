@@ -178,6 +178,7 @@ def self_test():
     from app.cli.rich_output import RichPresentation
     from app.models.attendance_result import AttendanceResult
     from attendance_cli import main as _attendance_main
+    from app.infrastructure.attendance_alert_worker import AttendanceAlertWorker  # frozen import smoke only
     if os.name == "nt":
         import winsound  # required by the existing beep player, no beep emitted
     if sqlite3.sqlite_version_info < (3, 38, 0):

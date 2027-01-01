@@ -1,4 +1,4 @@
-"""Dedicated process, independent of both UI event loops and the RFID reader."""
+"""Shared scanner, independent of both UI event loops and the RFID reader."""
 from pathlib import Path
 from threading import Event
 import logging
@@ -14,6 +14,7 @@ class AttendanceAlertWorker:
     def __init__(self,db,branch,*,clock=capture_clock):
         self.path=Path(db).expanduser().resolve()
         self.branch=branch
+        self.logger=logging
         self.clock=clock
         self.monitor=ClockMonitor(*clock())
         self.stop_event=Event()
@@ -32,15 +33,16 @@ class AttendanceAlertWorker:
         if not self.path.is_file():
             raise FileNotFoundError("Existing DB required")
         with instance_lock(self.lock):
+            self.logger.info("ALERT_WORKER_ACTIVE")
             while not self.stop_event.is_set():
                 try:
                     delay,events=self.tick()
                     if events or once:
-                        logging.info("Attendance alert transitions: %d",len(events))
+                        self.logger.info("Attendance alert transitions: %d",len(events))
                 except (OSError,sqlite3.Error,CorrectionError,CalendarQueryUnavailable) as err:
                     if once:
                         raise
-                    logging.warning("Alert scan failed (%s), retry in 5s",type(err).__name__)
+                    self.logger.warning("Alert scan failed (%s), retry in 5s",type(err).__name__)
                     delay=5
                 if once:
                     break

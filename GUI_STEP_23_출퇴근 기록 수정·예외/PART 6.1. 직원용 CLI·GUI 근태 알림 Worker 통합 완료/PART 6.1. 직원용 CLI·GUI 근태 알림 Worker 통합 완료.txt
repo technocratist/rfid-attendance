@@ -1,0 +1,120 @@
+STEP 23 PART 6.1. 직원용 CLI·GUI 근태 알림 Worker 통합 완료
+말씀하신 운영 방식이라면 Worker를 별도로 실행할 필요가 없습니다. 직원용 프로그램이 상시 실행되는 구조이므로 백그라운드 스레드로 통합하는 편이 운영과 배포 모두 간편합니다.
+
+1. 주요 개발 내용
+개발 항목	구현 내용	상태
+CLI Worker 통합	CLI 실행 시 자동 시작	완료
+GUI Worker 통합	직원용 GUI 실행 시 자동 시작	완료
+백그라운드 처리	RFID 입력과 독립적인 스레드 사용	완료
+자동 검사	기본 30초 간격 검사	완료
+중복 실행 방지	동일 DB·지점별 실행 잠금	완료
+자동 인계	기존 Worker 종료 시 내장 Worker가 검사 인계	완료
+정상 종료	프로그램 종료 시 Worker 종료 및 스레드 정리	완료
+장애 격리	Worker 오류 발생 시에도 출퇴근 처리 유지	완료
+시스템 시각 이상	시각 신뢰성 문제 발생 시 검사 중단	완료
+EXE 빌드 검증	자체 검사에 Worker 모듈 로딩 검증 추가	완료
+관리자 GUI	검사기 실행 안내 문구 변경	완료
+
+변경된 운영 구조
+직원용 프로그램 하나만 실행하면 다음 세 가지 기능이 함께 동작합니다.
+- RFID 출퇴근 처리
+- SQLite 자동 백업
+- 근태 이상 감지 및 알림 생성
+
+실행 상태별 동작
+실행 상태	RFID 처리	근태 알림 검사
+직원용 CLI 실행	O	O
+직원용 GUI 실행	O	O
+직원용 CLI + 관리자 GUI	O	O
+직원용 GUI + 관리자 GUI	O	O
+관리자 GUI만 실행	X	X
+모든 프로그램 종료	X	X
+직원용 TEST 모드	테스트 처리	X
+--check, --self-test	X	X
+
+기존 독립 실행 Worker는 유지했습니다. 향후 별도 운영이 필요한 환경에서도 사용할 수 있으며, 중복 검사는 실행 잠금으로 방지합니다.
+
+3. 프로젝트 변경 사항
+파일	구분
+attendance_cli.py	수정
+cli_entry.py	수정
+attendance_gui_entry.py	수정
+app/employee_gui/operations.py	수정
+app/infrastructure/attendance_alert_worker.py	수정
+app/infrastructure/embedded_alert_worker.py	신규
+app/gui/pages/attendance_alerts.py	수정
+tests/test_embedded_alert_worker.py	신규
+STEP23_PART6_1_README.md	신규
+STEP23_PART6_1_TEST_RESULTS.txt	신규
+
+DB 변경 사항
+없습니다.
+- SQLite v11 유지
+- 기존 출퇴근 기록 유지
+- 기존 근태 알림 데이터 및 설정 유지
+- cli_config.json 신규 설정 항목 없음
+- 추가 패키지 설치 불필요
+
+// 단일 테스트
+python -m unittest discover -s tests -p "test_embedded_alert_worker.py" -v
+// 기존 근태 알림 테스트
+python -m unittest discover -s tests -p "test_admin_attendance_alerts.py" -v
+// 전체 프로젝트 테스트
+python -m unittest discover -s tests -v
+
+5. 직원용 CLI·GUI 재빌드
+
+// STEP 1. 기존 배포 폴더 보관
+$stamp = Get-Date -Format yyyyMMdd_HHmmss
+
+foreach ($dir in 'cli_dist','gui_dist') {
+    if (Test-Path -LiteralPath $dir) {
+        Rename-Item -LiteralPath $dir -NewName "${dir}_$stamp" -ErrorAction Stop
+    }
+}
+
+// STEP 2. 직원용 CLI·GUI 빌드
+.\windows\build_cli.ps1
+.\windows\build_gui.ps1
+
+// STEP 3. 실행 사전 검사
+.\cli_dist\cli.exe --config .\cli_config.json --check
+
+$LASTEXITCODE
+
+$p = Start-Process -FilePath ".\gui_dist\attendance_gui.exe" -ArgumentList '--config .\cli_config.json --check' -Wait -PassThru
+
+$p.ExitCode
+
+// 수동 테스트 직원용 CLI
+.\cli_dist\cli.exe --config .\cli_config.json
+// 수동 테스트 직원용 GUI
+Start-Process -FilePath ".\gui_dist\attendance_gui.exe" -ArgumentList '--config .\cli_config.json'
+// 관리자 GUI
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+번호	테스트 항목	기대 결과
+01	직원용 GUI 실행	Worker 자동 시작
+02	RFID 카드 입력 없이 30초 이상 대기	최근 검사 시각 갱신
+03	관리자 GUI 종료	Worker 계속 동작
+04	관리자 GUI 재실행	알림 및 검사 이력 유지
+05	예정 출근 시각 10분 경과	미출근 알림 생성
+06	지각 직원 출근 태그	미출근 해소 및 지각 알림 생성
+07	직원용 GUI 종료	내장 Worker 종료
+08	직원용 CLI 실행	Worker 자동 재시작
+09	기존 알림 재검사	중복 생성 방지
+10	직원용 프로그램 모두 종료	검사 시각 갱신 중단
+
+Worker 실행 로그 확인
+// 기본 로그 경로를 사용한다면 별도 PowerShell에서 확인할 수 있습니다.
+Get-Content .\logs\attendance.log -Tail 50 -Wait |
+    Select-String "ALERT_WORKER"
+
+로그	의미
+ALERT_WORKER_ACTIVE	검사기 실행 잠금 획득
+ALERT_WORKER_STANDBY	기존 검사기 종료 대기
+ALERT_WORKER_STOP	검사기 종료
+ALERT_WORKER_START_FAILED	검사기 시작 실패
+ALERT_WORKER_FAILED	검사기 실행 오류
+ALERT_WORKER_CLOCK_HOLD	시스템 시각 이상으로 실행 보류
+
+git commit -m "feat(attendance): embed attendance alert worker into employee CLI and GUI"

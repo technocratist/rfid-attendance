@@ -35,11 +35,12 @@ class WeeklyAttendanceRepository:
             yield "미해결 근태 알림"
 
     def events(self,day,start):
+        # Drive event lookup from this employee’s assignments, not all tags in the branch.
         return tuple(tuple(r) for r in self.db.execute("""SELECT e.event_id,e.tagged_at,e.outcome,e.clock_quality
-            FROM attendance_events e JOIN card_assignments c USING(assignment_id)
+            FROM card_assignments c CROSS JOIN attendance_events e ON e.assignment_id=c.assignment_id
             WHERE c.employee_id=? AND e.branch_id=? AND (e.outcome='REVIEW' OR e.clock_quality='SUSPECT')
             AND (e.tagged_at BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM attendance_records r
-                WHERE r.work_date=? AND r.status<>'VOID' AND e.event_id IN (r.check_in_event_id,r.check_out_event_id)))
+                WHERE r.employee_id=c.employee_id AND r.work_date=? AND r.status<>'VOID' AND e.event_id IN (r.check_in_event_id,r.check_out_event_id)))
             AND coalesce((SELECT resolution FROM attendance_event_reviews v WHERE v.event_id=e.event_id
                 AND v.resolution<>'NOTE' ORDER BY v.created_at DESC,v.rowid DESC LIMIT 1),'')
                 NOT IN ('LINKED','IGNORED') ORDER BY e.tagged_at,e.event_id""",

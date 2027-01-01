@@ -79,6 +79,7 @@ class AttendanceReviewPage(PlaceholderPage):
         tools.grid(row=2,sticky="ew",pady=9)
         self.info=label(tools,theme,fg=BLUE)
         self.info.pack(side="left")
+        button(tools,"일괄 확정",lambda:self.decision("bulk"),width=10).pack(side="right",padx=5)
         button(tools,"선택 기록 열기",self.open_selected).pack(side="right")
         button(tools,"+ 근무 수동 등록",self.create,variant="secondary").pack(side="right",padx=6)
         actions=tk.Frame(self,bg=self.cget("bg"))
@@ -255,6 +256,11 @@ class AttendanceReviewPage(PlaceholderPage):
             return
         item=self.selected()
         try:
+            if mode=="bulk":
+                from app.gui.components.attendance_bulk import AttendanceBulkConfirmationPage
+                self.run(lambda:None)
+                self.dialog=AttendanceBulkConfirmationPage(self)
+                return
             if mode=="allocate":
                 if not item or not item.key.startswith("r:") or "확정·보호" in item.tags:
                     raise CorrectionError("전체 또는 미확정에서 수정 가능한 근무 기록을 선택하세요.")

@@ -12,6 +12,7 @@ from app.cli.error_handler import log_result, log_error
 from app.infrastructure.logging_config import DEFAULT_LOG_DIR, configure_logging, close_logging, get_logger
 from app.infrastructure.sound_player import play_sound
 from app.infrastructure.backup_worker import BackupWorker
+from app.infrastructure.embedded_alert_worker import EmbeddedAlertWorker
 from app.services.backup_service import DEFAULT_INTERVAL_MINUTES, DEFAULT_KEEP
 from app.models.exceptions import ConfigurationError, SchemaVersionError, PostCommitStateError
 from app.repositories.settings_repository import SettingsRepository
@@ -30,7 +31,7 @@ def _safe_notice(emit, message):
 
 def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
         reader=input, emit=print, player=play_sound, clock_monitor=None, logger=None,
-        backup_worker=None, presentation=None, lifecycle=None):
+        backup_worker=None, presentation=None, lifecycle=None, alerts=None):
     logger = logger if logger is not None else get_logger()
     if not supports_attendance_schema(conn):
         raise SchemaVersionError('지원하지 않는 DB 스키마 버전')
@@ -52,6 +53,9 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
     clock_hold = bool(service.clock_state.get_hold())
     if clock_hold:
         logger.warning("CLOCK_HOLD_ACTIVE")
+    if alerts is not None:
+        alerts.start(conn.execute("PRAGMA database_list").fetchone()[2], branch_code,
+                     source, schema_version(conn), clock_hold, logger)
     backup_state = "OFF"
     if backup_worker is not None:
         try:
@@ -130,6 +134,8 @@ def run(conn, branch_code, device_code, *, source='MANUAL_TEST', sound=True,
             return 1
 
         # DB commit confirmed: output or sound cannot undo it.
+        if alerts is not None and getattr(result, "clock_quality", None) == "SUSPECT":
+            alerts.stop()
         log_result(logger, result, scan_no)
         try:
             if presentation is None:
@@ -188,7 +194,7 @@ def _run_args(args, *, lifecycle=None):
             logger.warning("CLI_RICH_UNAVAILABLE exception=%s", type(exc).__name__)
             _safe_notice(lambda msg: print(msg, file=sys.stderr),
                          "Rich 화면 사용 불가: 일반 텍스트 모드로 실행합니다.")
-        with closing(get_connection(args.db)) as conn:
+        with closing(get_connection(args.db)) as conn, closing(EmbeddedAlertWorker()) as alerts:
             phase = "STARTUP"
             if not args.no_auto_backup:
                 backup_worker = BackupWorker(args.db, args.backup_dir,
@@ -199,7 +205,7 @@ def _run_args(args, *, lifecycle=None):
                        source='HID' if args.hid else 'MANUAL_TEST',
                        sound=not args.no_sound, logger=logger, backup_worker=backup_worker,
                        reader=input if presentation is None else presentation.read,
-                       presentation=presentation, lifecycle=lifecycle)
+                       presentation=presentation, lifecycle=lifecycle, alerts=alerts)
             phase = "CLEANUP"
         return code
     except KeyboardInterrupt:
