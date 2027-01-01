@@ -1,0 +1,155 @@
+STEP 23 PART 2. 다음 근무일 출근 처리 개발 완료
+STEP 23 PART 1의 SQLite v11을 기반으로 이전 근무일의 퇴근 기록이 누락되어도 새로운 근무일에 안전하게 출근할 수 있도록 구현했습니다.
+
+1. 주요 개발 내용
+STEP	개발 항목	상태
+23.6-A	이전 미퇴근 기록 식별	완료
+23.6-B	다음 근무일 출근 정책	완료
+23.6-C	정상·대타·야간근무 일정 연동	완료
+23.6-D	CLI 자동 태그 모호성 처리	완료
+23.6-E	직원용 GUI 명시적 출근 처리	완료
+23.6-F	퇴근 누락 안내 메시지	완료
+23.6-G	트랜잭션 및 장애 복구	완료
+23.22-A	출퇴근 회귀 테스트	완료
+23.22-B	실제 RFID 장치 테스트	테스트 도구 작성 완료, 실물 검증 필요
+
+2. 변경된 출퇴근 처리 방식
+기존 근무일에 퇴근을 누락한 경우
+김민수 직원이 1월 4일 출근한 후 퇴근 태그를 잊어버리고 다음 날 다시 출근하는 상황입니다.
+
+1월 5일 출근 처리 전
+근무일	출근	퇴근	상태
+2027-01-04	09:00	미등록	OPEN
+
+1월 5일 출근 처리 후
+근무일	출근	퇴근	상태
+2027-01-04	09:00	미등록	REVIEW
+2027-01-05	09:02	미등록	OPEN
+
+이전 근무 기록에는 다음 정보가 저장됩니다.
+
+컬럼	저장값
+status	REVIEW
+missing_checkout	1
+check_out_at	NULL
+review_reason	PREVIOUS_CHECKOUT_MISSING
+
+이전 퇴근 시각은 자동으로 추정하지 않습니다. 이후 STEP 23 PART 3에서 관리자가 직접 확인하고 보완합니다.
+
+직원용 GUI 표시 메시지
+
+기존 직원용 GUI의 처리 결과 표시 영역에 다음 안내가 출력됩니다.
+
+김민수 | 출근 완료 · 이전 근무일 퇴근 누락 · 관리자에게 확인을 요청해주세요.
+
+태그 시각도 함께 표시됩니다.
+
+3. 출퇴근 판정 정책
+STEP 22에서 개발한 근무 일정과 대타근무의 실제 유효 구간을 재사용합니다.
+
+상황	직원용 GUI	직원용 CLI
+정상적인 당일 출근	출근	출근
+정상적인 당일 퇴근	퇴근	퇴근
+이전 퇴근 누락 및 명확한 다음 일정	신규 출근	신규 출근
+이전 퇴근 누락 및 일정 없음, 16시간 초과	명시적 출근 허용	검토 요청
+자정 교차 야간근무 중	기존 근무 유지	기존 근무 기준 처리
+연속 근무로 구분이 모호한 경우	검토 요청	검토 요청
+중복 태그	차단	차단
+확정 근태·급여 기간 변경 시도	차단	차단
+시스템 시각 이상	검토 요청	검토 요청
+
+신규 판정 기준값
+구체적인 시간 범위가 지정되지 않은 부분은 다음과 같이 초기 설정했습니다.
+
+설정 항목	초기값
+예정 출근 전 허용 범위	60분
+CLI 자동 신규 출근 판정 범위	예정 출근부터 60분 이내
+예정 퇴근 전후 모호성 검사 범위	30분
+장시간 근무 검토 기준	기존 설정 16시간
+
+60분과 30분 기준은 next_day_checkin_policy.py에서 관리합니다.
+
+이 기준은 출퇴근 태그의 방향을 판단하기 위한 기준입니다. 지각 인정 여부와 급여 계산에는 영향을 주지 않습니다.
+
+4. 트랜잭션 및 데이터 보호
+다음 작업을 하나의 트랜잭션으로 처리합니다.
+- 이전 근무 기록을 REVIEW로 변경
+- 퇴근 누락 여부 기록
+- 신규 RFID 이벤트 저장
+- 신규 OPEN 근무 기록 생성
+- 이전 기록과 신규 기록의 감사 로그 저장
+
+중간에 오류가 발생하면 전체 작업을 롤백합니다.
+
+보호 항목	적용 여부
+기존 RFID 원본 이벤트 보존	적용
+이전 출근 시각 보존	적용
+퇴근 시각 자동 추정 금지	적용
+직원별 OPEN 최대 1건	적용
+과거 퇴근 누락 REVIEW 복수 허용	적용
+확정 근태 변경 제한	적용
+확정 급여 변경 제한	적용
+시스템 자동 처리 감사 로그	적용
+강제 종료 후 데이터 복구	검증 완료
+
+자동 전환은 SYSTEM 수행자로 감사 로그에 기록합니다.
+
+5. 프로젝트 변경 사항
+파일	구분
+app/services/next_day_checkin_policy.py	신규
+app/services/attendance_service.py	수정
+app/services/attendance_query_policy.py	수정
+app/repositories/attendance_record_repository.py	수정
+app/employee_gui/controller.py	수정
+app/cli/output_handler.py	수정
+app/cli/rich_output.py	수정
+app/cli/error_handler.py	수정
+app/gui/attendance_event_table.py	수정
+scripts/next_day_hardware_test.py	신규
+tests/test_next_day_checkin.py	신규
+STEP23_PART2_README.md	신규
+STEP23_PART2_TEST_RESULTS.txt	신규
+
+DB 변경 사항
+추가 DB 마이그레이션은 필요하지 않습니다.
+
+STEP 23 PART 1에서 확장한 v11을 그대로 사용합니다.
+DB	적용 방침
+attendance_dev_test.db	v11 사용
+attendance.db	기존 운영 DB 유지
+신규 스키마	없음
+추가 Python 패키지	없음
+
+기존 지원 스키마에서는 기존 출퇴근 처리 방식을 유지합니다. 신규 정책은 v11에서 활성화됩니다.
+
+// 단일
+python -m unittest discover -s tests -p "test_next_day_checkin.py" -v
+// PART1 회귀 테스트
+python -m unittest discover -s tests -p "test_admin_attendance_correction.py" -v
+
+// DB 스키마 확인
+python -c "from app.database.connection import get_connection; c=get_connection('data/attendance_dev_test.db',read_only=True); print('DB Version:',c.execute('PRAGMA user_version').fetchone()[0]); c.close()"
+
+// 직원용 프로그램 설정 확인
+python cli_entry.py --config .\cli_config.json --check
+python attendance_gui_entry.py --config .\cli_config.json --check
+// 직원용 GUI
+python attendance_gui.py --config .\cli_config.json
+
+// 퇴근 누락 처리 결과 검증
+// 001은 실제 테스트 직원 사번으로 변경합니다.
+python -m scripts.next_day_hardware_test verify --db data/attendance_dev_test.db --branch-code BR --employee-code 001
+
+PASS: previous REVIEW + current OPEN + HID event + system audit
+
+// 추가 기능 — 하루를 기다리지 않고 실물 카드 테스트
+// 전날 퇴근 누락 상황을 바로 재현할 수 있도록 선택적인 테스트 도구도 추가했습니다.
+$demo = python -m scripts.next_day_hardware_test prepare
+
+// 출근 버튼을 누르고 동일 카드를 태그합니다. 프로그램 종료 후 검증합니다.
+python -m scripts.next_day_hardware_test verify --db (Join-Path (Split-Path $demo) demo.db) --employee-code 001
+
+git commit -m "feat(attendance): support next-day check-in with missing checkout recovery" `
+-m "Introduce schedule-aware attendance session policies for CLI and GUI." `
+-m "Preserve unresolved checkout records and create new sessions atomically." `
+-m "Add employee notifications, system audit logs and crash recovery tests."

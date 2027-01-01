@@ -2,7 +2,7 @@
 import os
 import sys
 
-from app.cli.output_handler import LABELS, safe_text
+from app.cli.output_handler import LABELS, safe_text, reason_text
 from app.infrastructure.system_clock import local_datetime
 
 # Deliberately use the standard terminal palette, including legacy Windows CMD.
@@ -60,7 +60,7 @@ class RichPresentation:
             content.append(safe_text(result.employee_name), style="bold")
         if result.reason:
             content.append("  |  ", style="dim")
-            content.append(safe_text(result.reason), style="dim")
+            content.append(safe_text(reason_text(result.reason)), style="dim")
         if result.clock_quality == "SUSPECT":
             content.append("  |  ", style="dim")
             content.append("시간 이상: SUSPECT", style="bold yellow")

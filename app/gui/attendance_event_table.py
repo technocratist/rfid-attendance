@@ -29,6 +29,9 @@ REASON_LABELS = {
     "MONOTONIC_REVERSED":"경과 시간 역전", "CLOCK_DRIFT":"시각 편차",
     "SESSION_REQUIRES_REVIEW":"근무 기록 검토 필요", "ALREADY_CHECKED_IN":"중복 출근",
     "BEFORE_PREVIOUS_END":"이전 근무 종료 전", "NO_OPEN_SESSION":"출근 없는 퇴근",
+    "PREVIOUS_CHECKOUT_MISSING":"이전 근무 퇴근 누락",
+    "SHIFT_DIRECTION_UNCLEAR":"출퇴근 구분 검토 필요",
+    "ATTENDANCE_PERIOD_LOCKED":"근태·급여 확정 기간",
     "OTHER_REVIEW_REASON":"기타 사유 (상세 비공개)",
 }
 REASON_FILTERS = {"전체":None, **{REASON_LABELS.get(code,code):code for code in sorted(REASON_CODES)}}

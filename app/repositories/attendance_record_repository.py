@@ -14,6 +14,17 @@ class AttendanceRecordRepository:
             WHERE branch_id=? AND employee_id=? AND check_out_at IS NULL
             AND status <> 'VOID' ''', (branch_id, employee_id)).fetchone()
 
+    def detach_missing(self,branch_id,session):
+        changed=self.conn.execute("""UPDATE attendance_records SET status='REVIEW',
+            missing_checkout=1,review_reason='PREVIOUS_CHECKOUT_MISSING',
+            revision=revision+1,updated_at=unixepoch()
+            WHERE branch_id=? AND record_id=? AND employee_id=? AND revision=?
+            AND status='OPEN' AND check_out_at IS NULL AND confirmed_at IS NULL
+            AND missing_checkout=0""",(branch_id,session["record_id"],session["employee_id"],
+                                        session["revision"])).rowcount
+        if changed!=1:
+            raise RuntimeError("Previous session changed during check-in")
+
     def latest_end(self, branch_id, employee_id):
         return self.conn.execute('''SELECT max(check_out_at) FROM attendance_records
             WHERE branch_id=? AND employee_id=? AND status <> 'VOID' ''',

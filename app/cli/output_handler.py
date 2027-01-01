@@ -5,6 +5,17 @@ import unicodedata
 LABELS = {'CHECK_IN':'출근 완료','CHECK_OUT':'퇴근 완료','DUPLICATE':'중복 태그',
           'UNREGISTERED':'미등록 카드','INACTIVE':'사용 불가','REVIEW':'관리자 검토 필요','INVALID':'잘못된 입력'}
 
+SHIFT_MESSAGES = {
+    "PREVIOUS_CHECKOUT_MISSING": "이전 근무일 퇴근 누락 · 관리자에게 확인을 요청해주세요.",
+    "SHIFT_DIRECTION_UNCLEAR": "출퇴근 구분이 어려워 처리하지 않았습니다. 관리자에게 확인해주세요.",
+    "ATTENDANCE_PERIOD_LOCKED": "확정된 근태·급여 기간입니다. 관리자에게 확인해주세요.",
+}
+
+
+def reason_text(code):
+    return SHIFT_MESSAGES.get(code,code)
+
+
 def safe_text(value):
     return ''.join(c if not unicodedata.category(c).startswith('C') else '?' for c in str(value))
 
@@ -14,7 +25,7 @@ def format_result(result):
     if result.employee_name:
         parts.append(safe_text(result.employee_name))
     if result.reason:
-        parts.append(safe_text(result.reason))
+        parts.append(safe_text(reason_text(result.reason)))
     if result.clock_quality == "SUSPECT":
         parts.append("시간 이상: SUSPECT")
     return ' | '.join(parts)

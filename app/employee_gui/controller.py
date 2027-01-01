@@ -1,4 +1,5 @@
 """GUI input controller. No auto-toggle, queueing or unconfirmed success."""
+from app.cli.output_handler import SHIFT_MESSAGES
 from app.cli.error_handler import classify_error
 from app.employee_gui.rfid_input import HIDInput
 from app.infrastructure.rfid_reader import parse_rfid_input
@@ -14,6 +15,8 @@ OUTCOME_TEXT = {
     "INVALID": ("잘못된 카드 입력", "error"),
 }
 REASON_TEXT = {
+    **SHIFT_MESSAGES,
+    "PREVIOUS_CHECKOUT_MISSING": "출근 완료 · " + SHIFT_MESSAGES["PREVIOUS_CHECKOUT_MISSING"],
     "ALREADY_CHECKED_IN": "이미 출근 상태입니다.",
     "NO_OPEN_SESSION": "진행 중인 출근 기록이 없습니다.",
     "MANUAL_TEST_ONLY": "테스트 모드: 근무 기록 저장 없음",

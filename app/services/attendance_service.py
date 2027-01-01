@@ -144,6 +144,36 @@ class AttendanceService:
             return finish('DUPLICATE','RECENT_TRANSITION')
         self._pending_guard = (key, scan.received_monotonic)
         session = self.records.get_unclosed(b,e)
+        if self.conn.execute("PRAGMA user_version").fetchone()[0]==11:
+            from app.services.next_day_checkin_policy import AttendanceSessionPolicy, ROLLOVER
+            from app.services.audit_service import AuditService
+            from app.models.audit import AuditActor
+            if session and scan.tagged_at<session["check_in_at"]:
+                return clock_review("CLOCK_REVERSED",session["record_id"])
+            if not session:
+                last_end=self.records.latest_end(b,e)
+                if last_end is not None and scan.tagged_at<last_end:
+                    return clock_review("BEFORE_PREVIOUS_END")
+            decision=AttendanceSessionPolicy(self.conn,b,e).evaluate(session,scan.tagged_at,action,maximum)
+            if decision==ROLLOVER:
+                old_id=session["record_id"]
+                audit=AuditService(self.conn,b,AuditActor.system())
+                with audit.track("attendance_records",old_id,"REVIEW",ROLLOVER):
+                    self.records.detach_missing(b,session)
+                    event=finish("CHECK_IN",ROLLOVER)
+                    new_id=self.records.open(b,e,work_date,scan.tagged_at,event.event_id)
+                # The system actor has no administrator identity. Preserve the
+                # old/new relationship in the same transaction's audit trail.
+                audit.repo.append(branch_id=b,actor=audit.actor,action="CREATE",
+                    table="attendance_records",target_id=new_id,before=None,
+                    after={"previous_record_id":old_id,"check_in_event_id":event.event_id,
+                           "employee_id":e,"status":"OPEN","work_date":work_date,
+                           "check_in_at":scan.tagged_at},reason=ROLLOVER)
+                return AttendanceResult(event.event_id,"CHECK_IN",scan.tagged_at,ROLLOVER,
+                                        e,employee["name"],new_id,clock.quality)
+            if decision:
+                self._pending_guard=None
+                return finish("REVIEW",decision,session["record_id"] if session else None)
         if session:
             rid = session['record_id']
             elapsed = scan.tagged_at-session['check_in_at']
