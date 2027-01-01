@@ -1,0 +1,133 @@
+STEP 22-C PART 1. 대타근무 데이터 계층·서비스 개발 완료
+기존 STEP 22-B PART 3을 기반으로 대타근무 등록, 수정, 교체, 취소 및 근무시간 계산 기능을 구현했습니다.
+
+이번 패치는 SQLite v9 → v10 마이그레이션이 필요합니다.
+
+1. 주요 개발 내용
+STEP	세부 개발 항목	구현 내용	상태
+22.15	DB·Repository	대타 연결 및 교체 이력 관리	✅ 완료
+22.16	등록 Service	재직 상태, 계약, 관리자 세션 검증 및 트랜잭션	✅ 완료
+22.18-A	사유 규칙	사유 분류 및 상세 사유 검증	✅ 완료
+22.19-A	대체 범위 계산	전체·일부 대체 및 잔여 근무 구간 계산	✅ 완료
+22.20-A	휴게·순근무 계산	자정 교차, 휴게 구간 및 순근무시간 계산	✅ 완료
+22.21-A	정상·대타 집계	정상·추가·대타근무시간 분리 집계	✅ 완료
+22.22	시간 충돌 검사	중복 배정, 타 근무지 및 자정 교차 충돌 차단	✅ 완료
+22.23-A	수정·교체·취소	변경 이력, 동시 수정 검사 및 감사 로그	✅ 완료
+22.T-K	단위 테스트	데이터 무결성 및 기존 기능 회귀 검증	✅ 완료
+
+2. 대타근무 처리 방식
+2.1 전체 대체
+김민수의 정상 근무를 이서연이 전부 대체하는 경우입니다.
+항목	김민수	이서연
+기존 정상 근무	15:00~21:00	없음
+대타 등록 후	전체 대체	15:00~21:00
+예정 휴게시간	—	30분
+예정 순근무시간	0시간	5시간 30분
+자동 결근 처리	없음	없음
+
+김민수의 기존 근로계약과 정상 근무 일정 원본은 보존됩니다.
+
+2.2 일부 대체
+김민수의 정상 근무 중 일부만 이서연이 대체할 수 있습니다.
+시간대	근무자	근무 유형
+15:00~18:00	김민수	정상 근무
+18:00~21:00	이서연	대타근무
+
+2.3 복수 직원 분할 대체
+한 직원의 근무를 여러 직원이 나누어 대체하는 것도 지원합니다.
+
+시간대	근무자	근무 유형
+15:00~17:00	김민수	정상 근무
+17:00~19:00	이서연	대타근무
+19:00~21:00	박준범	대타근무
+
+이서연의 대타근무만 취소하면 다음과 같이 복원됩니다.
+
+시간대	근무자	근무 유형
+15:00~19:00	김민수	정상 근무
+19:00~21:00	박준범	대타근무
+
+다른 직원의 대타 배정은 유지됩니다.
+
+2.4 대타근무 사유
+내부 코드	표시 명칭
+PERSONAL	개인 사정
+ILLNESS	질병
+LEAVE	휴가
+SHORTAGE	인력 부족
+OTHER	기타
+
+- 기타 선택 시 상세 사유 입력 필수
+- 상세 사유 최대 500자
+- 수정·교체·취소 사유 최대 300자 및 입력 필수
+- 상세 사유는 DB에 보관하고 일반 감사 로그와 조회 모델에서는 제외
+
+2.5 변경 제한 정책
+상황	처리
+본인이 본인의 대타 등록	차단
+휴직·퇴직 직원 대타 등록	차단
+유효한 근로계약 없음	차단
+원래 근무시간 범위 초과	차단
+동일 대체 구간 중복 배정	차단
+다른 지점의 근무시간과 충돌	차단
+자정 교차 근무시간 충돌	차단
+지정 휴무일에 대타 등록	차단
+기존 RFID 출퇴근 기록 존재	변경 제한
+확정 급여 존재	변경 제한
+다른 관리자가 먼저 일정 변경	재조회 요청
+감사 로그 저장 실패	전체 롤백
+
+3. DB 스키마 변경 사항
+기존 v9에서 작성한 work_schedule_substitutions 테이블을 확장했습니다.
+
+추가 컬럼	설명
+workplace_code	실제 대타 근무지
+reason_code	대타 사유 분류
+previous_substitution_id	교체·수정 이전 대타 연결 UUID
+cancel_reason	취소·수정·교체 사유
+
+추가로 교체 이력의 중복 연결 방지 인덱스와 데이터 무결성 검증 트리거를 적용했습니다.
+
+기존 데이터 보존
+데이터	처리
+관리자 계정	유지
+직원 정보	유지
+RFID 카드 및 할당 정보	유지
+출퇴근 기록	유지
+근로계약	유지
+기존 정상 근무 일정	유지
+기존 대타 연결 기록	유지
+감사 로그	유지
+
+기존 v9 대타 기록에 없는 신규 컬럼 값은 NULL로 유지합니다.
+
+4. 프로젝트 변경 사항
+신규 핵심 파일
+파일	역할
+app/database/schema_v10.sql	신규 DB용 전체 스키마
+app/database/substitution_schema.py	v10 확장 DDL
+app/database/substitution_migration.py	마이그레이션 및 백업
+app/models/substitution.py	대타 입력·조회·미리보기 모델
+app/repositories/substitution_repository.py	대타근무 저장 및 조회
+app/services/substitution_policy.py	대체 범위 및 시간 계산 정책
+app/services/substitution_service.py	대타근무 비즈니스 로직
+scripts/migrate_substitutions.py	마이그레이션 실행 스크립트
+tests/test_admin_substitution_core.py	전용 테스트
+기존 스키마 버전 검사, 일정 Repository, 달력 집계 및 감사 로그 Repository도 수정했습니다.
+
+총 19개 파일이 패치에 포함됩니다.
+
+python -m scripts.migrate_substitutions --db data/attendance_dev_test.db --check
+python -m scripts.migrate_substitutions --db data/attendance_dev_test.db --apply
+python -m scripts.migrate_substitutions --db data/attendance_dev_test.db --check
+
+// 단일 테스트
+python -m unittest discover -s tests -p "test_admin_substitution_core.py" -v
+// 관리자 GUI 통합
+python -m scripts.run_admin_gui_tests --require-gui
+
+// 수동 테스트
+// 현재 PART 1에서는 관리자 GUI에 새로운 대타근무 등록 버튼이 나타나지 않는 것이 정상입니다. GUI는 PART 2에서 작성합니다.
+python admin_gui.py --db data/attendance_dev_test.db --branch-code BR
+
+git commit -m "feat(schedule): implement substitution management core and SQLite v10 migration" -m "Add full and partial shift substitution, split coverage, replacement history, conflict detection, transactional audit logging and regression tests."

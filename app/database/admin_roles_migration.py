@@ -10,7 +10,7 @@ import sqlite3
 import tempfile
 
 from app.database.connection import get_connection
-from app.database.schema_versions import ROLE_SCHEMA_VERSIONS, SUPPORTED_SCHEMA_VERSIONS, work_schedule_schema_complete
+from app.database.schema_versions import ROLE_SCHEMA_VERSIONS, SUPPORTED_SCHEMA_VERSIONS, work_schedule_schema_complete, substitution_schema_complete
 from app.database.schema_versions import schema_version, role_schema_complete, employee_schema_complete, profile_schema_complete, conditions_schema_complete, schedule_schema_complete, variable_schema_complete, card_state_schema_complete
 from app.database.admin_roles_schema import ROLE_COLUMNS_SQL, ROLE_GUARDS_SQL
 from app.infrastructure.password_hasher import check_hash_format
@@ -39,7 +39,7 @@ def integrity(conn, *, version):
         r"^CREATE\s+(?:UNIQUE\s+)?(TABLE|VIEW|INDEX|TRIGGER)\s+([a-zA-Z_][a-zA-Z_0-9]*)",
         source, re.MULTILINE)}
     actual = {tuple(row) for row in conn.execute("SELECT type,name FROM sqlite_schema")}
-    if not required <= actual or (version in ROLE_SCHEMA_VERSIONS and not role_schema_complete(conn)) or (version >= 3 and not employee_schema_complete(conn)) or (version >= 4 and not profile_schema_complete(conn)) or (version >= 5 and not conditions_schema_complete(conn)) or (version >= 6 and not schedule_schema_complete(conn)) or (version >= 7 and not variable_schema_complete(conn)) or (version >= 8 and not card_state_schema_complete(conn)) or (version >= 9 and not work_schedule_schema_complete(conn)):
+    if not required <= actual or (version in ROLE_SCHEMA_VERSIONS and not role_schema_complete(conn)) or (version >= 3 and not employee_schema_complete(conn)) or (version >= 4 and not profile_schema_complete(conn)) or (version >= 5 and not conditions_schema_complete(conn)) or (version >= 6 and not schedule_schema_complete(conn)) or (version >= 7 and not variable_schema_complete(conn)) or (version >= 8 and not card_state_schema_complete(conn)) or (version >= 9 and not work_schedule_schema_complete(conn)) or (version >= 10 and not substitution_schema_complete(conn)):
         raise MigrationError("필수 DB 스키마가 누락되었습니다.")
     if [r[0] for r in conn.execute("PRAGMA integrity_check")] != ["ok"]:
         raise MigrationError("DB 무결성 검사 실패.")

@@ -1,0 +1,135 @@
+STEP 22-C PART 1 | Linux Python 3.12.16 SQLite 3.55.0
+python -m unittest discover -s tests -p "<filename>" -v
+89 modules in isolated processes. PYTHONPATH includes tests, project root and system dist-packages (Rich).
+Final runs including corrected INACTIVE fixture. Totals include new 32 tests.
+Ran 1617 | passed 1460 | skipped 157 | failures/errors 0
+Migration CLI on temporary v9: check 9 -> apply 10 -> check 10 -> ALREADY_MIGRATED.
+No Windows, interactive display, physical RFID device or end-user database tested.
+Module                                                  Run Pass Skip
+test_admin_account_management.py                         35   32    3
+test_admin_accounts_dialog_regression.py                  2    2    0
+test_admin_attendance_event_detail.py                    15   13    2
+test_admin_attendance_integration.py                     13   11    2
+test_admin_attendance_live_refresh.py                    15   13    2
+test_admin_attendance_query.py                           26   26    0
+test_admin_attendance_table_gui.py                       22   19    3
+test_admin_audit_calendar.py                             15   11    4
+test_admin_audit_view.py                                 22   17    5
+test_admin_auth_audit.py                                 18   18    0
+test_admin_auth_integration.py                           10    7    3
+test_admin_auth_transaction_entry.py                     12   12    0
+test_admin_auth_write_gate.py                             6    6    0
+test_admin_calendar_navigation_ui.py                      7    6    1
+test_admin_calendar_query.py                             16   16    0
+test_admin_card_assignment_gui.py                        18   16    2
+test_admin_card_employee_integration.py                  14   12    2
+test_admin_card_hardware_acceptance.py                    8    8    0
+test_admin_card_registration_gui.py                      19   17    2
+test_admin_card_state_integrity.py                       21   20    1
+test_admin_card_uid_permissions.py                        7    6    1
+test_admin_card_write_contention.py                       1    1    0
+test_admin_card_write_gate.py                             1    1    0
+test_admin_contract_acceptance.py                         9    7    2
+test_admin_contract_integration_v7.py                     8    7    1
+test_admin_contract_schedule.py                          16   15    1
+test_admin_dashboard.py                                  25   22    3
+test_admin_dialogs.py                                    41   29   12
+test_admin_employee_contract_integration.py               9    7    2
+test_admin_employee_gui.py                               16   10    6
+test_admin_employee_management.py                        21   21    0
+test_admin_employee_profiles.py                          12   12    0
+test_admin_employee_roster.py                            15   13    2
+test_admin_employee_roster_navigation.py                 13   11    2
+test_admin_employee_schedule_calendar.py                 17   15    2
+test_admin_employment_conditions.py                      12   11    1
+test_admin_employment_revision_gui.py                    11   10    1
+test_admin_employment_term_gui.py                        20   16    4
+test_admin_employment_terms.py                           26   26    0
+test_admin_gui.py                                        16    0   16
+test_admin_idle_session.py                               20   18    2
+test_admin_integration.py                                11    4    7
+test_admin_layout.py                                     19   11    8
+test_admin_login.py                                      34   30    4
+test_admin_login_countdown.py                            13   11    2
+test_admin_overall_schedule_calendar.py                  17   15    2
+test_admin_password_change.py                            31   29    2
+test_admin_registration.py                               29   29    0
+test_admin_registration_gui.py                           25   21    4
+test_admin_repository.py                                 27   27    0
+test_admin_rfid_card_core.py                             20   20    0
+test_admin_roles_v2.py                                   20   19    1
+test_admin_schedule_editor.py                            18   17    1
+test_admin_schedule_gui_integration.py                   17   15    2
+test_admin_schedule_sync.py                              23   23    0
+test_admin_session.py                                    33   30    3
+test_admin_structure.py                                  16   15    1
+test_admin_styles.py                                     27   21    6
+test_admin_substitution_core.py                          32   32    0
+test_admin_system_status.py                              25   23    2
+test_admin_variable_schedule.py                          12   11    1
+test_admin_work_schedule_storage.py                      12   12    0
+test_attendance_actions.py                               32   32    0
+test_attendance_policy.py                                 8    8    0
+test_attendance_service.py                               10   10    0
+test_audit_service.py                                    23   23    0
+test_auth_gui.py                                          8    0    8
+test_auth_service.py                                     26   26    0
+test_backup.py                                           33   33    0
+test_cli_output.py                                        8    8    0
+test_cli_recovery.py                                     27   27    0
+test_db_connection_recovery.py                            7    7    0
+test_employee_button_state.py                            23   23    0
+test_employee_gui.py                                     42   32   10
+test_employee_hardware_integration.py                     8    8    0
+test_employee_operations.py                              21   21    0
+test_employee_recovery.py                                15   15    0
+test_employee_rfid.py                                    48   47    1
+test_gui_navigation.py                                   10   10    0
+test_logging.py                                          19   19    0
+test_packaged_cli.py                                     24   24    0
+test_packaged_gui.py                                     17   15    2
+test_page_navigator.py                                   18   18    0
+test_password_hasher.py                                  24   24    0
+test_repositories.py                                     14   14    0
+test_rfid_input.py                                        8    8    0
+test_rich_cli_output.py                                  16   16    0
+test_system_clock.py                                     19   19    0
+test_windows_autostart.py                                18   18    0
+
+test_ddl_failure_rolls_back (test_admin_substitution_core.MigrationTests.test_ddl_failure_rolls_back) ... ok
+test_empty_schema_matches_migration (test_admin_substitution_core.MigrationTests.test_empty_schema_matches_migration) ... ok
+test_missing_trigger_rejected (test_admin_substitution_core.MigrationTests.test_missing_trigger_rejected) ... ok
+test_partial_schema_rejected (test_admin_substitution_core.MigrationTests.test_partial_schema_rejected) ... ok
+test_preserves_existing_links_backup_idempotence (test_admin_substitution_core.MigrationTests.test_preserves_existing_links_backup_idempotence) ... ok
+test_attendance_blocks_cancel (test_admin_substitution_core.ServiceTests.test_attendance_blocks_cancel) ... ok
+test_audit_failure_rolls_back_replacement (test_admin_substitution_core.ServiceTests.test_audit_failure_rolls_back_replacement) ... ok
+test_cannot_edit_linked_shift_or_mark_off (test_admin_substitution_core.ServiceTests.test_cannot_edit_linked_shift_or_mark_off) ... ok
+test_changed_original_rejected_and_cancelled_original_not_eligible (test_admin_substitution_core.ServiceTests.test_changed_original_rejected_and_cancelled_original_not_eligible) ... ok
+test_cross_workplace_and_midnight_conflict (test_admin_substitution_core.ServiceTests.test_cross_workplace_and_midnight_conflict) ... ok
+test_db_overlap_guard_even_for_direct_insert (test_admin_substitution_core.ServiceTests.test_db_overlap_guard_even_for_direct_insert) ... ok
+test_duplicate_coverage (test_admin_substitution_core.ServiceTests.test_duplicate_coverage) ... ok
+test_duration_only_unknown (test_admin_substitution_core.ServiceTests.test_duration_only_unknown) ... ok
+test_final_payroll (test_admin_substitution_core.ServiceTests.test_final_payroll) ... ok
+test_full_preview_zero_break_and_audit_privacy (test_admin_substitution_core.ServiceTests.test_full_preview_zero_break_and_audit_privacy) ... ok
+test_generated_schedule (test_admin_substitution_core.ServiceTests.test_generated_schedule) ... ok
+test_invalid_action_change_reason_and_direct_sql (test_admin_substitution_core.ServiceTests.test_invalid_action_change_reason_and_direct_sql) ... ok
+test_missing_contract_and_inactive_employee (test_admin_substitution_core.ServiceTests.test_missing_contract_and_inactive_employee) ... ok
+test_modify_replace_cancel_chain (test_admin_substitution_core.ServiceTests.test_modify_replace_cancel_chain) ... ok
+test_normal_plus_substitute_and_extra (test_admin_substitution_core.ServiceTests.test_normal_plus_substitute_and_extra) ... ok
+test_off_and_reviewed_dates (test_admin_substitution_core.ServiceTests.test_off_and_reviewed_dates) ... ok
+test_overnight_and_next_day (test_admin_substitution_core.ServiceTests.test_overnight_and_next_day) ... ok
+test_post_midnight_requires_valid_contract_on_new_day (test_admin_substitution_core.ServiceTests.test_post_midnight_requires_valid_contract_on_new_day) ... ok
+test_scope_and_logout (test_admin_substitution_core.ServiceTests.test_scope_and_logout) ... ok
+test_search_conditions (test_admin_substitution_core.ServiceTests.test_search_conditions) ... ok
+test_split_adjacent_cancel_only_one (test_admin_substitution_core.ServiceTests.test_split_adjacent_cancel_only_one) ... ok
+test_stale_snapshot_including_cancelled_history (test_admin_substitution_core.ServiceTests.test_stale_snapshot_including_cancelled_history) ... ok
+test_successor_cannot_point_to_a_different_original (test_admin_substitution_core.ServiceTests.test_successor_cannot_point_to_a_different_original) ... ok
+test_transfer_within_break (test_admin_substitution_core.ServiceTests.test_transfer_within_break) ... ok
+test_two_sessions_race_for_same_interval (test_admin_substitution_core.ServiceTests.test_two_sessions_race_for_same_interval) ... ok
+test_v10_employee_rfid_and_protected_replacement (test_admin_substitution_core.ServiceTests.test_v10_employee_rfid_and_protected_replacement) ... ok
+test_validation (test_admin_substitution_core.ServiceTests.test_validation) ... ok
+
+----------------------------------------------------------------------
+Ran 32 tests in 29.510s
+
+OK

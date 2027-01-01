@@ -20,9 +20,9 @@ class ScheduleGenerationService:
     def _scope(self,write=False):
         with self._access.authorized_connection(write=write) as (conn,session):
             try:
-                if (session.role not in (ADMIN,SUPER_ADMIN) or schema_version(conn)!=9
+                if (session.role not in (ADMIN,SUPER_ADMIN) or schema_version(conn) not in (9, 10)
                         or not supports_attendance_schema(conn)):
-                    raise WorkScheduleUnavailable("근무 일정 관리에는 v9 DB가 필요합니다.")
+                    raise WorkScheduleUnavailable("근무 일정 관리에는 v9/v10 DB가 필요합니다.")
                 yield ScheduleSyncPolicy(conn,session),EmployeeRepository(conn),session
             except sqlite3.Error:
                 raise WorkScheduleUnavailable("근무 일정 DB 처리 실패. 데이터와 시스템 상태를 확인하세요.") from None

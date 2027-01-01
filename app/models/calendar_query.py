@@ -142,6 +142,9 @@ class CalendarStatistics:
     review_day_count: int = 0
     unspecified_day_count: int = 0
     unknown_break_shift_count: int = 0
+    normal_net_seconds: int | None = 0
+    extra_net_seconds: int | None = 0
+    substitute_net_seconds: int | None = 0
 
 
 @dataclass(frozen=True)

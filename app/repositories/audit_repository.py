@@ -103,6 +103,9 @@ class AuditRepository:
             rule = TargetSpec(rule.pk, rule.fields + SCHEDULE_DETAIL_FIELDS, rule.private, rule.join, rule.scope)
         if table == "work_schedules" and schema_version(self.conn) >= 9:
             rule = TargetSpec(rule.pk,rule.fields+("term_id","source","break_start_at","break_end_at","revision"),rule.private,rule.join,rule.scope)
+        if table == "work_schedule_substitutions" and schema_version(self.conn) >= 10:
+            rule = TargetSpec(rule.pk, rule.fields + ("workplace_code", "reason_code", "previous_substitution_id"),
+                              rule.private + ("cancel_reason",), rule.join, rule.scope)
         cols = rule.fields + rule.private
         select = ", ".join("t." + field for field in cols)
         # rule, table and field names are all from the static registry above.

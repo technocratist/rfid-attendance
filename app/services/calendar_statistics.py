@@ -91,7 +91,13 @@ def statistics(entries):
     unknown=sum(s.effective_break_seconds is None for s in active)
     gross=sum(s.gross_seconds for s in active)
     breaks=None if unknown else sum(s.effective_break_seconds for s in active)
+    def net(kind):
+        values = [s.net_seconds for s in active if s.kind == kind]
+        return None if None in values else sum(values)
+
     return CalendarStatistics(
+        normal_net_seconds=net("NORMAL"), extra_net_seconds=net("EXTRA"),
+        substitute_net_seconds=net("SUBSTITUTE"),
         employee_count=len({s.employee_id for s in active}),
         work_day_count=len({(e,d.work_date) for e,d in rows if d.has_work}),
         calendar_work_day_count=len({d.work_date for _,d in rows if d.has_work}),

@@ -2,7 +2,7 @@
 from app.models.contract_schedule import SCHEDULE_DETAIL_FIELDS
 LEGACY_SCHEMA_VERSION = 1
 ADMIN_ROLE_SCHEMA_VERSION = 2
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 SUPPORTED_SCHEMA_VERSIONS = frozenset(range(1, CURRENT_SCHEMA_VERSION + 1))
 ROLE_SCHEMA_VERSIONS = frozenset(v for v in SUPPORTED_SCHEMA_VERSIONS if v >= 2)
 EMPLOYEE_SCHEMA_VERSIONS = frozenset(v for v in SUPPORTED_SCHEMA_VERSIONS if v >= 3)
@@ -66,7 +66,20 @@ def supports_attendance_schema(conn):
              and (version < 6 or schedule_schema_complete(conn))
              and (version < 7 or variable_schema_complete(conn))
              and (version < 8 or card_state_schema_complete(conn))
-             and (version < 9 or work_schedule_schema_complete(conn))))
+             and (version < 9 or work_schedule_schema_complete(conn))
+             and (version < 10 or substitution_schema_complete(conn))))
+
+
+def substitution_schema_complete(conn):
+    from app.database.substitution_schema import COLUMNS, OBJECTS
+    table = "work_schedule_substitutions"
+    return (_complete(conn, table, COLUMNS, OBJECTS)
+            and any(r[1]=="uq_substitution_successor" and r[2]==1 and r[4]==1
+                    for r in conn.execute("PRAGMA index_list(work_schedule_substitutions)"))
+            and [r[2] for r in conn.execute("PRAGMA index_info(uq_substitution_successor)")]
+                == ["previous_substitution_id"]
+            and any(r[2]==table and r[3]=="previous_substitution_id" and r[4]=="substitution_id"
+                    for r in conn.execute("PRAGMA foreign_key_list(work_schedule_substitutions)")))
 
 
 CONDITION_COLUMNS = frozenset({"daily_scheduled_seconds", "daily_break_seconds", "conditions_confirmed"})
