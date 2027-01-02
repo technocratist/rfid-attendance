@@ -15,7 +15,9 @@ MODES = {"day":"일별 확정","week":"주별 확정"}
 
 def summary(rows):
     counts = Counter(r.state for r in rows)
-    return "   ·   ".join([f"전체 {len(rows):,}건"] +
+    details = [f"{label} {n}건" for label in ("정상 근무","허용 범위 내 정상")
+               if (n:=sum(x.state=="ready" and x.note==label for x in rows))]
+    return "   ·   ".join(details+[f"전체 {len(rows):,}건"] +
                         [f"{title} {counts[key]:,}건" for key,title in STATES.items() if counts[key]])
 
 
@@ -26,6 +28,7 @@ class AttendanceBulkPreviewDialog:
         n = len({x.employee for x in preview.rows if x.state=="ready"})
         return messagebox.askyesno("일괄 확정 미리보기",
             f"{scope}   {preview.first} ~ {preview.last}\n{summary(preview.rows)}\n\n"
+            f"{preview.policy.label()}\n"
             f"선택 행과 관계없이 {n}명의 확정 예정 건을 모두 처리합니다.\n"
             "직원별로 저장하며 변경 충돌이 발생한 직원은 제외합니다.\n계속하시겠습니까?",
             parent=parent, default="no")
@@ -93,7 +96,7 @@ class AttendanceBulkConfirmationPage(Editor):
         self.clear()
         self.filter.choose(False)
         self.preview = self.page.run(lambda:self.service.preview(*self.params()))
-        self.caption.configure(text="주별은 주 마지막 날 기준입니다. 저장은 표시 필터와 관계없이 전체 확정 예정 건에 적용됩니다.")
+        self.caption.configure(text=self.preview.policy.label()+"\n주별은 주 마지막 날 기준입니다. 저장은 표시 필터와 관계없이 전체 확정 예정 건에 적용됩니다.")
         self.render()
 
     def render(self):

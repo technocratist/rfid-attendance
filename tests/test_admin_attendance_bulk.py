@@ -198,6 +198,11 @@ class Scale(QueryFixture):
 
     def test_month(self):
         self.seed_year()
+        # Shift 12 of 48 normal workers per day by 59 seconds in the fixture,
+        # before creating their immutable event history.
+        with closing(get_connection(self.db)) as db,db:
+            db.execute("""UPDATE attendance_records SET check_in_at=check_in_at+59
+                WHERE work_date LIKE '2026-06-%' AND cast(employee_id as integer)%5=2""")
         from app.database.attendance_correction_migration import migrate
         with closing(get_connection(self.db)) as db,db:
             db.execute("BEGIN IMMEDIATE")
@@ -217,6 +222,15 @@ class Scale(QueryFixture):
         with closing(get_connection(self.db)) as db,db:
             db.execute("""INSERT INTO employment_terms(term_id,employee_id,effective_from,hourly_wage_krw,
               schedule_type) SELECT 't'||employee_id,employee_id,'2026-01-01',12000,'VARIABLE' FROM employees""")
+        begin=perf_counter()
+        from app.services.attendance_bulk import AttendanceToleranceSimulationService,AttendanceToleranceSettings
+        api=AttendanceToleranceSimulationService(self.access,now=lambda:T)
+        before,after=api.simulate("2026-06-01","2026-06-30",None,AttendanceToleranceSettings(enabled=True))
+        print("Simulation",before,after,before.rate,after.rate,perf_counter()-begin,flush=True)
+        self.assertEqual((before.exact,after.tolerated,after.review),(720,240,240))
+        from app.services.attendance_tolerance import AttendanceToleranceService
+        AttendanceToleranceService(self.access).configure(AttendanceToleranceSettings(),
+            AttendanceToleranceSettings(enabled=True),"허용 테스트")
         begin=perf_counter()
         p=AttendanceBulkConfirmationService(self.access,now=lambda:T).preview("2026-06-01","2026-06-30")
         print("Monthly preview 60 employees, 14400 records, 1200 in month",perf_counter()-begin,flush=True)

@@ -172,7 +172,7 @@ class AttendanceConfirmationService(AttendanceJudgmentService):
         with self._scope(True) as (repo,s):
             return self._confirm(repo,s,expected,action,reason,dates)
 
-    def _confirm(self,repo,s,expected,action,reason,dates):
+    def _confirm(self,repo,s,expected,action,reason,dates,policy=None):
         w = self._week(repo,expected.employee,expected.anchor)
         if w!=expected:
             raise CorrectionConflict("조회 후 근태가 변경되었습니다. 다시 조회하세요.")
@@ -207,7 +207,17 @@ class AttendanceConfirmationService(AttendanceJudgmentService):
             new = db.set_day(r.saved,None if release else at,None if release else admin)
             require(new,"일별 확정 충돌")
             public = lambda x:{k:v for k,v in x.items() if k!="reason"}
-            audit(repo,s,DAY,new["day_status_id"],public(r.saved),public(new),reason,
+            post = public(new)
+            if policy is not None:
+                from dataclasses import asdict
+                post["tolerance_policy"] = asdict(policy)
+                if r.detail.records:
+                    actual, plan = r.detail.records[0], r.detail.plans[0]
+                    post.update(start_delta=actual.check_in_at-plan.start_at,
+                                end_delta=actual.check_out_at-plan.end_at,
+                                planned_net_seconds=plan.net_seconds,
+                                actual_net_seconds=actual.worked_seconds)
+            audit(repo,s,DAY,new["day_status_id"],public(r.saved),post,reason,
                   "REVOKE" if release else "CONFIRM")
 
 

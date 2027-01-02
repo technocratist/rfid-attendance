@@ -79,6 +79,7 @@ class AttendanceReviewPage(PlaceholderPage):
         tools.grid(row=2,sticky="ew",pady=9)
         self.info=label(tools,theme,fg=BLUE)
         self.info.pack(side="left")
+        button(tools,"자동 판정 설정",lambda:self.decision("tolerance"),variant="secondary",width=13).pack(side="right")
         button(tools,"일괄 확정",lambda:self.decision("bulk"),width=10).pack(side="right",padx=5)
         button(tools,"선택 기록 열기",self.open_selected).pack(side="right")
         button(tools,"+ 근무 수동 등록",self.create,variant="secondary").pack(side="right",padx=6)
@@ -251,11 +252,17 @@ class AttendanceReviewPage(PlaceholderPage):
         if self.dialog:
             self.dialog.lift()
             return
-        if not self.people:
+        if mode!="tolerance" and not self.people:
             self.note.configure(text="직원 목록을 먼저 조회하세요.")
             return
         item=self.selected()
         try:
+            if mode=="tolerance":
+                from app.gui.components.attendance_tolerance import AttendanceToleranceSettingsDialog
+                from app.services.attendance_tolerance import AttendanceToleranceService
+                api=AttendanceToleranceService(self.service.edits.access)
+                self.dialog=AttendanceToleranceSettingsDialog(self,api,self.run(api.settings))
+                return
             if mode=="bulk":
                 from app.gui.components.attendance_bulk import AttendanceBulkConfirmationPage
                 self.run(lambda:None)

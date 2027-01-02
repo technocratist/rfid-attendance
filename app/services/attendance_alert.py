@@ -262,5 +262,7 @@ class AttendanceAlertService(AttendanceCorrectionService):
             require(s.role==SUPER_ADMIN,"최고 관리자 권한이 필요합니다.")
             db=AttendanceAlertRepository(repo.conn,s.branch_id)
             require(AttendanceAlertSettings.read(db)==old,"정책 변경 감지 · 다시 조회하세요.")
+            from app.services.attendance_tolerance import read_policy
+            read_policy(repo.conn,s.branch_id).check(new)
             db.put("policy",asdict(new))
             audit(repo,s,"attendance_alert_settings",s.branch_id,asdict(old),asdict(new),reason)

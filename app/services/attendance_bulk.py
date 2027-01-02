@@ -15,6 +15,9 @@ from app.services.calendar_day_status_policy import classify_day
 from app.services.calendar_statistics import shift_views
 from app.services.schedule_generation_policy import valid_term
 
+from app.services.attendance_tolerance import (AttendanceToleranceSettings, AttendanceTolerancePolicy,
+    read_policy, EXACT, ALLOWED)
+
 DAY = timedelta(days=1)
 
 
@@ -40,6 +43,7 @@ class Preview:
     actor: str
     branch: str
     rows: tuple
+    policy: AttendanceToleranceSettings = AttendanceToleranceSettings()
 
 
 @dataclass(frozen=True)
@@ -65,7 +69,7 @@ class AttendanceAutoAllocationService(WorkAllocationService):
 
 class AttendanceAutoDecisionPolicy:
     @staticmethod
-    def assess(row, calendar, problems, limit, now):
+    def assess(row, calendar, problems, limit, now, policy=AttendanceToleranceSettings()):
         d = row.detail
         today = local_datetime(now).date().isoformat()
         require(not problems, " · ".join(sorted(problems)))
@@ -89,12 +93,15 @@ class AttendanceAutoDecisionPolicy:
                     "RFID 원본 태그 확인")
             require(r.confirmed_at is None and r.check_out_at<=now and p.end_at<=now,"종료·확정 상태 확인")
             require(0<r.check_out_at-r.check_in_at<limit, "장시간 또는 시간 이상")
-            require(r.check_in_at>=p.start_at and r.check_out_at<=p.end_at,"예정 외 근무 확인")
-            require(not d.late and not d.early,"지각·조퇴 의심")
+            label = AttendanceTolerancePolicy.evaluate(policy,r,p)
+            require(label in (EXACT,ALLOWED),label)
+            require(r.check_in_at<p.end_at and r.check_out_at>p.start_at,"근무 구간 검토")
             require(r.worked_seconds is not None and r.worked_seconds>0,"실제 휴게 확인 필요")
             require(sum(x.duration_seconds for x in r.breaks)==p.effective_break_seconds,
                     "예정·실제 휴게 차이")
             require(len(d.allocations)==1,"실적 배분 확인")
+            require(not policy.enabled or policy.auto_allocate or d.allocations[0].saved,
+                    "자동 배분 꺼짐 · 수동 배분 필요")
             AttendanceAutoAllocationService.parts(d.allocations[0])
             status, counts = "WORKED", 1
         if saved:
@@ -122,13 +129,19 @@ class AttendanceBulkConfirmationService(AttendanceConfirmationService):
     def preview(self, first, last, site=None, mode="day"):
         a,b = self._bounds(first,last,site,mode)
         with self._scope() as (repo,s):
+            policy = read_policy(repo.conn,s.branch_id)
             return Preview(first,last,site,mode,s.admin_id,s.branch_id,
-                           tuple(self._rows(repo,a,b,site,mode)))
+                           tuple(self._rows(repo,a,b,site,mode,policy=policy)),policy)
 
-    def _rows(self,repo,a,b,site,mode,employee=None):
+    def _rows(self,repo,a,b,site,mode,employee=None,policy=None,clock=None,week_cache=None):
         start = a-6*DAY if mode=="week" else a
         store = AttendanceBulkConfirmationRepository(repo)
         staff, terms, raw, types, links, cancelled, problems = store.load(start,b,site,employee)
+        if policy.enabled:
+            from app.services.attendance_alert import AttendanceAlertSettings, AttendanceAlertRepository
+            alerts = AttendanceAlertSettings.read(AttendanceAlertRepository(repo.conn,repo.branch))
+            if alerts.overtime:
+                store.limit = min(store.limit,alerts.long*60)
         contracts, shifts, invalid = defaultdict(list),defaultdict(list),set()
         for t in terms:
             contracts[t.employee_id].append(t)
@@ -138,11 +151,11 @@ class AttendanceBulkConfirmationService(AttendanceConfirmationService):
                 invalid.add(t.term_id)
         for p in shift_views(raw,links,cancelled):
             shifts[p.employee_id,p.work_date].append(p)
-        now = int(self.now())
+        now = int(self.now()) if clock is None else clock
         for person in staff:
             emp = person.employee_id
             info = (emp,person.employee_code,person.name)
-            weeks = {}
+            weeks = {} if week_cache is None else week_cache.setdefault(emp,{})
             seen = set()
             for i in range((b-start).days+1):
                 dt = start+i*DAY
@@ -181,13 +194,15 @@ class AttendanceBulkConfirmationService(AttendanceConfirmationService):
                             last_day = local_datetime(row.detail.records[0].check_out_at-1).date().isoformat()
                             if last_day>day and not (row.detail.allocations and row.detail.allocations[0].saved):
                                 AttendanceLockPolicy.check(repo.conn,emp,day,last_day,None)
-                        status = AttendanceAutoDecisionPolicy.assess(row,cal,problems.get(key,()),store.limit,now)
-                        state,note = "ready","정상 근무" if status=="WORKED" else "정기 휴무"
+                        status = AttendanceAutoDecisionPolicy.assess(row,cal,problems.get(key,()),store.limit,now,policy)
+                        state,note = "ready","정기 휴무"
+                        if status=="WORKED":
+                            note = AttendanceTolerancePolicy.evaluate(policy,row.detail.records[0],row.detail.plans[0])
                     except CorrectionError as exc:
                         state,note = "review",str(exc)
                 yield Candidate(*info,day,day,state,note,evidence,w.anchor)
 
-    def _days(self,repo,s,rows,reason):
+    def _days(self,repo,s,rows,reason,policy):
         emp = rows[0].employee
         allocator = AttendanceAutoAllocationService(self.access,now=self.now)
         groups = defaultdict(list)
@@ -203,7 +218,7 @@ class AttendanceBulkConfirmationService(AttendanceConfirmationService):
             groups[item.anchor].append(day)
         for anchor, dates in groups.items():
             week = self._week(repo,emp,anchor)
-            self._confirm(repo,s,week,"days",reason,dates)
+            self._confirm(repo,s,week,"days",reason,dates,policy=policy)
 
     def execute(self,preview,reason,*,progress=None):
         require(isinstance(preview,Preview),"미리보기를 다시 조회하세요.")
@@ -222,13 +237,15 @@ class AttendanceBulkConfirmationService(AttendanceConfirmationService):
             try:
                 with self._scope(True) as (repo,s):
                     require((preview.actor,preview.branch)==(s.admin_id,s.branch_id),"세션 변경")
-                    fresh = {x.first:x for x in self._rows(repo,a,b,preview.site,preview.mode,emp)}
+                    policy = read_policy(repo.conn,s.branch_id)
+                    require(policy==preview.policy,"정책 변경 · 다시 미리보기 하세요.")
+                    fresh = {x.first:x for x in self._rows(repo,a,b,preview.site,preview.mode,emp,policy)}
                     current = [fresh.get(preview.rows[i].first) for i in ids]
                     require(len(set(preview.rows[i].first for i in ids))==len(ids) and
                             all(x and x.state=="ready" and x==preview.rows[i] for i,x in zip(ids,current)),
                             "미리보기 이후 변경 · 다시 조회하세요.")
                     if preview.mode=="day":
-                        self._days(repo,s,current,reason)
+                        self._days(repo,s,current,reason,policy)
                     else:
                         for x in current:
                             self._confirm(repo,s,x.evidence[0],"week",reason,())
@@ -241,3 +258,48 @@ class AttendanceBulkConfirmationService(AttendanceConfirmationService):
             if progress is not None:
                 progress(index,len(groups))
         return Result(batch,tuple(results))
+
+
+@dataclass(frozen=True)
+class Simulation:
+    exact: int
+    tolerated: int
+    review: int
+    rest: int
+
+    @property
+    def rate(self):
+        ready = self.exact+self.tolerated
+        return 100*ready/(ready+self.review) if ready+self.review else None
+
+
+class AttendanceToleranceSimulationService(AttendanceBulkConfirmationService):
+    def simulate(self, first, last, site, proposed):
+        from app.services.attendance_alert import AttendanceAlertSettings, AttendanceAlertRepository
+        a,b = self._bounds(first,last,site,"day")
+        with self._scope() as (repo,s):
+            current = read_policy(repo.conn,s.branch_id)
+            require(type(proposed) is AttendanceToleranceSettings and proposed.version==current.version,
+                    "정책 변경 · 설정을 다시 여세요.")
+            proposed.check(AttendanceAlertSettings.read(AttendanceAlertRepository(repo.conn,s.branch_id)))
+            now = int(self.now())
+            # One denominator per employee/work date, including missing punches.
+            recorded = set(map(tuple,repo.conn.execute("""SELECT DISTINCT r.employee_id,r.work_date
+                FROM attendance_records r JOIN employees e USING(employee_id)
+                WHERE r.branch_id=? AND r.work_date BETWEEN ? AND ? AND r.status!='VOID'
+                AND (? IS NULL OR coalesce(e.workplace_code,'')=?)""",(s.branch_id,first,last,site,site))))
+            cache = {}
+            def measure(cfg):
+                exact = allowed = review = rest = 0
+                for x in self._rows(repo,a,b,site,"day",policy=cfg,clock=now,week_cache=cache):
+                    if x.state=="done":
+                        continue
+                    if x.state=="ready":
+                        exact += x.note==EXACT
+                        allowed += x.note==ALLOWED
+                        rest += x.note=="정기 휴무"
+                    elif (x.employee,x.first) in recorded or (x.evidence and
+                          (x.evidence[0].detail.plans or x.evidence[1].missing_normal)):
+                        review += 1
+                return Simulation(exact,allowed,review,rest)
+            return measure(current),measure(proposed)

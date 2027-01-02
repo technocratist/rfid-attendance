@@ -45,7 +45,10 @@ class ScheduleComparisonService:
                 session.branch_id,criteria,first,last,now,maximum)
             shifts = shift_views(raw,links,cancelled)
             exempt=defaultdict(list)
+            policy=lambda row:None
             if schema_version(attendance.conn)==11:
+                from app.services.attendance_tolerance import display_policy
+                policy=display_policy(attendance.conn,session.branch_id,first.isoformat(),last.isoformat())
                 for emp,x,y in attendance.conn.execute("""SELECT employee_id,start_date,end_date
                     FROM employee_leaves JOIN employees USING(employee_id)
                     WHERE branch_id=? AND employee_leaves.status='APPROVED'
@@ -59,7 +62,7 @@ class ScheduleComparisonService:
                 if not local:
                     continue
                 ordered = tuple(local + [p for p in plans if not p.work_date.startswith(prefix)]) if plans else ()
-                row=ScheduleComparisonPolicy.compare(kind,ordered,actual,now)
+                row=ScheduleComparisonPolicy.compare(kind,ordered,actual,now,policy(local[0]))
                 if not actual and any(x<=row.work_date<=y for x,y in exempt[row.employee_id]):
                     from dataclasses import replace
                     from app.models.schedule_comparison import ScheduleReviewFlag as F

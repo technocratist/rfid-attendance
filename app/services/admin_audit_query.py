@@ -27,7 +27,7 @@ CATEGORIES = {"": "전체", "admin_auth": "인증 / 세션", "admin_users": "관
               "work_schedules": "근무 일정 관리", "work_day_status": "휴무·일별 근태",
               "work_schedule_substitutions": "대타근무 관리"}
 SCHEDULE_GROUP = "schedule_all"
-ATTENDANCE_TABLES={"attendance_alert_settings":"근태 알림 설정","attendance_alerts":"근태 알림","attendance_records":"근무 기록","attendance_event_reviews":"태그 검토",
+ATTENDANCE_TABLES={"attendance_tolerance_settings":"자동 판정 설정","attendance_alert_settings":"근태 알림 설정","attendance_alerts":"근태 알림","attendance_records":"근무 기록","attendance_event_reviews":"태그 검토",
                    "employee_leaves":"휴가·승인 결근","attendance_allocations":"실적 배분",
                    "weekly_attendance_confirmations":"주별 근태"}
 CATEGORIES.update(ATTENDANCE_TABLES)
@@ -473,6 +473,18 @@ def _attendance_snapshot(raw):
     if not obj:
         return "—"
     parts = []
+    cfg = obj.get("tolerance_policy",obj)
+    if isinstance(cfg,dict) and "early_in" in cfg:
+        from app.services.attendance_tolerance import DIRECTIONS
+        labels = {"version":"정책 버전","enabled":"허용 사용","auto_allocate":"자동 배분"}
+        for key,title in DIRECTIONS.items():
+            labels[key] = title+" 초"
+            labels[key+"_on"] = title+" 사용"
+        parts.extend(label+" "+str(cfg[k]) for k,label in labels.items() if type(cfg.get(k)) in (bool,int))
+        for k,label in (("start_delta","출근 차이"),("end_delta","퇴근 차이"),
+                        ("actual_net_seconds","실제 순근무"),("planned_net_seconds","예정 순근무")):
+            if type(obj.get(k)) is int:
+                parts.append(label+" "+str(obj[k])+"초")
     if "interval" in obj:
         from app.services.attendance_alert import MINUTES,SWITCHES
         return " · ".join(title+" "+str(obj[k]) for k,title in (MINUTES|SWITCHES).items()

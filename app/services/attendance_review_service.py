@@ -133,8 +133,10 @@ class AttendanceReviewService:
                 overlaps.update((prior.record_id,r.record_id))
             if r.check_out_at and (not prior or prior.check_out_at<r.check_out_at):
                 latest[r.employee_id]=r
+        from app.services.attendance_tolerance import display_policy
+        policy=display_policy(c,branch,first,last)
         for kind,plans,records in ScheduleAttendanceMatcher.groups(shift_views(raw,links,cancelled),actual):
-            row=ScheduleComparisonPolicy.compare(kind,plans,records,now)
+            row=ScheduleComparisonPolicy.compare(kind,plans,records,now,policy((plans or records)[0]))
             times=tuple((s.start_at,s.end_at) for p in plans for s in p.segments)
             if not records and F.MISSING_CHECK_IN in row.flags:
                 if any(x<=row.work_date<=y for x,y in leave[row.employee_id]):

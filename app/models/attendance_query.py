@@ -99,6 +99,7 @@ class AttendanceRecordView:
     check_out_clock_quality: str | None
     review_history_count: int
     revision: int
+    timing_label: str = ""
 
 
 @dataclass(frozen=True)

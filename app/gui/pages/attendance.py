@@ -169,8 +169,12 @@ class AttendancePage(PlaceholderPage):
         self.table.grid(row=4, column=0, sticky="nsew")
         for status_code, (fg, bg) in COLORS.items():
             self.table.tree.tag_configure(str(status_code), foreground=fg, background=bg)
+        for tag,fg,bg in (("정상 근무","#156b47","#ebf9f2"),("허용 범위 내 정상","#2054a8","#ebf4ff"),
+                          ("지각 의심","#9d330f","#fff1eb"),("조퇴 의심","#884899","#f9edff"),
+                          ("초과근무 의심","#935700","#fff6dc")):
+            self.table.tree.tag_configure(tag,foreground=fg,background=bg)
         self._headings()
-        footer = label(self, theme, "전체 조건 집계 · 정상 완료 기록만 시간 합산 · 등록 휴게 기준 · 급여 산정용 아님",
+        footer = label(self, theme, "전체 조건 집계 · 정상 완료 기록만 시간 합산 · 등록 휴게 기준 · 시각 비교는 확정·급여 판정과 별개",
               font="small", fg=MUTED)
         footer.grid(row=5, column=0, sticky="ew", pady=(4, 0))
         self._record_widgets = (filters, totals, bar, self.table, footer)
@@ -490,11 +494,11 @@ class AttendancePage(PlaceholderPage):
         rows_changed = old_page is None or old_page.items != page.items or old_page.offset != page.offset
         if automatic and rows_changed:
             replace_live_rows(self.table, ((row.record_id, row_values(row)) for row in page.items),
-                              ((row.record_id, str(row.status)) for row in page.items))
+                              ((row.record_id, (getattr(row,"timing_label","").split(" · ")[0] or str(row.status))) for row in page.items))
         elif not automatic:
             self.table.set_rows((row.record_id, row_values(row)) for row in page.items)
             for row in page.items:
-                self.table.tree.item(row.record_id, tags=(str(row.status),))
+                self.table.tree.item(row.record_id, tags=((getattr(row,"timing_label","").split(" · ")[0] or str(row.status)),))
         values = summary_values(page.statistics)
         for key, widget in self.metrics.items():
             widget.configure(text=values[key])

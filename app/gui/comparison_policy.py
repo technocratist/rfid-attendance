@@ -4,6 +4,7 @@ from app.gui.schedule_calendar_policy import KIND_LABELS, clock, duration, range
 from app.models.schedule_comparison import ScheduleReviewFlag as F
 
 FLAGS = {
+    F.TOLERATED:"허용 범위 내 정상",
     F.ALLOCATION_REQUIRED:"시간 배분 필요", F.CLOCK_UNTRUSTED:"시각 확인",
     F.MISSING_CHECK_IN:"출근 누락 의심", F.MISSING_CHECK_OUT:"퇴근 누락 의심",
     F.LATE_SUSPECTED:"지각 의심", F.EARLY_LEAVE_SUSPECTED:"조퇴 의심",

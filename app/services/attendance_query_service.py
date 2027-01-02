@@ -126,7 +126,11 @@ class AttendanceQueryService:
                 lifetime = (_statistics(repo.statistics(session.branch_id,
                     AttendanceQueryCriteria(employee_id=employee.employee_id),as_of,maximum))
                     if restricted else filtered)
-            return AttendanceRecordPage(tuple(_record(row) for row in rows),filtered,
+            items = tuple(_record(row) for row in rows)
+            if schema_version(repo.conn)==11:
+                from app.services.attendance_tolerance import annotate_records
+                items = annotate_records(repo.conn,session.branch_id,items)
+            return AttendanceRecordPage(items,filtered,
                                         query.limit,query.offset,as_of,employee,lifetime)
 
     def statistics_by_employee(self, criteria=AttendanceQueryCriteria()):

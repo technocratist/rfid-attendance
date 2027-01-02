@@ -10,13 +10,13 @@ def difference(actual, planned):
 
 class ScheduleComparisonPolicy:
     @staticmethod
-    def compare(kind, plans, records, now):
+    def compare(kind, plans, records, now, policy=None):
         owner = (plans or records)[0]
         flags = set()
         values = {}
 
         def result():
-            if flags - {F.UPCOMING, F.IN_PROGRESS, F.EXCLUDED, F.MATCHED}:
+            if flags - {F.UPCOMING, F.IN_PROGRESS, F.EXCLUDED, F.MATCHED, F.TOLERATED}:
                 flags.add(F.REVIEW_REQUIRED)
             return ScheduleComparisonView(owner.employee_id, owner.work_date, kind,
                                           plans, records, frozenset(flags), **values)
@@ -76,6 +76,14 @@ class ScheduleComparisonPolicy:
             flags.add(F.ALLOCATION_REQUIRED)
         if r.status == "COMPLETED" and F.ALLOCATION_REQUIRED not in flags:
             values["comparable_net_seconds"] = r.net_seconds
+        if (policy and policy.enabled and p.kind=="NORMAL" and not p.substitution_ids
+                and r.status=="COMPLETED" and end<=now and r.check_out_at<=now
+                and flags <= {F.LATE_SUSPECTED,F.EARLY_LEAVE_SUSPECTED,F.OVERTIME_SUSPECTED}):
+            from app.services.attendance_tolerance import AttendanceTolerancePolicy, ALLOWED
+            if AttendanceTolerancePolicy.evaluate(policy,r,p)==ALLOWED:
+                flags = {F.TOLERATED}
+            elif r.check_in_at<start:
+                flags.add(F.OVERTIME_SUSPECTED)
         if not flags:
             flags.add(F.REVIEW_REQUIRED if any(values[k] for k in
                       ("start_delta","end_delta","gross_delta","net_delta")) else F.MATCHED)

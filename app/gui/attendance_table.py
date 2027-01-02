@@ -38,7 +38,7 @@ COLUMNS = (
     TableColumn("worked_seconds", "순근무시간", 106, 86, anchor="e", stretch=False),
     TableColumn("workplace", "소속 지점", 190, 100, stretch=False),
     TableColumn("confirmed_at", "근태 확정", 95, 75, stretch=False),
-    TableColumn("reason", "검토 사유", 190, 100, stretch=False),
+    TableColumn("reason", "검토 사유 · 시각 비교", 190, 100, stretch=False),
 )
 SORTABLE = frozenset(c.key for c in COLUMNS if c.key != "reason")
 COLORS = {
@@ -200,7 +200,7 @@ def row_values(row):
     return (row.work_date, name, row.employee_code, row.status_label,
             row.check_in_text, row.check_out_text, row.gross_text, row.break_text,
             row.worked_text, row.workplace_name or "미지정",
-            "확정" if row.confirmed else "미확정", REASONS.get(row.status_reason, "—"))
+            "확정" if row.confirmed else "미확정", REASONS.get(row.status_reason, getattr(row,"timing_label","") or "—"))
 
 
 def summary_values(stats):

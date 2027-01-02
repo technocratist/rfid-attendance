@@ -1,0 +1,645 @@
+1. LifeCore 개발은 뒤로 밀렸다.
+- 먼저 4개 지점으로부터 RFID 모듈의 데이터를 실시간으로 전송 받아서 화면에서 관리자 GUI 프로그램과 동일한 화면에서 4개 지점을 동시에 웹 서비스로서 관리하는 프론트엔드 및 백엔드를 개발할거야.
+- 그리고 각 지점별 DB도 백업하는 과정이 필요해 보인다.
+
+
+
+이번 설계에서는 기존 지점별 관리자 GUI를 계속 사용하며 중앙 웹에서도 조회뿐 아니라 수정·등록 작업까지 수행할 것이라고 가정했습니다. 맞아. 잘 했어.
+
+특히 다음 논의에서는 중앙 웹과 지점별 SQLite 사이의 양방향 데이터 동기화 및 데이터 충돌 처리 구조를 상세하게 설계해야 한다고 생각합니다.
+
+4개 지점의 데이터를 중앙에서 조회하는 것은 비교적 간단하지만, 중앙과 지점 양쪽에서 근로계약·근무 일정·직원 정보 등을 안전하게 수정할 수 있도록 만드는 것이 이번 프로젝트의 가장 중요한 기술적 과제입니다.
+
+그렇지. 이게 문제인데, HTTPS 프로토콜로 통신하는 백엔드에서 지점1의 로컬 파이썬 프로그램에  간섭할 수 있나? 그럴려면 관리자 GUI 프로그램이 백엔드와 통신할 수 있는 무언가의 로직이 필요할까? 아니면 그냥 이것도 REST API같은 형식으로 조작 가능한가?
+
+
+
+방식 B. REST API Polling 기반 Remote Command가 적합해 보인다.
+근데 이러면 나중에 관리자가 웹 RFID Attendance Server에 접속해서 지점1의 인원을 조정했을때 지점1에 설치되어 있는 로컬 관리자 GUI 프로그램도 수정할 수 없지 않나?
+
+
+
+
+그리고 Sync Agent를 개발하기로 했었던거 같은데. 이건 柱 개발하고 RFID Attendance Server를 작성할때 개발해야겠지?
+
+
+
+
+응, RFID Attendance Server를 작성하고 柱와 연동해야겠는데.
+
+RFID Attendance Server를 Python + FastAPI로 개발해서 NestJS로 작성된 柱와 연동하는 구조로 가야할거 같아. 柱는 인증만 하는 식으로.
+
+
+
+
+
+
+그런데, 실시간 데이터 동기화 방식에서 직원이 앞으로 1000명까지 늘어난다고 가정했을때 확장성을 위해 RFID Attendance Server가 채택해야 할 데이터 전송 방식은?
+
+
+
+
+6. 실시간 웹 프론트엔드
+여기서는 실시간 통신을 두 가지 구간으로 분리하는 것이 좋습니다.
+통신 구간	추천 프로토콜
+지점 RFID Agent → 중앙 서버	HTTPS REST API
+중앙 서버 → 지점 RFID Agent	HTTPS Polling 또는 Long Polling
+관리자 웹 → 중앙 서버	HTTPS REST API
+중앙 서버 → 관리자 웹	Server-Sent Events(SSE)
+
+이 안이 좋아보인다.
+
+
+
+다음 질문이야.
+2. Fastify 기반 HTTP 서버 구축이란게 NestJS가 직접 HTTP 요청을 프록시하는 경우를 말하는건가? 내가 Node.js 개발 경험이 없어서.
+Reverse Proxy (Caddy) + 柱의 ForwardAuth 패턴과는 별개의 문제인가?
+Caddy + 柱의 ForwardAuth 패턴은 어떤가?
+
+RTSP WebRTC, SRT 같은 비 HTTP 영상/음성 스트림도 다뤄야 하는데 애초에 柱를 경유하지는 않을거야. 柱는 중앙 인증 서버 역할만 하고 클라이언트와 CyberVision 연산 서버가 직접 통신하도록 작성해야 할 거 같다. 어떤가?
+
+① Gateway 방식에 대해서
+- 일반 서비스 API 호출 (LifeCore, RFID 등)는 Nginx / Caddy + 柱가 담당하고 Reverse Proxy가 전달, 柱는 /internal/auth/verify로 허용 여부만 응답 (ForwardAuth) 방식으로 처리
+
+- 여러 서비스 데이터 조합 · 웹훅 발송은 柱 내부 HTTP Client가 담당하고 필요한 경우에만 NestJS가 내부 서비스 API를 직접 호출하는 식으로 처리
+- 실시간 영상 · 음성 · 대용량 스트림은 클라이언트 ↔ 개별 서비스가 직접 다이렉트로 통신하고 柱가 단기 접속 토큰/티켓만 발급하고 데이터는 직접 통신하는 방식으로 처리.
+
+이렇게 나누면 "柱에서 내부 서비스로 HTTP 요청을 보내는 기능"은 어차피 생기되, 단순 라우팅용 Gateway를 이중으로 짜지 않게 됨. (단, ForwardAuth는 모든 요청마다 柱를 한 번 거치므로, 매번 DB를 찌르지 않게 짧은 인메모리 캐시나 token_version 확인 같은 경량 검증으로 설계하는 것이 핵심.)
+
+
+② IdP 논의
+
+柱(NestJS) 내부 인증 모듈 + 어댑터 추상화
+
+"외부 IdP 컨테이너 자체를 띄우기 싫어". 추가 메모리·장애 포인트가 0이고 DB도 PostgreSQL 하나로 끝내고 싶어.
+
+트레이드오프: 비밀번호 해싱(Argon2id), Refresh Token Rotation 및 재사용 탐지, 계정 복구 메일, 브루트포스 방어, PKCE, 서명 키(JWKS) 회전 등 보안 실수가 치명적인 영역을 직접 책임져야 하네.
+
+직접 밑바닥부터 짜는 것이 부담스럽다면, TypeScript 생태계의 인증 라이브러리를 柱 내부에 붙이되, IdentityProviderAdapter 인터페이스로 감싸서 나중에 외부 IdP로 교체할 여지만 남겨두는 방식이 현실적인 타협점인거 같다.
+
+정리하자면 나중에 외부 컨테이너를 얹더라도 Go/TS 기반 경량 IdP로 내려가고, 정 예산·복잡도가 빠듯하면 NestJS 내부 인증(추상화 어댑터 포함)으로 시작하는 것이 柱의 경량화 철학에 잘 맞는다.
+
+
+
+① 인증 데이터 경계 논의 및 검토 — hashira_db 내부 auth 스키마 논리 분리
+외부 IdP가 없어진 만큼 v0.1에서 보류했던 인증 민감정보 테이블이 柱 DB 안으로 들어옵니다. 나중에 외부 IdP로 갈아탈 때 마이그레이션 범위를 줄이려면, PostgreSQL 안에서 별도 스키마(예: auth) 또는 전용 모듈 경계로 격리해 두는 편이 좋습니다.
+
+인증 내부 전용 (auth): user_credentials(Argon2id 해시), auth_sessions(기기·활성 상태), refresh_tokens(해시값, token_family_id, 회전·재사용 탐지), signing_keys(kid, 공개키·회전 상태), one_time_tokens(비밀번호 재설정·이메일 인증 해시)
+
+플랫폼 공통 (public 또는 core): users(내부 고유 ID UUIDv7, 상태, token_version), user_identities(user_id, provider, provider_subject)
+
+교체 보장 포인트: 내부 인증 사용 시 provider = 'local'로 매핑해 두면, 향후 외부 OIDC IdP를 붙이더라도 LifeCore·RFID가 참조하는 users.id는 단 하나도 바꿀 필요가 없습니다.
+
+
+
+② IdentityProviderAdapter 인터페이스 경계 논의 및 검토
+추상화가 새어 나오면(passwordHash나 DB row를 외부 서비스 레이어에 노출하면) 어댑터를 둔 의미가 사라집니다. 인터페이스는 신원·토큰 생명주기 연산만 노출하도록 잡아두세요.
+
+포함할 메서드 예: register, authenticate, verifyAccessToken, refreshSession, revokeSession / revokeAllSessions, getPublicJwks, issueServiceToken(M2M), initiatePasswordReset / confirmPasswordReset
+
+클라이언트 타입 분리는 어댑터 바깥에서 처리: 웹(브라우저)은 HttpOnly/Secure/SameSite 쿠키 + CSRF 방어, 모바일·데스크톱은 Authorization Code + PKCE 및 Refresh Token Rotation으로 컨트롤러/미들웨어 계층을 나눕니다.
+
+직접 구현 금지 영역: 비밀번호 해싱(Argon2id), 비대칭 서명·검증(EdDSA 또는 RS256, alg: none 차단, iss/aud/exp 엄격 검증), 난수 생성(CSPRNG)은 반드시 검증된 표준 암호화/JOSE 계열 패키지에 위임하고, Refresh·재설정 토큰은 원문이 아닌 해시만 DB에 저장합니다.
+
+
+
+
+③ ForwardAuth + 내부 인증 결합 시 보안 규칙 논의 및 검토
+같은 프로세스·같은 DB를 쓰므로 /internal/auth/verify 응답 속도가 빠르다는 장점이 있지만, 아래 3가지는 설계 단계에 못 박아야 합니다.
+
+신뢰 헤더 제거(Strip) 필수: Reverse Proxy가 외부에서 들어온 X-User-Id, X-Org-Id, X-User-Roles 같은 내부용 헤더를 무조건 지운 뒤, ForwardAuth가 돌려준 값으로만 덮어써서 내부 서비스로 전달합니다.
+
+서비스 측 2차 검증: 내부망 격리만으로 끝내지 않고, ForwardAuth가 발급·전달하는 짧은 내부 서명 토큰(JWT)을 개별 서비스가 검증하도록 규격화해 헤더 위조를 차단합니다.
+
+Redis 없는 즉시 차단: 짧은 Access Token TTL(예: 5분 이내)을 기본으로 하되, ForwardAuth 단계에서는 인메모리 캐시(PostgreSQL LISTEN/NOTIFY로 무효화)로 token_version과 계정 정지·서비스 접근 회수 여부를 확인하면 매 요청마다 DB 부하를 크게 늘리지 않고도 즉시 차단이 가능합니다.
+
+
+
+④ 운영상 추가되는 책임 논의 및 검토
+외부 IdP를 직접 품은 만큼
+① 이메일 발송(SMTP)(계정 복구·조직 초대용, 로컬 개발은 메일 트랩 컨테이너 사용)
+② 브루트포스 방어(IP+계정 조합 제한 및 지수 백오프; 일반 API Rate Limit과 정책 분리)
+③ 서명 키(kid) 백업·회전 및 다중 키 검증 유예 기간
+④ 최초 SUPER_ADMIN을 멱등하게 생성하는 CLI 부트스트랩/복구(Break-glass) 절차가 MVP 범위에 포함됩니다.
+
+
+
+柱는 GUI 없는 Headless 서버 구조지만, 프론트엔드 하나 작성해서 HTTPS로 회원가입/로그인 인증 구조를 하나 만들어야 한다.
+
+- Windows/Linux GUI는 CyberVision 등 독립 클라이언트가 API로 호출
+- 조직 데이터의 원천: IdP는 인증·세션·M2M 자격 증명만 담당하고, 조직·지점 계층·초대·서비스 권한은 柱 DB가 소유
+- Gateway 방식 확정: Reverse Proxy + ForwardAuth vs NestJS 직접 프록시 (그리고 柱 자체 API는 /api/hashira/v1/*로 분리)
+
+
+
+현재 해야 하는 작업 목록들을 큰 틀에서 작성. 柱、RFID Attendance Server, Sync_Agent, CyberVision Server, CyberVision GUI Client, Android 카메라 어플리케이션, LifeCore 백엔드, LifeCore 프론트엔드,  LinguaSync 백엔드, LinguaSync 프론트엔드 등등 (상세히 논의된 것들은 상세히 하고 LinguaSync나 CyberVision나 LifeCore 같이 설계 논의가 더 필요한 녀석들은 일단 단순화 시켜서.)
+
+
+
+
+각 시스템 작성에 사용 될 기술 스택 최종 정리 (柱 백엔드, 柱 프론트엔드, RFID Attendance Server, RFID Attendance 로컬 Sync_agent만)
+
+
+
+각 시스템 작성에 사용 될 개발 과정 상세 검토  (柱 백엔드, 柱 프론트엔드, RFID Attendance Server, RFID Attendance 로컬 Sync_agent만)
+
+
+
+
+柱 Backend 작성에 사용 될 개발 과정 상세 검토
+柱 Backend 기능 작성 끝내고 성능 테스트는 어떤식으로 하지?
+k6, nGrinder, JMeter같은게 Node.js에도 있나?
+k6 + Autocannon + Node.js Profiler 시나리오 작성.
+k6 + Autocannon + Node.js Profiler 성능 테스트 과정 상세 기술.
+
+柱 Backend 배포 과정
+
+도중에 생각났는데, 당장은 k8s 클러스터 운영 안하는데 Prometheus + Grafana + Loki로 SRE 모니터링 솔루션 구축 가능? 이걸 柱 백엔드에 구성하는건 어때? 인증과 모니터링 서버가 하나에 있는건 이상한가?
+
+이 범용 모니터링 시스템이 柱 백엔드, RFID Attendance Server, RFID Attendance Client(지점), CyberVision 연산 Server, LiunguaSync 백엔드 서버 등등. 추가로 메인 DB도 감시해야겠는걸?
+
+
+
+
+좋아. 櫓 좋은걸? 네이밍 센스 좀 있네.
+
+櫓의 기술 스택과 핵심 기능을 먼저 작성해보자. 상세 개발 로드맵은 그 다음에 작성할거야. 일단은 기술 스택과 핵심 기능부터!
+
+櫓의 상세 개발 로드맵을 작성해보자.
+
+櫓의 프론트엔드는 딱히 필요없지? 어차피 Grafana가 담당하는 영역이니까?
+
+
+
+柱 프론트엔드 작성에 사용 될 기술 스택 및 개발 과정 상세 검토
+
+
+
+柱 프론트엔드 성능 테스트는 어떻게 하지?
+
+
+
+
+
+RFID Attendance Server 작성에 사용 될 기술 스택
+
+
+RFID Attendance Server 로직 기능 개발 과정 상세 검토
+
+
+
+RFID Attendance Frontend 작성에 사용 될 기술 스택 검토
+
+
+RFID Attendance Frontend 개발 과정 상세 검토
+
+
+
+
+
+RFID Attendance Sync_agent 작성에 사용 될 개발 과정 상세 검토. (기존 RFID Attendance 로직의 일부로 구현되겠지?)
+
+
+RFID Attendance Sync_agent는 기존 로컬 RFID Attendance 프로그램 로직의 일부로 구현되겠지?
+
+
+
+
+
+
+
+
+柱를 설명해줄게.
+
+1. 한눈에 이해하는 柱 — 비유로 보면 딱 이거입니다여러 개의 독립적인 앱(LifeCore, RFID 근태관리, CyberVision, LinguaSync 등)이 모여 있는 대형 복합 빌딩을 떠올려 보세요.입점 매장들 (LifeCore, RFID, CyberVision 등): 각자 자기 일만 합니다. 밥집(식단 기록), 인사팀(출퇴근·급여), CCTV 관제실(영상 처리), 통역 부스(음성 통역)가 서로 다른 언어(TypeScript, Python, C++, Go, Kotlin)로 지어져 각자 장부를 따로 씁니다.정문 자동문·안내 요원 (Caddy 리버스 프록시): 손님이 들어올 때 가짜 출입증부터 걸러내고, 중앙 보안실에 *"이 사람 들여보내도 되나요?"*라고 물어본 뒤 해당 매장으로 안내합니다.중앙 보안실 겸 관리사무소 (柱, Hashira): 화면(GUI) 없이 24시간 서버로만 돌아가는 중앙 본부입니다. 직접 밥을 짓거나 CCTV 영상을 틀지는 않지만, 아래 세 가지를 책임집니다.통합 신원·출입증 관리소 (Identity Platform): "이 사람이 진짜 본인인가? 어떤 가족/회사/지점에 소속되어 있고, 어느 매장까지 출입할 수 있는가?"출입 허가 문지기 (Policy / ForwardAuth): 매장 문을 열 때마다 실시간으로 입장 가능 여부를 판단하고, 영상 같은 대용량 통로는 임시 직통 패스를 끊어줍니다.빌딩 종합 관리실 (Service Management): 어떤 매장이 건물에 입점해 있는지 목록을 관리하고, 각 매장 불이 켜져 있는지(생존 확인), 사고 기록(감사 로그)을 남기고, 직원이 퇴사하면 각 매장에 통보합니다.한 줄 경계: 柱가 하는 일 vs 절대 안 하는 일구분柱 (중앙 통제 본부 / Control Plane)개별 서비스 (실제 업무 현장 / Data Plane)핵심 역할신원 확인, 출입 허가, 소속 관리, 감시, 기록실제 기능 실행, 대용량 데이터·영상·음성 처리예시회원가입, 로그인, 정지 처리, 회사·지점·가족 소속, 서비스 이용 자격, 감사 로그식단·가계부·채팅, 출퇴근 타각·급여 계산, 실시간 영상 인식, 음성 통역데이터 소유hashira_db (계정·조직·권한·서비스 목록·로그)각 서비스 전용 DB (lifecore_db, attendance_db 등)
+
+[웹 / 모바일 / Windows·Linux GUI 앱(CyberVision 등)]
+                         │
+                         ▼
+         [Caddy — 정문 자동문 / HTTPS]
+           │                         │
+   (1) 입장 가능?               (2) 통과 시 연결
+           ▼                         ▼
+  [柱 (Hashira) 중앙 서버]     [독립 서비스들]
+   • 계정 / 로그인 / 세션       • LifeCore (가족·식단)
+   • 조직 / 권한 / 즉시 차단    • RFID Attendance (근태)
+   • 감사 로그 / 상태 감시      • CyberVision (영상)
+   • 임시 직통 패스 발급        • LinguaSync (통역)
+           ▲
+           └──── (영상·음성 등 무거운 데이터는 임시 패스만 들고 클라이언트와 서비스가 직접 통신)
+
+2. 柱가 통솔하는 서비스 생태계柱를 한 번 만들어 두면, 아래 서비스들은 자기만의 회원가입·로그인·권한 시스템을 따로 만들 필요가 없습니다.서비스무엇을 하는 서비스인가주요 기술柱가 맡는 부분LifeCore개인·가족 생활 관리 (식단, 가계부, 일정, 가족 채팅)NestJS / TypeScript통합 로그인, 가족 소속 연동, 채팅용 단기 패스, 탈퇴 통보RFID Attendance기업·지점별 직원 출퇴근 및 급여·인사 관리Python / NestJS직원·인사관리자 계정, 기업→지점 계층 구조, 퇴사 시 즉시 차단CyberVision실시간 영상 인식·처리 (Windows/Linux GUI 포함)C++ / Python / Kotlin앱 로그인 인증, 영상 스트림 직통 연결용 단기 토큰 발급LinguaSync실시간 음성 통역Python / TypeScript접근 자격 확인, 음성 스트림 직통 연결 토큰 발급Automation인프라·반복 업무 자동화Go / Python / Bash사람이 아닌 프로그램 간 인증(M2M) 및 접근 범위 제어향후 추가 서비스어떤 언어로든 새로 붙일 미래 서비스제한 없음 (Polyglot)표준 연동 규격만 지키면 동일 계정·권한 체계로 즉시 편입
+
+3. 핵심 기능 명세서 (v1.0 MVP 범위)실제로 1차 완성본(MVP)에 들어갈 기능을 14개 핵심 기능(F-01 ~ F-14)과 공용 규칙으로 쪼개 정리했습니다.A. 신원과 출입증 — 계정·인증·세션F-01 통합 계정 관리 (Identity)쉬운 설명: 모든 서비스에서 공통으로 쓰는 단 하나의 주민등록번호와 기본 회원카드를 발급합니다.상세 기능:신규 회원가입, 본인/관리자용 기본 정보 조회 및 수정(이름, 이메일 등).모든 서비스가 똑같이 참조할 중앙 고유 ID(UUIDv7) 발급 및 인증 주체 매핑(user_identities).계정 상태 4단계 관리: 활성(Active) / 정지(Suspended) / 비활성(Inactive) / 탈퇴(Deleted).규칙·안전장치: 향후 내부 인증(Better Auth)을 외부 인증 서버(Keycloak 등)로 갈아끼우더라도, LifeCore나 RFID가 저장해 둔 중앙 사용자 ID는 바꾸지 않아도 되도록 DB를 auth(인증 전용)와 core(공통 도메인) 두 구역으로 분리합니다.F-02 통합 로그인·로그아웃·토큰 발급 (Authentication)쉬운 설명: 아이디·비밀번호로 출입증을 발급하고, 남이 훔쳐 쓸 수 없게 주기적으로 확인·교체합니다.상세 기능:회원가입·로그인·로그아웃·토큰 갱신(Refresh Token Rotation) 처리 (/api/auth/*).비밀번호는 원문을 절대 저장하지 않고, 검증된 메모리 하드 해싱 알고리즘(scrypt 기본)으로 암호화 저장.웹(브라우저)은 HttpOnly/Secure/SameSite 쿠키 + CSRF 방어로, 모바일·데스크톱 앱은 Authorization Code + PKCE 등 표준 방식으로 클라이언트 유형에 맞게 인증.연속 로그인 실패 시 IP와 계정을 조합해 일정 시간 잠그는 무차별 대입(브루트포스) 방어 적용 (일반 API 호출량 제한과 분리).외부 서비스가 DB에 매번 묻지 않고도 공개키로 위조 여부를 검사할 수 있는 JWKS(공개키 목록) 제공.규칙·안전장치: Better Auth를 직접 래핑한 IdentityProviderAdapter 인터페이스로 감싸서, 柱의 나머지 코드가 특정 인증 라이브러리에 종속되지 않게 합니다.F-03 세션·접속 기기 관리 및 계정 복구쉬운 설명: *"지금 내 계정이 어떤 폰과 노트북에 로그인되어 있는지 보고, 분실한 기기만 원격 로그아웃시키는 기능"*입니다.상세 기능:접속 기기 정보(브라우저, OS, 로그인 시각) 기록 및 현재 활성 세션 목록 조회.특정 기기만 종료 또는 모든 기기 일괄 로그아웃.이메일 기반 비밀번호 재설정·계정 복구 절차 (로컬 개발 시에는 테스트용 메일 트랩 컨테이너 사용).규칙·안전장치: 로그아웃·정지 반영이 지연되지 않도록 쿠키 캐시는 MVP에서 꺼두고 DB 세션을 기준으로 즉시 폐기합니다.B. 소속과 출입 권한 — 조직·역할·차단F-04 조직·지점 계층 및 초대 관리 (Organization)쉬운 설명: LifeCore의 가족 그룹이나 RFID의 본사 → 지점처럼 사람들을 묶는 그룹 관리 기능입니다.상세 기능:가족, 개인, 기업, 지점 등 조직 생성·조회·수정.parent_org_id 자기참조 구조로 본사 아래 강남지점·분당지점 같은 상하위 계층 표현 가능.사용자와 조직의 다대다(N:M) 소속 관리(한 사람이 가족 그룹과 회사 두 곳에 동시 소속 가능, 조직 전환 지원).신규·기존 사용자 조직 초대 및 초대 상태 관리(수락 / 거절 / 취소 / 만료).규칙·안전장치: Better Auth 내장 조직 플러그인은 켜지 않고, 오직 hashira_db의 core 스키마에서만 조직 데이터를 단일 원천으로 관리합니다. 다른 조직 데이터에는 절대 접근할 수 없도록 격리합니다.F-05 2계층 역할·권한(RBAC) 및 충돌 판정 규칙쉬운 설명: 柱가 "사장님·팀장·직원" 같은 큰 직급만 정하고, "급여명세서 버튼 클릭 가능 여부" 같은 자잘한 매장 규칙은 각 매장에 맡기는 구조입니다.상세 기능:柱가 관리하는 큰 권한(Coarse-grained): 플랫폼/조직 역할(SUPER_ADMIN, ORG_ADMIN, MEMBER 등)과 서비스 진입 자격.각 서비스가 관리하는 세부 권한(Fine-grained): 식단 수정, 급여 승인, 카메라 각도 제어 같은 도메인 내부 권한은 각 서비스 DB에서 자율 관리 (필요 시 {service}:{resource}:{action} 규칙 사용).권한 충돌 우선순위 고정: 여러 규칙이 부딪힐 때 헷갈리지 않도록 아래 순서대로 딱 잘라 판정합니다.계정 정지 / 명시적 거부(Deny) — 무조건 차단사용자 개별 설정 — 특정 사람에게 직접 준 허용/거부조직 단위 설정 — 소속 가족·회사·지점에 부여된 권한기본 거부(Default Deny) — 아무 설정도 없으면 입장 불가F-06 서비스별 접근 권한 관리 & 즉시 차단쉬운 설명: "우리 가족 계정이니까 LifeCore와 LinguaSync는 열어주고, 회사 전용인 RFID와 CyberVision은 잠그기. 퇴사 버튼을 누르는 그 순간 바로 문 닫기."상세 기능:사용자별·조직별 서비스 이용 권한 부여 및 회수.로그인한 사용자가 *"내가 지금 쓸 수 있는 서비스 목록"*을 조회하는 API 제공 (대시보드·런처 화면용).즉시 차단 메커니즘: 짧은 Access Token 수명(예: 5분 이내)을 기본으로 하되, 중앙 검증(ForwardAuth) 단계에서 token_version과 계정 정지·권한 회수 여부를 인메모리 캐시(PostgreSQL LISTEN/NOTIFY로 즉시 동기화)로 확인해 Redis 없이도 거의 실시간 차단을 구현합니다.C. 매장 연결과 문지기 — Registry · ForwardAuth · M2M · 직통 패스F-07 서비스 등록부 (Service Registry)쉬운 설명: 복합 빌딩에 입점한 매장들의 주소록입니다.상세 기능:서비스 고유 ID(lifecore, attendance, cybervision, linguasync), 이름, 버전, 내부 주소·포트, 프로토콜, 활성/비활성 상태 등록 및 수정.초기에는 관리자가 직접 등록하는 정적 방식이며, 허용된 내부 네트워크 주소만 등록 가능하게 검증(외부 임의 주소 중계 방지).네트워크 연결 방식 필드(connectivity_mode) 선반영: 중앙 서버 안에 같이 있는 INTERNAL 서비스뿐 아니라, 나중에 사무실·현장 공유기(NAT) 뒤에 놓일 데스크톱 앱·장비(EDGE_AGENT)까지 대비합니다.F-08 문지기 검증 (ForwardAuth) & 요청 안내쉬운 설명: 사용자가 LifeCore API를 호출하면 정문(Caddy)이 먼저 柱에게 *"이 요청 들여보내도 되나요?"*라고 0.001초 만에 묻고, 허락 떨어질 때만 LifeCore로 넘겨줍니다.상세 기능:내부 전용 검증 엔드포인트(/internal/auth/verify) 제공 — 외부 인터넷에 절대 노출하지 않음.정문(Caddy)은 외부 손님이 몰래 써 넣은 가짜 신분 헤더(X-User-Id, X-Org-Id, X-Hashira-Internal-Token)를 일단 무조건 삭제한 뒤, 柱가 새로 발급해 준 값으로만 채워 내부 서비스에 전달합니다.내부 서비스는 평문 X-User-Id만 믿지 않고, 柱가 서명해 붙여준 단기 내부 인증 토큰(X-Hashira-Internal-Token)을 공개키로 2차 검증합니다.대용량 파일·스트리밍·WebSocket 중계 부담은 Caddy가 전담하고, 柱는 순수하게 허가 판단에만 집중합니다.F-09 서비스 간 신원 인증 (M2M — Machine-to-Machine)쉬운 설명: 사람이 아니라 프로그램끼리 대화할 때 쓰는 사원증입니다. (예: 자동화 스크립트가 柱에 상태를 묻거나, 서비스가 다른 서비스 API를 호출할 때)상세 기능:개별 서비스 전용 계정(Service Account)과 자격 증명(Credential) 발급·범위(Scope) 지정·주기적 교체(Rotation) 및 폐기.허가되지 않은 내부 서비스의 무단 호출 차단 (OAuth 2.1 Client Credentials 규격 활용 검토).F-10 직접 통신용 단기 접속 토큰 & 일회성 티켓쉬운 설명: CCTV 영상(CyberVision)이나 실시간 채팅(LifeCore WebSocket), 음성 통역(LinguaSync)처럼 데이터가 크거나 계속 흘러가는 통로는 중앙 보안실을 거치면 길이 막힙니다. 그래서 보안실이 ***"30초~몇 분짜리 직통 엘리베이터 카드키"***만 끊어줍니다.상세 기능:특정 서비스(audience)·조직·허용 범위(scopes)·짧은 만료시간(TTL)이 박힌 전용 단기 토큰 발급.브라우저 WebSocket 연결 시 토큰이 주소창/서버 로그에 남지 않도록 일회성 티켓(one-time ticket) 교환 방식 지원.장시간 스트림 연결 도중 권한이 회수될 경우의 최대 유지 시간/강제 끊김 기준 정의.D. 동기화·기록·감시·운영 — 관리사무소 업무F-11 변경 전파 (Transactional Outbox + HMAC 서명 웹훅)쉬운 설명: 각 매장이 장부를 따로 쓰기 때문에, 중앙에서 "홍길동 씨 탈퇴했어요", "김 대리 영업팀에서 빠졌어요"라는 쪽지를 안전하게 배달해 주는 사내 우편 시스템입니다.상세 기능:무거운 메시지 브로커(Kafka/RabbitMQ) 없이, 柱 DB의 outbox_events 테이블에 이벤트를 먼저 안전하게 쌓은 뒤 각 서비스의 수신 주소로 웹훅(Webhook) 발송.보안·신뢰성 3요소: 중복 처리 방지(event_id 멱등성), 위조 방지(HMAC 서명 검증), 수신 실패 시 자동 재시도(백오프) 및 실패 기록.서비스별 개인정보 처리 정책 분리: 탈퇴 이벤트 수신 시 LifeCore는 즉시 익명화/파기, RFID Attendance의 근태·급여 기록은 법적 보존 기간 동안 분리 보관.F-12 감사 로그 (Audit Log)쉬운 설명: 건물 내 모든 중요 사건을 지우지 못하게 기록하는 블랙박스 일지입니다.상세 기능:누가 · 언제 · 무엇을 · 어떤 대상으로 · 성공/실패했는가 구조화 기록 (인증 성공/실패, 계정 생성·정지·탈퇴, 역할·권한 변경, 서비스 등록·비활성화 등).초반(Stage 2)부터 기록 기능(Write)을 먼저 깔아두고 이후 모든 기능에서 공통 호출.일반 사용자의 수정·삭제 절대 금지, 로그 내 비밀번호·토큰 같은 민감정보 자동 마스킹.F-13 상태 감시 (Health Check) 및 장애 격리쉬운 설명: "관리실 본부도 살아 있고, 각 매장 불도 다 켜져 있는지" 계속 점검하는 계기판입니다.상세 기능:柱 자체 상태: Liveness(프로세스 생존) / Readiness(DB 연결 등 손님 받을 준비 완료).Graceful Shutdown(안전한 퇴근): 재배포 종료 신호(SIGTERM)를 받으면 Readiness부터 내려 새 요청을 막고, 처리 중인 요청을 마무리한 뒤 안전하게 종료.연동 서비스 상태 주기적 점검: 응답시간 측정 후 Healthy(정상) / Degraded(지연) / Unavailable(중단) 상태로 분류·조회.특정 서비스가 먹통이 되어도 다른 서비스 요청은 전혀 영향받지 않도록 격리.F-14 중앙 관리자 API & 비상 복구(Bootstrap)쉬운 설명: 아직 관리자용 웹 화면(UI)이 없는 v1.0 단계에서, 관리자가 명령어나 관리 도구로 빌딩 전체를 통제하는 전용 창구입니다.상세 기능:전체 사용자 조회·정지·복구, 전체 조직·소속 조회, 역할·서비스 권한 변경, 등록 서비스 관리, 특정 사용자 세션 강제 종료, 감사 로그 기간·대상별 조회, 전체 현황 집계.최초 설치 시 최초 최고 관리자(SUPER_ADMIN)를 몇 번 실행해도 중복 없이 안전하게 생성하는 CLI 스크립트 및 비상 복구(Break-glass) 절차.E. 건물 전체 공용 규칙 (Common Standards)모든 언어의 서비스가 서로 엇나가지 않고 대화하기 위한 약속입니다.항목확정 규칙비전문가를 위한 의미API 주소 체계/api/auth/* (인증), /api/hashira/v1/* (柱 자체), /api/{service}/v1/* (각 서비스)서비스가 업그레이드돼 v2가 나와도 다른 매장 주소는 건드리지 않음고유 ID / 시간모든 ID는 UUIDv7, 모든 시간은 UTC 저장 · ISO 8601 반환한국·해외·여러 서버에서 동시에 만들어도 번호가 겹치지 않고 시차가 안 꼬임요청 추적 번호W3C traceparent 헤더 전파오류 나면 "손님 A가 정문→보안실→LifeCore 어디서 막혔는지" 한 줄로 추적중복 방지 키Idempotency-Key 헤더 규격네트워크가 끊겨 버튼을 두 번 눌러도 결제·기록이 두 번 들어가지 않게 방어공통 오류 형식HTTP 401(미인증) / 403(권한 없음) 구분 및 표준 에러 코드어떤 언어의 서비스든 똑같은 모양의 오류 안내를 돌려줌DB 논리 격리단일 PostgreSQL 인스턴스 내 hashira_db (auth/core), lifecore_db, attendance_db 등 분리 + 개별 백업/복원비용은 서버 1대 값으로 아끼면서, 매장별 장부가 절대 뒤섞이지 않게 차단
+
+4. 실제로 어떻게 움직이나요? (시나리오 4가지)
+가족이 LifeCore에서 오늘 식단을 볼 때
+앱 로그인(柱 F-02가 쿠키/토큰 발급) → "식단 보여줘" 요청(/api/lifecore/v1/meals) → Caddy 정문이 가짜 헤더 지우고 柱(/internal/auth/verify)에 확인 → 柱가 "이 사람 활성 계정이고, 이 가족 소속이고, LifeCore 이용 허가됨" 응답 + 서명 토큰 첨부 → LifeCore가 서명 확인 후 식단 데이터 반환. (식단 내용은 柱를 거치며 저장되지 않고 lifecore_db에만 저장됩니다.)
+
+직원이 갑자기 퇴사해 계정을 정지할 때
+관리자가 柱 관리자 API(F-14)로 계정 정지 → core.users 상태가 Suspended로 바뀌고 token_version 증가 + 세션 즉시 폐기(F-03) → LISTEN/NOTIFY로 캐시 즉시 갱신(F-06) → 몇 초 뒤 퇴사자가 RFID API를 두드려도 문지기(F-08)가 즉시 401/403 차단 → 동시에 outbox_events에 담긴 퇴사 이벤트가 웹훅(F-11)으로 RFID와 LifeCore에 배달되어 후처리(근태 기록은 법적 보존, 생활 기록은 익명화) → 모든 과정이 audit_logs(F-12)에 영구 기록.
+
+CyberVision Windows 앱에서 실시간 CCTV 영상을 볼 때
+사용자가 데스크톱 앱에서 柱로 로그인 → 柱가 영상 열람 권한 확인 후 CyberVision 전용 짧은 직통 패스(F-10) 발급 → 실제 무거운 영상 스트림(WebRTC/RTSP 등)은 柱를 거치지 않고 PC 앱과 CyberVision 서버가 직접 연결 → 柱 서버 CPU/네트워크 병목 제로.
+
+LinguaSync 서버가 업데이트 중이거나 고장 났을 때
+柱 상태 감시(F-13)가 LinguaSync를 Unavailable로 표시하고 오류를 반환하지만, LifeCore 식단 기록이나 RFID 출퇴근 타각은 아무 영향 없이 정상 작동.
+
+
+5. v1.0 이후 확장 기능 (MVP에서는 일부러 뺀 것)처음부터 무겁게 만들지 않기 위해 아래 기능은 실제 운영 필요가 생길 때 붙이기로 미뤄두었습니다.기능역할Admin Console (웹 대시보드)관리자 API를 마우스로 편하게 누르는 웹 화면Notification이메일·푸시·웹 통합 알림 발송Event Bus (NATS / RabbitMQ)Outbox+웹훅 규모를 넘어설 때 쓰는 고속 메시지 브로커Job Scheduler / Workflow Engine예약 작업 자동 실행 및 여러 서비스에 걸친 복잡한 작업 조율Distributed Cache (Redis)서버 여러 대를 묶을 때 쓰는 공용 고속 캐시ObservabilityPrometheus · Grafana · Loki · OpenTelemetry 기반 통합 감시판Dynamic Discovery / HA서비스 자동 탐색, 서버 이중화, Kubernetes 확장Service SDKPython · Go · C++ 등 언어별로 柱 연동을 쉽게 해주는 공통 라이브러리
+
+6. 확정 기반 기술 스택 요약계층확정 기술비고백엔드 코어NestJS + Fastify (Node.js / TypeScript)Headless 서버, Express 전용 미들웨어 배제정문 (Reverse Proxy)Caddy (v2.11.2 이상 고정)자동 HTTPS, forward_auth 헤더 위조 취약점(CVE-2026-30851) 패치 완료 버전데이터베이스PostgreSQL단일 인스턴스 내 서비스별 논리 DB 분리 + hashira_db 안 auth/core 스키마 분리ORM / 마이그레이션Drizzle ORM 0.45.4 / drizzle-kit안정판 고정 (1.0.0-rc.6 RC 진행 중; pgSchema와 pg 풀 제어 유리)인증 모듈Better Auth + @better-auth/drizzle-adapter어댑터 1.7.31 등 최신 패치 유지, joins: true(1.4.0+)·transaction: true 지원
+
+
+
+프론트엔드 작성의 경우.
+
+방향 자체는 아주 실용적입니다. 실제로 프로젝트 - 柱의 백엔드만 만들어두면 Better Auth는 인증 API만 제공할 뿐 화면이 없어서, 로그인·회원가입·비밀번호 재설정·초대 수락·기기 세션 로그아웃·서비스 바로가기 같은 공통 화면을 어차피 어딘가에는 만들어야 합니다.다만 柱의 경량화·Headless 서버 원칙을 깨지 않고 안전하게 공개하려면, 배포 방식과 공개 범위 두 가지 경계만 명확히 나눠두어야 합니다.1. 붙이는 방식: NestJS 안에 넣지 말고, Caddy에 정적 파일로 얹기별도 프론트엔드 프로젝트(SPA)로 분리: Vite + React/Vue/Svelte 같은 가벼운 정적 웹으로 빌드하고, Caddy가 HTML/JS/CSS 파일을 직접 서빙하게 두세요.추가 서버 메모리 0: Next.js 같은 SSR용 Node.js 컨테이너를 따로 띄우거나 NestJS 코드에 프론트엔드를 섞지 않아도 되므로 柱 본체는 그대로 Headless 백엔드로 남습니다.Same-Origin 인증 이점: Caddy가 프론트엔드와 /api/auth/*, /api/hashira/v1/*를 같은 도메인으로 묶어주면 CORS 설정이 사라지고, 브라우저용 HttpOnly / SameSite 쿠키 인증과 CSRF 방어가 훨씬 깔끔해집니다.요청 경로Caddy 처리 방식목적/ · /login · /account 등정적 파일 서빙 (file_server)사용자 포털 SPA 화면/api/auth/*reverse_proxy hashira:3000로그인·회원가입·세션·복구 API/api/hashira/v1/*reverse_proxy hashira:3000내 프로필, 조직/초대, 이용 가능 서비스 목록 API/api/{service}/v1/*forward_auth 검증 후 프록시LifeCore, RFID 등 개별 서비스 API/internal/*외부 라우팅 미등록 (차단)Caddy↔柱 내부 검증 전용(이때 柱 웹 포털에는 로그인·계정·소속·서비스 런처만 담고, 식단 기록이나 출퇴근 타각 같은 실제 업무 화면은 각 서비스로 분리해 거대 모놀리스 프론트가 되지 않게 선을 긋는 것이 중요합니다.)2. "일반 웹사이트처럼 공개"할 때 반드시 나눌 3구역모든 화면과 기능을 한 주소에 담아 인터넷에 열어두면, 봇·스팸 가입부터 관리자 권한 탈취 위험까지 한꺼번에 떠안게 됩니다.구역인터넷 공개 여부포함 기능핵심 보호 장치사용자 포털 (예: portal.example.com)공개 가능로그인, 비밀번호 재설정, 초대 수락, 프로필·접속 기기 관리, 접근 가능 서비스 런처HTTPS(Caddy), 브루트포스 방어, robots.txt로 크롤링 차단관리자 콘솔 (예: admin.example.com)외부 노출 최소화전체 사용자 정지·복구, 권한 변경, 서비스 등록, 감사 로그 조회, 상태 모니터링VPN(Tailscale 등)·IP 제한·MFA 뒤로 격리 권장내부 전용 API (/internal/*)절대 비공개ForwardAuth 검증 엔드포인트, 내부 웹훅 등Docker 내부망 전용, 외부 프록시 미노출공개 배포 시 놓치기 쉬운 보안 포인트 4가지회원가입(Sign-up) 정책 결정: 누구나 접속하는 공개 사이트가 되면 봇이나 제3자도 가입을 시도합니다. 柱의 기본 거부(Default Deny) 원칙 덕분에 가입만 해도 LifeCore나 RFID에는 못 들어가지만, DB 쓰레기 데이터와 이메일(SMTP) 발송 폭탄을 막으려면 초대 기반 가입(Invite-only)으로 닫아두거나 가입 구간에 봇 방어를 붙이는 편이 안전합니다.관리자 화면은 숨기는 것만으로 보호되지 않음: 같은 포털에서 버튼만 숨겨두면 의미가 없으므로, 백엔드 RBAC·감사 로그 강제는 기본으로 두고 가능하면 관리자 UI 주소 자체를 VPN이나 허용 IP 뒤로 따로 빼두세요.웹 보안 기본값 챙기기: 공개 웹사이트로 여는 순간 Caddy 자동 HTTPS, 보안 헤더(CSP 등), Better Auth의 trustedOrigins 화이트리스트 고정이 필수입니다. (비밀번호 재설정/초대 메일 발송용 외부 SMTP 설정도 함께 필요해집니다.)앱 클라이언트 인증 흐름 유지: 공개 웹사이트가 브라우저 쿠키로 잘 돌아간다고 해서 CyberVision(Windows GUI)이나 모바일 앱까지 같은 방식에 억지로 맞추지 말고, 기존 설계대로 앱용 표준 인증(PKCE 등)과 단기 접속 토큰 규격을 따로 유지해야 합니다.3. 로드맵 v0.2 반영 기준: 프론트엔드를 둘로 쪼개서 추가현재 로드맵에서 Admin Console UI는 v1.0 이후로 미뤄둔 상태입니다. 이번 아이디어를 반영하면 다음 순서가 가장 현실적입니다.MVP 단계 (Stage 3~6에 경량 추가): 사용자 포털(Auth + Account + Service Launcher)만 얇은 정적 SPA로 먼저 붙입니다. API 테스트 도구(curl, Postman)로만 검증할 때보다 로그인 → 초대 수락 → LifeCore 이동 흐름을 훨씬 편하게 확인할 수 있고, 앞으로 붙일 여러 서비스가 로그인 UI를 중복 개발하지 않아도 됩니다.v1.0 이후 유지: 관리자 콘솔(Admin Console)은 기존대로 MVP에서는 CLI/관리자 API로 운영하고, 추후 별도 보호 구역(VPN/IP 제한 등)으로 추가합니다.이 방향으로 가면 접근 편의성(웹에서 바로 로그인·관리·이동)은 챙기면서, 경량성·Headless 백엔드·보안 격리라는 기존 원칙도 하나도 훼손되지 않습니다.
+
+
+
+회원가입 초대는 어떻게 하나? 초대 코드 같은걸 내가 그 사람에게 주고 그 사람이 초대 코드를 회원가입란에 입력하는 식으로 해야하나?
+
+직접 초대 코드를 알려주고 입력하게 하는 방식도 가능하지만, 가장 편하고 안전한 표준 방식은 "1회용 초대 링크(Invite Link)"입니다. 받은 사람이 복잡한 코드를 손으로 쳐 넣을 필요 없이, 링크만 누르고 이름·비밀번호만 설정하면 가입부터 조직 소속·권한 부여까지 한 번에 끝납니다.1. 초대 방식 3가지 비교방식전달 방법사용자 경험(UX)보안·관리 특성柱 추천 용도① 이메일 초대 링크시스템이 SMTP로 메일 자동 발송메일 속 버튼 클릭 → 비번 설정 끝메일함 소유 자동 증명, 1회용·이메일 고정 가능운영 기본값 (정식 배포 후)② 초대 링크 직접 공유관리자가 생성된 링크를 복사해 카톡·슬랙 등으로 전달링크 클릭 → 비번 설정 끝SMTP 없이 바로 동작, 단 전달 실수 주의MVP 초기 추천 (가족·지인·초기 테스트)③ 짧은 초대 코드 입력구두·종이·메신저로 A7K9-M2P4 같은 코드 전달포털 접속 → 회원가입란에 직접 입력짧아서 추측 공격(Brute-force)에 취약 → 횟수 제한·짧은 만료 필수보조 수단 (RFID 현장 직원 등록 등)핵심은 서버 내부 구조는 셋 다 똑같다는 점입니다. 긴 랜덤 토큰을 URL 링크에 실어 보내면 ①·②번이고, 사람이 타이핑할 수 있는 짧은 코드로 만들면 ③번이 됩니다.따라서 기본은 ②번(직접 공유용 초대 링크)으로 먼저 만들고, 나중에 SMTP 메일만 붙여 ①번으로 전환하는 것이 가장 적은 노력으로 완성도를 챙기는 길입니다.2. 柱(Hashira) 구조에 맞춘 초대·가입 전체 흐름프로젝트 - 柱에서는 Better Auth의 조직 플러그인은 끄고 core.organization_invitations 테이블에서 초대를 직접 관리하기로 했습니다. 흐름은 딱 4단계입니다.공개 일반 회원가입은 닫아두기누구나 포털이나 인증 API로 무단 가입하지 못하도록 Better Auth의 공개 이메일 회원가입 경로를 비활성화해 둡니다. (정확한 설정 옵션명은 구현 시점에 Better Auth 공식 문서를 확인해 적용하세요.)신규 계정은 오직 柱의 초대 수락 API를 통해서만 생성되도록 통로를 하나로 묶습니다.관리자가 초대 생성 (POST /api/hashira/v1/invitations)입력 정보: 초대할 이메일, 소속 조직(org_id: 가족·회사·지점), 부여할 역할(MEMBER 등), 초기 허용 서비스(LifeCore, RFID 등), 만료 시간(예: 48시간~7일).서버는 암호학적 난수(CSPRNG)로 긴 토큰을 생성하고, DB에는 원문이 아닌 해시값(token_hash)만 저장합니다.응답(MVP 기준)으로 딱 한 번 초대 링크([https://portal.example.com/invite?token=](https://portal.example.com/invite?token=)...)를 내려주면, 관리자가 복사해서 상대에게 보냅니다.초대받은 사람이 링크 클릭 (/invite)프론트엔드는 링크에 들어있던 토큰을 주소창에서 즉시 지우고, 서버 검증 API에는 URL 쿼리가 아니라 POST 본문으로 보내 유효성을 확인합니다. (프록시·서버 로그에 토큰이 남는 걸 막기 위해서입니다.)여기서 프로젝트 - 柱의 "신규 및 기존 사용자 초대" 요구사항대로 화면이 둘로 갈립니다.이미 柱 계정이 있는 사람 (예: 가족용 LifeCore 계정이 있는데 회사 RFID에도 초대됨) → 회원가입 폼 대신 "로그인 후 이 조직 초대 수락하기" 버튼 노출.처음 오는 신규 사용자 → 초대된 이메일은 수정 못 하게 잠그고, 이름·비밀번호만 입력받아 가입.한 번의 DB 트랜잭션으로 수락 처리 (POST /api/hashira/v1/invitations/accept)status = 'PENDING'이고 아직 만료되지 않았을 때만 ACCEPTED로 상태 변경 (링크를 동시에 두 번 눌러도 계정이 중복 생성되지 않게 방지).IdentityProviderAdapter를 통해 Better Auth(auth 스키마)에 계정 생성.core 스키마에 user_identities(provider = 'local') + organization_members + organization_member_roles + user_service_access를 함께 저장.audit_logs에 "누가 누구를 어느 조직에 초대해 언제 수락했는지" 기록.완료되면 바로 로그인 상태로 사용자 포털(서비스 런처)에 입장!3. core.organization_invitations 핵심 컬럼 구성컬럼역할idUUIDv7 기본키org_id초대할 조직 ID (가족·본사·지점 등)email초대 대상 이메일 (소문자 정규화 저장)role_id / service_ids수락 시 자동 부여할 역할 및 서비스 접근 권한token_hash토큰 원문의 SHA-256 해시 (UNIQUE, 원문 저장 금지)statusPENDING · ACCEPTED · DECLINED · REVOKED · EXPIREDexpires_at만료 시각 (UTC)invited_by초대한 관리자 user_idaccepted_by / accepted_at실제 수락한 user_id 및 수락 시각4. 구현 시 놓치기 쉬운 보안 디테일특정 이메일에 묶인 1회용 링크로 고정: "아무나 쓸 수 있는 공용 초대 코드"는 한 번만 카톡방이나 단톡에 흘러도 외부인이 무제한 가입할 수 있습니다. 대상 이메일을 묶어 두고 1회 사용 후 즉시 ACCEPTED로 잠그는 편이 훨씬 안전합니다.이메일 인증 정책 구분: ①번(이메일 발송 링크)은 메일을 열어 클릭한 순간 메일함 소유가 검증되지만, ②번(카톡으로 링크 전달)은 상대 이메일 오타나 남의 이메일 도용 가능성이 있습니다. SMTP를 붙인 뒤에는 가입 후 메일 확인 절차를 거칠지 미리 정해두면 됩니다.재초대 시 기존 초대 폐기: 관리자가 링크를 잃어버리거나 재발송할 때는 기존 PENDING 행을 REVOKED로 바꾸고 새 토큰을 발급하세요.시도 횟수 제한(Rate Limit): 초대 검증·수락 엔드포인트에도 IP 기반 호출 제한을 걸어야 유효한 토큰/코드 스캐닝을 막을 수 있습니다. (특히 ③번 짧은 코드를 쓸 때는 필수)이 방식이면 초기에는 메일 서버(SMTP) 세팅 없이 링크 복사만으로 바로 테스트·가족 초대를 시작할 수 있고, 추후 운영 전환 시 메일 발송 로직 한 줄만 붙이면 그대로 정식 시스템이 됩니다.
+
+
+
+메일 발송 기능으로 초대 링크를 전달하는 방식이 더 좋지 않아? 나중에 운영 할 회사에서 사내망의 기본 전산시스템이 될 거 같은데.
+
+① 이메일 초대 링크	시스템이 SMTP로 메일 자동 발송	메일 속 버튼 클릭 → 비번 설정 끝	메일함 소유 자동 증명, 1회용·이메일 고정 가능	운영 기본값 (정식 배포 후)
+③ 짧은 초대 코드 입력	구두·종이·메신저로 A7K9-M2P4 같은 코드 전달	포털 접속 → 회원가입란에 직접 입력	짧아서 추측 공격(Brute-force)에 취약 → 횟수 제한·짧은 만료 필수	보조 수단 (RFID 현장 직원 등록 등)
+
+이렇게 두 가지 기능이 있어야 할 거 같네.
+
+네, 두 가지를 함께 갖추는 구성이 회사 사내망 기본 전산시스템에 가장 잘 맞습니다.
+
+실제로 프로젝트 - 柱의 기존 설계에도 비밀번호 재설정·조직 초대를 위한 SMTP 이메일 발송(로컬 개발 시 메일 트랩 컨테이너 사용)이 이미 MVP 운영 범위에 들어가 있습니다. 여기에 ③ 짧은 초대 코드를 현장 보조 수단으로 얹으면, 사무직(이메일 기반)과 현장·신규 입사자(RFID 등) 양쪽을 깔끔하게 커버할 수 있습니다.
+
+1. 핵심 설계: 두 기능을 따로 짜지 말고 하나의 엔진으로 통합
+프론트엔드 화면과 발급 경로만 다를 뿐, 백엔드에서는 core.organization_invitations 테이블 하나와 동일한 수락 트랜잭션·audit_logs 기록 로직으로 묶어 처리하는 것이 가장 가볍습니다.
+
+구분	① EMAIL_LINK (기본값)	③ JOIN_CODE (보조 수단)
+주 용도	정식 입사자·사무직·관리자·타 부서 초대	RFID 현장 직원, 단기/일용직, 이메일 미발급자
+대상 이메일	필수 고정 (소문자 정규화)	비워둠 (가입 시 본인이 입력)
+코드/토큰 저장	긴 CSPRNG 난수 → SHA-256 해시	8자리 내외 영숫자 → 서버 시크릿 기반 HMAC-SHA256 해시
+사용 횟수	항상 1회 (max_uses = 1)	1회 또는 지정 인원 (max_uses = 1 ~ N)
+기본 만료 시간	48~72시간 (최대 7일)	15분~24시간 (짧게 유지, 등록 마감 즉시 폐기)
+부여 가능 역할	정책에 따라 일반·조직 관리자 등	최소 권한만 허용 (MEMBER + 지정 지점/서비스)
+이메일 인증 상태	수락 시 자동 인증 완료	가입 후 미인증 상태 유지 (필요 시 사후 인증)
+왜 짧은 코드는 일반 SHA-256 대신 HMAC을 쓰나요?
+A7K9-M2P4처럼 사람이 직접 치는 코드는 경우의 수가 작아 DB가 유출됐을 때 일반 해시만으로는 오프라인 대입 공격으로 금방 풀립니다. 서버 환경변수(시크릿 키)를 섞은 HMAC으로 저장해 두면 DB가 털려도 키 없이는 역추적이 불가능합니다.
+
+2. 사내망 + 기업 전산 환경에서 챙겨야 할 실무 포인트
+① 초대 코드(JOIN_CODE) 안전장치 4가지
+권한 상한선 고정: 짧은 코드에는 절대 SUPER_ADMIN이나 ORG_ADMIN 역할을 묶을 수 없게 백엔드에서 막고, 특정 지점(parent_org_id 하위 조직)과 attendance 같은 필수 서비스만 기본 부여합니다.
+
+관리자 승인 대기 옵션 (requires_approval): 현장에서 구두·종이로 뿌린 코드는 "진짜 우리 직원이 입력했는지" 보증이 약합니다. 코드 입력만으로 바로 활성화할지, 가입 직후 승인 대기로 묶고 현장 관리자가 클릭 한 번으로 열어줄지 초대 생성 시 선택하게 두면 안전합니다.
+
+혼동 문자 제외 + QR 코드 병행: 사람 입·눈으로 전달할 때 헷갈리는 0/O, 1/I/L을 코드 문자 집합에서 빼고, 관리자 화면에서 같은 코드로 QR 코드도 함께 띄워 스마트폰 직원은 타이핑 없이 스캔해 들어가게 하면 입력 실수와 오타 잠김이 크게 줄어듭니다.
+
+더 엄격한 횟수 제한(Rate Limit): 일반 로그인이나 ①번 링크 검증보다 훨씬 빡빡한 IP 기반 실패 횟수 제한과 지수 백오프를 ③번 코드 검증 API에 따로 걸어둡니다.
+
+② 이메일 초대 링크(EMAIL_LINK)와 사내망 특유의 함정
+메일 보안 스캐너 자동 클릭 방지: 회사 메일(Outlook, 그룹웨어 등)은 피싱 검사 때문에 메일 안의 링크를 사람보다 먼저 GET으로 자동 접속해 버립니다. 이전 턴에서 정리한 것처럼 프론트엔드(/invite?token=...)는 안내 화면만 띄우고, 실제 소비는 사용자가 버튼을 눌렀을 때 POST로 처리해야 1회용 링크가 날아가지 않습니다.
+
+링크 접속 경로 일치: 사내망 전용 도메인으로 메일 링크를 만들면, 퇴근 후 집이나 외부 모바일 망(LTE/5G)에서 메일을 열어본 직원이 접속 실패를 겪습니다. 메일에 들어갈 포털 주소가 외부/VPN/사내망 중 어디에서 열리게 할지 초기 도메인 설계 단계에서 정해두어야 합니다.
+
+비동기 발송 + 로그 마스킹: 초대 생성 HTTP 응답을 SMTP 응답 속도에 묶어두지 않도록 outbox_events 같은 비동기 워커(재시도 포함)로 메일을 보내고, audit_logs나 애플리케이션 콘솔 로그에는 초대 토큰 원문과 링크 전체가 절대 찍히지 않게 마스킹합니다.
+
+SMTP 발송 장애 대비: 정식 배포 후에도 회사 메일 서버 점검이나 스팸 필터 문제로 못 받는 경우가 반드시 생깁니다. 기존 초대를 REVOKED 처리하고 새 토큰을 보내는 재발송 기능을 기본으로 넣고, 개발/사내 장애 시에만 쓸 수 있도록 관리자 전용 링크 직접 복사(Fallback)를 남길지 정책으로 정해두면 운영이 편합니다.
+
+3. DB 스키마 보완 포인트
+다인원(N회) 짧은 코드까지 수용하려면 기존 core.organization_invitations에 사용 이력 테이블을 하나 더 쪼개두는 것이 깔끔합니다.
+
+core.organization_invitations 추가·변경 컬럼
+
+invite_type: EMAIL_LINK | JOIN_CODE
+
+email: TEXT NULL (EMAIL_LINK일 때 필수 NOT NULL 체크 제약, JOIN_CODE는 NULL)
+
+token_hash: TEXT UNIQUE NOT NULL (원문 저장 금지)
+
+max_uses / used_count: INTEGER NOT NULL (EMAIL_LINK는 1 고정, used_count < max_uses 조건으로 원자적 증가)
+
+requires_approval: BOOLEAN NOT NULL DEFAULT false
+
+status: PENDING · ACCEPTED · DECLINED · REVOKED · EXPIRED (다인원 코드는 used_count >= max_uses가 될 때 소진 처리)
+
+core.invitation_redemptions (신규 — 사용 이력)
+
+invitation_id, user_id, redeemed_at, ip_address
+
+(invitation_id, user_id)에 UNIQUE 제약을 걸어, 이미 같은 코드로 합류한 계정이 중복 차감하지 못하게 막습니다.
+
+4. 사용자 포털 화면 흐름 (최소 구성)
+/invite (①번 이메일 링크 도착) — 토큰을 URL에서 지운 뒤 POST로 검증. 신규자는 이메일 고정 + 이름·비번 설정, 기존 계정은 로그인 후 조직 합류 버튼만 노출.
+
+/join (③번 초대 코드 입력) — 로그인 화면 하단에 "초대 코드가 있으신가요?" 링크로 연결. 코드 입력 → 유효성 통과 시 이름·이메일·비번 입력(이미 로그인한 사용자는 조직 합류 확인만).
+
+하나만 더 정해두면 설계가 완벽해집니다: RFID 현장 직원 중 이메일 주소 자체가 없는 사람(사번·아이디 로그인 필요)도 생길 수 있나요, 아니면 모든 직원이 개인/회사 이메일 하나쯤은 입력한다고 가정하고 진행할까요? ㅇㅇ
+
+
+
+
+
+그러면 지금 상황을 토대로 NestJS 柱 백엔드 개발 과정을 STEP 단위로 디테일하게 쪼개도록 하자. 이제 Claude Code로 개발을 하나씩 시작할건데, Claude Code가 해당 내용을 인지할 수 있는 md 파일 같은 것도 필요할거 같아.
+
+지금까지 확정한 프로젝트 柱(Hashira)의 모든 아키텍처 결정사항(NestJS + Fastify + Caddy ForwardAuth + Drizzle 0.45.4 + Better Auth + IdentityProviderAdapter + EMAIL_LINK/JOIN_CODE 초대 엔진 + 사용자 포털 SPA)을 그대로 Claude Code에 넣어 바로 개발을 시작할 수 있도록, 두 개의 마크다운 문서를 생성하겠습니다.
+
+CLAUDE.md: Claude Code가 프로젝트 루트에서 매 세션 자동으로 읽는 절대 규칙·기술 스택·아키텍처 경계·보안 체크리스트
+
+docs/ROADMAP.md: Stage 1~7(STEP 01~35)을 실제 작업·완료 기준(DoD)·검증 방법 단위로 쪼갠 상세 실행 로드맵
+
+먼저 두 파일을 차례대로 생성합니다.
+
+CLAUDE.md — 프로젝트 柱 (Hashira)Central Integrated Backend Platform (Headless Server) for Polyglot Services.
+Claude Code는 모든 작업 전 이 문서의 아키텍처 경계, 기술 스택, 보안 규칙을 최우선 기준으로 준수한다.1. 프로젝트 정체성 및 경계역할: 다언어 독립 서비스(LifeCore, RFID Attendance, CyberVision, LinguaSync, Automation)를 통솔하는 Control Plane.실행 형태: Windows/Linux에서 동작하는 GUI 없는 Headless 백엔드 서버 (단, 사용자 포털은 정적 SPA로 별도 빌드해 Caddy가 서빙).하지 않는 일 (금지 사항):개별 서비스의 비즈니스 로직·도메인 데이터(식단, 근태, 급여, 영상, 음성)를 hashira_db에 저장하거나 구현하지 않는다.대용량 파일·영상·음성 스트림을 NestJS로 직접 프록시하지 않는다. (HTTP는 Caddy가 중계, 실시간 스트림은 단기 토큰/티켓 발급 후 직접 통신)Better Auth의 organization 플러그인을 활성화하지 않는다. (조직·지점·초대·권한의 유일한 원천은 core 스키마)2. 확정 기술 스택 (버전 고정 기준)계층기술기준 / 주의사항Runtime / FrameworkNode.js / TypeScript / NestJS + FastifyExpress 전용 미들웨어 금지 (@fastify/* 네이티브 플러그인 사용)Reverse ProxyCaddyv2.11.2+ 고정 (CVE-2026-30851 패치 반영), forward_auth + 자동 HTTPSDatabasePostgreSQL단일 인스턴스 논리 분리: hashira_db(auth/core), lifecore_db, attendance_dbORM / MigrationDrizzle ORM 0.45.4 / drizzle-kit1.0은 RC이므로 안정판 고정. pgSchema('auth') / pgSchema('core') 분리Auth (내부 IdP)Better Auth + @better-auth/drizzle-adapter1.7.16+ 고정. @thallesp/nestjs-better-auth 래퍼 미사용 (직접 마운트)Email (초대/복구)SMTP (개발: Mailpit 등 메일 트랩 컨테이너)outbox_events 기반 비동기 발송Frontend (포털)Vite 정적 SPANestJS에 넣지 않고 Caddy file_server로 Same-Origin 서빙3. 아키텍처 핵심 규칙인증 추상화 (IdentityProviderAdapter):better-auth 패키지는 src/infrastructure/identity-provider/ 내부에서만 import한다.나머지 모든 도메인 모듈·가드는 IdentityProviderAdapter 인터페이스와 core.user_identities(provider='local', provider_subject)만 참조한다.Better Auth auth.handler는 /api/auth/* 경로에만 마운트하고 해당 경로의 Fastify 바디 파싱은 제외한다. Set-Cookie 다중 헤더 배열이 뭉개지지 않게 그대로 전달한다.Gateway 패턴 (Reverse Proxy + ForwardAuth):일반 서비스 API는 Caddy가 프록시하고, 柱는 내부 전용 엔드포인트 GET/POST /internal/auth/verify로 허용 여부와 서명 토큰만 반환한다.Caddy는 외부 유입 신뢰 헤더(X-User-Id, X-Org-Id, X-Hashira-Internal-Token)를 먼저 삭제(request_header -...)한 뒤 copy_headers로 덮어쓴다./internal/* 경로는 외부 Caddy 라우팅에 절대 노출하지 않는다.2계층 권한 모델 & 충돌 우선순위:柱는 Coarse-grained 권한(플랫폼/조직 역할 SUPER_ADMIN, ORG_ADMIN, MEMBER + 서비스 진입 자격)만 관리한다. Fine-grained 권한은 각 서비스가 소유한다.판정 우선순위: 1. 계정 정지 / 명시적 거부(Deny) > 2. 사용자 개별 설정 > 3. 조직 단위 설정 > 4. 기본 거부(Default Deny).즉시 차단 (Redis 없는 MVP):Access Token TTL을 짧게 유지하고, Better Auth cookieCache는 MVP에서 끈다./internal/auth/verify는 core.users.status, token_version, 서비스 접근 권한을 인메모리 캐시 + PostgreSQL LISTEN/NOTIFY 무효화로 확인한다.표준 규약:API 경로: /api/auth/* (인증), /api/hashira/v1/* (柱 자체), /api/{service}/v1/* (독립 서비스)식별자: 모든 PK는 UUIDv7 (generateId: () => uuidv7())시간: UTC 저장 / ISO 8601 반환추적: W3C traceparent 헤더 전파재시도 안전성: Idempotency-Key 헤더 규격변경 전파: core.outbox_events + HMAC 서명 웹훅 (event_id 멱등성, 백오프 재시도)4. 초대 및 가입 규칙공개 일반 회원가입은 비활성화한다. 계정은 초대 수락 API로만 생성된다.하나의 테이블(core.organization_invitations) + 사용 이력(core.invitation_redemptions)으로 두 가지 모드를 통합 지원한다:EMAIL_LINK (기본): 긴 CSPRNG 토큰 → SHA-256 해시 저장, 대상 이메일 고정, max_uses = 1, 기본 48~72시간. 메일 스캐너 오작동 방지를 위해 /invite?token=...는 안내만 띄우고 실제 소비는 버튼 클릭 시 POST로 처리한다.JOIN_CODE (보조): 8자리 내외(혼동 문자 0/O/1/I/L 제외) → 서버 시크릿 기반 HMAC-SHA256 해시 저장, 짧은 만료(15분~24시간), 최소 권한(MEMBER)만 허용, requires_approval 옵션 및 엄격한 Rate Limit 필수.5. 디렉터리 구조hashira/
+├── src/
+│   ├── main.ts
+│   ├── app.module.ts
+│   ├── config/                 # 환경변수 스키마 검증 및 모듈별 설정
+│   ├── common/                 # guards, filters, interceptors, pipes, decorators, utils
+│   ├── infrastructure/
+│   │   ├── database/           # pg Pool, Drizzle 인스턴스, schemas/(auth|core)
+│   │   ├── identity-provider/  # Better Auth 설정 및 IdentityProviderAdapter 구현
+│   │   ├── logger/             # 구조화 JSON 로거 (민감정보 마스킹)
+│   │   ├── mail/               # SMTP 메일러 어댑터
+│   │   └── http-client/        # 내부 서비스 Health/Webhook 호출용 클라이언트
+│   └── modules/
+│       ├── audit/              # 감사 로그 기록(Write) 및 관리자 조회
+│       ├── health/             # Liveness, Readiness, Graceful Shutdown 드레이닝
+│       ├── users/              # 중앙 사용자 프로필 및 계정 상태
+│       ├── sessions/           # 활성 세션 조회 및 원격 종료
+│       ├── organizations/      # parent_org_id 계층, 멤버십, 초대(EMAIL_LINK/JOIN_CODE)
+│       ├── roles/              # Coarse-grained RBAC 및 충돌 판정기
+│       ├── services/           # 정적 Service Registry (connectivity_mode 포함)
+│       ├── service-access/     # 사용자·조직별 서비스 접근 권한
+│       ├── forward-auth/       # /internal/auth/verify + LISTEN/NOTIFY 캐시
+│       ├── service-auth/       # M2M 서비스 계정·자격 증명·단기 접속 토큰/티켓
+│       ├── outbox/             # Transactional Outbox 워커 및 HMAC 웹훅
+│       └── admin/              # 중앙 관리자 API 및 CLI 부트스트랩
+├── portal/                     # (선택) Vite 정적 SPA 사용자 포털
+├── caddy/Caddyfile
+├── compose.dev.yaml
+├── drizzle.config.ts
+├── docs/ROADMAP.md
+└── test/                       # unit, integration, e2e
+6. 보안 및 코딩 원칙비밀번호, 토큰 원문, 초대 링크 전체, 쿠키, 시크릿은 로그·감사 로그·에러 응답에 절대 남기지 않는다.auth 스키마 테이블에 대한 직접 쿼리를 도메인 모듈에서 작성하지 않는다.모든 입력은 DTO/스키마로 검증하며, 알 수 없는 필드는 차단한다.모든 상태 변경 작업(인증, 계정, 조직, 초대, 권한, 서비스, 관리자 작업)은 audit 모듈을 통해 core.audit_logs에 기록한다.작업 단위 원칙: 한 번에 하나의 STEP만 구현하고, 해당 STEP의 검증/테스트 통과 후 다음 STEP으로 넘어간다.
+
+
+
+
+
+프로젝트 柱 (Hashira) — 상세 백엔드 개발 로드맵 (v0.2)
+
+목표: Caddy + NestJS(Fastify) + Drizzle + Better Auth + PostgreSQL 기반으로
+다언어 독립 서비스들을 통솔하는 Headless 중앙 백엔드 v1.0 MVP 구축.
+진행 원칙: 매 STEP마다 구현 → 테스트/검증 → 커밋 단위로 진행한다.
+
+Stage 1. 설계 계약 확정
+
+STEP 01. 프로젝트 초기화 및 개발 환경
+
+[ ] 01.01 모노레포/단일 저장소 초기화, pnpm(또는 npm) 설정, Git 초기화
+
+[ ] 01.02 TypeScript, ESLint, Prettier, Path Alias(@/) 설정
+
+[ ] 01.03 CLAUDE.md, docs/ROADMAP.md, .env.example 배치
+
+완료 기준: pnpm build / pnpm lint 에러 0개
+
+STEP 02. API·권한·연동 계약 명세
+
+[ ] 02.01 API 경로 규칙 확정 (/api/auth/*, /api/hashira/v1/*, /api/{service}/v1/*, 내부 전용 /internal/*)
+
+[ ] 02.02 공통 응답·에러 포맷, UUIDv7, UTC ISO 8601, W3C traceparent, Idempotency-Key 유틸 정의
+
+[ ] 02.03 IdentityProviderAdapter 포트 인터페이스 파일 작성
+
+[ ] 02.04 2계층 권한 충돌 우선순위(정지·거부 > 사용자 개별 > 조직 > 기본 거부) 명문화
+
+완료 기준: src/common/ 계약 및 IdentityProviderAdapter 타입 컴파일 통과
+
+Stage 2. 실행 기반 & 감사 기록 선제 구축
+
+STEP 03. NestJS + Fastify 서버 뼈대
+
+[ ] 03.01 FastifyAdapter 적용 및 네이티브 플러그인(@fastify/helmet, @fastify/cors, @fastify/cookie, @fastify/rate-limit) 구성
+
+[ ] 03.02 ConfigModule 환경 분리(dev/test/prod) 및 필수 환경변수 검증
+
+[ ] 03.03 전역 Validation Pipe, Exception Filter, Request ID/traceparent Interceptor 구성
+
+[ ] 03.04 OpenAPI(Swagger) 자동 생성 설정
+
+완료 기준: /api/hashira/v1/meta 응답 및 Swagger 문서 접속 확인
+
+STEP 04. 로컬 인프라 (compose.dev.yaml + Caddy + PostgreSQL + Mailpit)
+
+[ ] 04.01 compose.dev.yaml 작성: postgres, caddy(v2.11.2+), mailpit(SMTP 트랩)
+
+[ ] 04.02 초기 DB 스크립트로 hashira_db 및 auth / core 스키마 생성
+
+[ ] 04.03 기본 Caddyfile 작성 (신뢰 헤더 strip, /internal/* 비노출, 자동 TLS)
+
+[ ] 04.04 GitHub Actions 기본 CI (lint, typecheck, test, build) 구성
+
+완료 기준: docker compose -f compose.dev.yaml up -d로 전 컨테이너 healthy
+
+STEP 05. Drizzle ORM & 핵심 스키마 마이그레이션
+
+[ ] 05.01 pg.Pool 커넥션 풀 상한 설정 및 NestJS DI Provider(DRIZZLE_DB) 등록
+
+[ ] 05.02 core 스키마 정의: users, user_identities, organizations, organization_members, organization_invitations, invitation_redemptions, roles, user_roles, organization_member_roles, services, user_service_access, organization_service_access, outbox_events, audit_logs
+
+[ ] 05.03 drizzle-kit 초기 마이그레이션 생성 및 적용
+
+[ ] 05.04 core 기본 역할(SUPER_ADMIN, ORG_ADMIN, MEMBER) Seed 스크립트 작성
+
+완료 기준: 마이그레이션·시드 재실행(멱등성) 통과
+
+STEP 06. 로깅 · 감사 기록(Write) · Health Check · Graceful Shutdown
+
+[ ] 06.01 구조화 JSON 로거 (비밀번호/토큰/쿠키/초대 링크 마스킹)
+
+[ ] 06.02 AuditModule의 기록(Write) 서비스 선제 구현 (core.audit_logs append-only)
+
+[ ] 06.03 GET /health/live, GET /health/ready 구현
+
+[ ] 06.04 SIGTERM 시 Readiness 드레이닝 후 안전 종료(Graceful Shutdown) 구현
+
+완료 기준: 테스트 요청이 로그·감사 로그에 정상 기록되고, DB 중단 시 ready가 503 반환
+
+Stage 3. 최소 End-to-End 관통 검증 (핵심 마일스톤)
+
+STEP 07. Better Auth 연동 & IdentityProviderAdapter 구현
+
+[ ] 07.01 @better-auth/drizzle-adapter(schemaName: 'auth', transaction: true, joins: true, generateId: uuidv7) 설정
+
+[ ] 07.02 Better Auth jwt() 플러그인으로 JWKS(/.well-known/jwks.json) 활성화, 공개 회원가입 비활성화, cookieCache OFF
+
+[ ] 07.03 /api/auth/* 전용 Fastify 직접 마운트 (바디 파싱 제외, 다중 Set-Cookie 헤더 보존)
+
+[ ] 07.04 BetterAuthAdapter 구현 (verifyRequest, getPublicJwks, listSessions, revokeSession, revokeAllSessions, issueScopedToken)
+
+완료 기준: auth 스키마 마이그레이션 완료 및 JWKS 공개키 JSON 응답 확인
+
+STEP 08. 최초 관리자 CLI 부트스트랩 & 사용자 기본 API
+
+[ ] 08.01 멱등하게 최초 SUPER_ADMIN을 생성하는 CLI 스크립트(scripts/bootstrap-admin.ts) 작성
+
+[ ] 08.02 본인 프로필 조회/수정(GET/PATCH /api/hashira/v1/users/me)
+
+[ ] 08.03 로그인/로그아웃/활성 세션 조회 및 개별·전체 원격 종료 API 구현
+
+완료 기준: 부트스트랩 계정으로 로그인 → 쿠키/토큰 발급 → 세션 조회·종료 E2E 통과
+
+STEP 09. ForwardAuth + 정적 Service Registry + FastAPI 테스트 서비스 관통
+
+[ ] 09.01 services 최소 등록 API 및 GET /api/hashira/v1/services/me(이용 가능 서비스 목록)
+
+[ ] 09.02 GET/POST /internal/auth/verify 구현 (X-User-Id, X-Org-Id, 단기 서명 JWT X-Hashira-Internal-Token 반환)
+
+[ ] 09.03 test-services/fastapi-echo/ 최소 FastAPI 서비스 작성 (X-Hashira-Internal-Token JWKS 2차 검증 포함)
+
+[ ] 09.04 Caddyfile에 /api/test-fastapi/* 라우트 및 forward_auth 연결
+
+완료 기준: 로그인 → Caddy(가짜 헤더 제거) → ForwardAuth → FastAPI(서명 검증) → 200 및 미인증/권한 없음 시 401/403 통과
+
+Stage 4. 조직 · 초대 · 권한 · 즉시 차단 완성
+
+STEP 10. 조직 및 지점 계층 관리
+
+[ ] 10.01 조직 CRUD 및 parent_org_id 자기참조 계층(본사→지점) 구현
+
+[ ] 10.02 사용자-조직 N:M 멤버십 관리 및 조직 전환 컨텍스트 처리
+
+[ ] 10.03 타 조직 데이터 접근 차단 통합 테스트
+
+완료 기준: 한 사용자가 가족 그룹·기업 본사·지점에 동시 소속되어 각 권한 분리 확인
+
+STEP 11. 초대 엔진 (EMAIL_LINK + JOIN_CODE) & 메일 발송
+
+[ ] 11.01 MailModule (SMTP / Mailpit 연동) 및 비동기 발송 큐(Outbox 연동)
+
+[ ] 11.02 EMAIL_LINK 초대 생성·조회·취소·재발송·검증(POST)·수락 API (SHA-256 해시, max_uses=1, 이메일 고정)
+
+[ ] 11.03 JOIN_CODE 초대 생성(혼동 문자 제외, HMAC-SHA256 해시, 짧은 TTL, MEMBER 상한, requires_approval 옵션) 및 승인 API
+
+[ ] 11.04 invitation_redemptions 중복 방지 제약 및 엄격한 Rate Limit 적용
+
+완료 기준: 신규자/기존 사용자 모두 EMAIL_LINK·JOIN_CODE로 가입 및 합류 E2E 통과, Mailpit에서 초대 메일 확인
+
+STEP 12. 2계층 RBAC & 즉시 차단 (LISTEN/NOTIFY)
+
+[ ] 12.01 역할·조직별 역할·사용자별/조직별 서비스 접근 권한 CRUD API
+
+[ ] 12.02 권한 충돌 판정기(PolicyEvaluator) 구현 및 단위 테스트
+
+[ ] 12.03 token_version 증가 + 계정 정지/권한 회수 시 PostgreSQL NOTIFY 발행
+
+[ ] 12.04 ForwardAuth 인메모리 캐시(LISTEN 수신 시 즉시 무효화) 적용
+
+완료 기준: 계정 정지/권한 회수 직후 Access Token 만료 전에도 401/403 즉시 차단 확인
+
+STEP 13. 비밀번호 재설정 & 브루트포스 방어
+
+[ ] 13.01 이메일 기반 비밀번호 재설정(토큰 해시, 1회용, 완료 시 전체 세션 종료)
+
+[ ] 13.02 IP+계정 조합 로그인 실패 제한 및 지수 백오프 적용 (일반 API Rate Limit과 분리)
+
+완료 기준: Mailpit 재설정 링크 소비 및 연속 실패 차단 검증 통과
+
+Stage 5. 서비스 간 통신 · 변경 전파 · 다언어 검증
+
+STEP 14. M2M 서비스 계정 & 직접 통신 단기 토큰/티켓
+
+[ ] 14.01 서비스 계정(service_accounts)·자격 증명 발급·Scope 지정·Rotation·폐기
+
+[ ] 14.02 직접 통신(영상/음성/WebSocket)용 단기 서비스 전용 토큰 발급 API (aud, scopes, 짧은 TTL)
+
+[ ] 14.03 브라우저 WebSocket용 일회성 티켓 교환(one-time ticket) 엔드포인트
+
+완료 기준: 단기 토큰/티켓으로 Echo 서비스 WebSocket 인증 및 재사용 차단 검증
+
+STEP 15. Transactional Outbox + HMAC 서명 웹훅
+
+[ ] 15.01 core.outbox_events 적재 헬퍼(도메인 트랜잭션 내 원자적 저장)
+
+[ ] 15.02 FOR UPDATE SKIP LOCKED 기반 백그라운드 워커 구현 (지수 백오프 재시도, 실패 상태 기록)
+
+[ ] 15.03 HMAC-SHA256 서명 헤더 및 event_id 멱등성 규격 문서화
+
+완료 기준: 계정 정지·탈퇴·조직 제외 시 대상 웹훅 수신, 서명 검증 및 중복 무시 확인
+
+STEP 16. 서비스 Health 감시 & Go 2차 테스트 서비스
+
+[ ] 16.01 등록 서비스 주기적 Health 점검 워커 (Healthy / Degraded / Unavailable)
+
+[ ] 16.02 test-services/go-echo/ 작성 및 등록·Gateway·웹훅 수신 검증
+
+[ ] 16.03 서비스 중단 시 타 서비스 장애 격리 테스트
+
+완료 기준: Python(FastAPI) + Go 두 언어로 동일 연동 규격 검증 완료
+
+Stage 6. LifeCore 연동 & 사용자 포털 SPA
+
+STEP 17. 사용자 포털 정적 SPA (최소 구성)
+
+[ ] 17.01 portal/ Vite SPA 초기화 (Caddy Same-Origin file_server 연동)
+
+[ ] 17.02 화면 구현: /login, /invite(링크 소비 POST), /join(초대 코드 입력), /forgot-password, /account(프로필·기기 세션), /(이용 가능 서비스 런처)
+
+완료 기준: 브라우저만으로 로그인 → 세션 관리 → 초대 수락 → 서비스 이동 가능
+
+STEP 18. LifeCore 최초 실서비스 연동
+
+[ ] 18.01 lifecore_db 논리 분리, 독립 NestJS 서비스 생성 및 Service Registry 등록
+
+[ ] 18.02 X-Hashira-Internal-Token 검증 미들웨어 및 가족 그룹(org_id) 연계
+
+[ ] 18.03 식단 기록 CRUD API 연동 + 탈퇴 웹훅 수신 시 익명화 정책 검증
+
+완료 기준: 柱 포털 로그인 → 권한 부여 → LifeCore 식단 CRUD → 권한 회수 즉시 차단 → LifeCore 단독 재배포 성공
+
+Stage 7. 운영 보강 & Hashira v1.0 릴리스
+
+STEP 19. 중앙 관리자 API
+
+[ ] 19.01 전체 사용자(조회·정지·복구), 조직, 역할/권한, 서비스, 세션 강제 종료 API
+
+[ ] 19.02 감사 로그 기간·행위·대상별 조회 API 및 운영 현황 집계 API
+
+완료 기준: 모든 관리자 API에 SUPER_ADMIN 가드 및 감사 로그 기록 적용 확인
+
+STEP 20. 보안 점검 · 백업 복구 · v1.0 검증
+
+[ ] 20.01 보안 체크리스트 점검: 가짜 헤더 위조, 권한 상승, CORS, Payload 제한, 민감정보 로그 마스킹, /internal/* 외부 차단
+
+[ ] 20.02 개별 DB 단위(hashira_db, lifecore_db) pg_dump 백업 및 복구 리허설
+
+[ ] 20.03 동시 요청 부하 테스트 및 CPU/메모리 측정
+
+[ ] 20.04 운영·연동 문서 마무리 후 v1.0.0 태그 릴리스
+
+완료 기준: MVP 전체 시나리오 통과 및 백업 복구 검증 완료
+
+v1.0 이후 확장 (Post-MVP)
+
+Admin Console 웹 UI (VPN/IP 제한 뒤 분리 배포)
+
+Redis 분산 캐시 / NATS 또는 RabbitMQ Event Bus
+
+Job Scheduler / Workflow Engine
+
+Prometheus · Grafana · Loki · OpenTelemetry
+
+HA / Kubernetes 검토 및 다언어 Service SDK
+
+
+
+
+해당 과정을 내가 직접 프로젝트 구성하면서 하는 과정도 디테일하게 작성해보자.
+
+클로드 코드로 작성하는 버젼과 AI가 작성한 코드를 내가 프로젝트에서 규합해나가면서 전통적으로 개발처럼 하는 과정도 경험하고 싶다.
+
