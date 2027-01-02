@@ -15,8 +15,8 @@ from app.services.next_day_checkin_policy import ROLLOVER
 
 def verify(db, branch, code):
     with closing(get_connection(db, read_only=True)) as c:
-        if c.execute("PRAGMA user_version").fetchone()[0] != 11:
-            raise ValueError("v11 required")
+        if c.execute("PRAGMA user_version").fetchone()[0] not in (11, 12):
+            raise ValueError("v11 or v12 required")
         rows = c.execute("""SELECT r.work_date,r.status,r.missing_checkout,r.check_out_at,
             r.record_id,e.input_source,e.outcome,e.reason,r.review_reason,e.tagged_at,
             r.check_in_at,r.check_out_event_id

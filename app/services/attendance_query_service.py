@@ -127,7 +127,7 @@ class AttendanceQueryService:
                     AttendanceQueryCriteria(employee_id=employee.employee_id),as_of,maximum))
                     if restricted else filtered)
             items = tuple(_record(row) for row in rows)
-            if schema_version(repo.conn)==11:
+            if schema_version(repo.conn) in (11, 12):
                 from app.services.attendance_tolerance import annotate_records
                 items = annotate_records(repo.conn,session.branch_id,items)
             return AttendanceRecordPage(items,filtered,

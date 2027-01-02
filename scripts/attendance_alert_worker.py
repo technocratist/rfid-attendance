@@ -22,7 +22,7 @@ def main():
         logging.error("Worker already running or exclusive lock unavailable")
         return 2
     except Exception as err:
-        logging.error("Worker stopped (%s). Check v11 DB, branch, clock and file permissions.",type(err).__name__)
+        logging.error("Worker stopped (%s). Check v11~v12 DB, branch, clock and file permissions.",type(err).__name__)
         return 1
     return 0
 

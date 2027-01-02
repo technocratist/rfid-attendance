@@ -99,7 +99,7 @@ class AttendanceQueryRepository:
         # Explicit evidence joins are one-to-one and never associate current
         # card holder with a historical event. Additional break checks use
         # scalar subqueries/EXISTS, not a 1:N JOIN.
-        no_break = "r.no_break_confirmed" if self.conn.execute("PRAGMA user_version").fetchone()[0]==11 else "0"
+        no_break = "r.no_break_confirmed" if self.conn.execute("PRAGMA user_version").fetchone()[0] in (11, 12) else "0"
         day_join = ""
         confirmation = "r.confirmed_at,r.confirmed_by"
         if no_break != "0":

@@ -120,7 +120,7 @@ class HomePage(BasePage):
         except AuthError:
             return
         except (CorrectionError,ValueError,TypeError):
-            self.alert_text.configure(text="근태 알림 조회 불가 · v11 DB 및 설정 확인")
+            self.alert_text.configure(text="근태 알림 조회 불가 · v11~v12 DB 및 설정 확인")
         self.alert_timer=self.after(10000,self.poll_alerts)
 
     def on_show(self):

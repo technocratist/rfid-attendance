@@ -6,7 +6,7 @@ class AttendanceRecordRepository:
         self.conn = conn
 
     def get_unclosed(self, branch_id, employee_id):
-        if self.conn.execute("PRAGMA user_version").fetchone()[0] == 11:
+        if self.conn.execute("PRAGMA user_version").fetchone()[0] in (11, 12):
             return self.conn.execute("""SELECT * FROM attendance_records WHERE branch_id=? AND employee_id=?
                 AND check_out_at IS NULL AND status<>'VOID' AND missing_checkout=0""",
                 (branch_id, employee_id)).fetchone()
@@ -32,7 +32,7 @@ class AttendanceRecordRepository:
 
     def open(self, branch_id, employee_id, work_date, tagged_at, event_id):
         record_id = str(uuid4())
-        if self.conn.execute("PRAGMA user_version").fetchone()[0] == 11:
+        if self.conn.execute("PRAGMA user_version").fetchone()[0] in (11, 12):
             self.conn.execute("""INSERT INTO attendance_records
                 (record_id,branch_id,employee_id,work_date,check_in_at,check_in_event_id,status,entry_source)
                 VALUES(?,?,?,?,?,?,'OPEN','RFID')""",(record_id,branch_id,employee_id,work_date,tagged_at,event_id))

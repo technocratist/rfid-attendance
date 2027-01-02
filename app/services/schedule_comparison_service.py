@@ -38,15 +38,15 @@ class ScheduleComparisonService:
         first,last,_ = _criteria(criteria)
         prefix = first.isoformat()[:7]
         with self.attendance._scope() as (attendance, _, session):
-            if schema_version(attendance.conn) not in (10, 11):
-                raise CalendarQueryUnavailable("예정·실제 비교에는 v10~v11 DB가 필요합니다.")
+            if schema_version(attendance.conn) not in (10, 11, 12):
+                raise CalendarQueryUnavailable("예정·실제 비교에는 v10~v12 DB가 필요합니다.")
             now, maximum = self.attendance._clock(attendance)
             people, raw, links, cancelled, records = ScheduleComparisonRepository(attendance).load(
                 session.branch_id,criteria,first,last,now,maximum)
             shifts = shift_views(raw,links,cancelled)
             exempt=defaultdict(list)
             policy=lambda row:None
-            if schema_version(attendance.conn)==11:
+            if schema_version(attendance.conn) in (11, 12):
                 from app.services.attendance_tolerance import display_policy
                 policy=display_policy(attendance.conn,session.branch_id,first.isoformat(),last.isoformat())
                 for emp,x,y in attendance.conn.execute("""SELECT employee_id,start_date,end_date

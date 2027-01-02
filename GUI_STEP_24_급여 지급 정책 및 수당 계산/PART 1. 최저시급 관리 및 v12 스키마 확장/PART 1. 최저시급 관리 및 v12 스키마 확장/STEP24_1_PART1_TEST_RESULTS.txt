@@ -1,0 +1,176 @@
+Python 3.12.16 | SQLite 3.55.0 | Linux
+Per module, latest run including targeted reruns. No production data.
+test_admin_account_management.py                       35 total,  32 passed,   3 skipped
+test_admin_accounts_dialog_regression.py                2 total,   2 passed,   0 skipped
+test_admin_attendance_alerts.py                        28 total,  27 passed,   1 skipped
+test_admin_attendance_bulk.py                          17 total,  16 passed,   1 skipped
+test_admin_attendance_confirmation.py                  16 total,  15 passed,   1 skipped
+test_admin_attendance_correction.py                    21 total,  21 passed,   0 skipped
+test_admin_attendance_decision.py                      21 total,  20 passed,   1 skipped
+test_admin_attendance_event_detail.py                  15 total,  13 passed,   2 skipped
+test_admin_attendance_integration.py                   13 total,  11 passed,   2 skipped
+test_admin_attendance_live_refresh.py                  15 total,  13 passed,   2 skipped
+test_admin_attendance_query.py                         26 total,  26 passed,   0 skipped
+test_admin_attendance_review_gui.py                    25 total,  23 passed,   2 skipped
+test_admin_attendance_table_gui.py                     22 total,  19 passed,   3 skipped
+test_admin_attendance_tolerance.py                     15 total,  14 passed,   1 skipped
+test_admin_audit_calendar.py                           15 total,  11 passed,   4 skipped
+test_admin_audit_view.py                               22 total,  17 passed,   5 skipped
+test_admin_auth_audit.py                               18 total,  18 passed,   0 skipped
+test_admin_auth_integration.py                         10 total,   7 passed,   3 skipped
+test_admin_auth_transaction_entry.py                   12 total,  12 passed,   0 skipped
+test_admin_auth_write_gate.py                           6 total,   6 passed,   0 skipped
+test_admin_calendar_navigation_ui.py                    7 total,   6 passed,   1 skipped
+test_admin_calendar_query.py                           16 total,  16 passed,   0 skipped
+test_admin_card_assignment_gui.py                      18 total,  16 passed,   2 skipped
+test_admin_card_employee_integration.py                14 total,  12 passed,   2 skipped
+test_admin_card_hardware_acceptance.py                  8 total,   8 passed,   0 skipped
+test_admin_card_registration_gui.py                    19 total,  17 passed,   2 skipped
+test_admin_card_state_integrity.py                     21 total,  20 passed,   1 skipped
+test_admin_card_uid_permissions.py                      7 total,   6 passed,   1 skipped
+test_admin_card_write_contention.py                     1 total,   1 passed,   0 skipped
+test_admin_card_write_gate.py                           1 total,   1 passed,   0 skipped
+test_admin_comparison_gui.py                           19 total,  17 passed,   2 skipped
+test_admin_contract_acceptance.py                       9 total,   7 passed,   2 skipped
+test_admin_contract_integration_v7.py                   8 total,   7 passed,   1 skipped
+test_admin_contract_schedule.py                        16 total,  15 passed,   1 skipped
+test_admin_dashboard.py                                25 total,  22 passed,   3 skipped
+test_admin_dialogs.py                                  41 total,  29 passed,  12 skipped
+test_admin_employee_contract_integration.py             9 total,   7 passed,   2 skipped
+test_admin_employee_gui.py                             16 total,  10 passed,   6 skipped
+test_admin_employee_management.py                      21 total,  21 passed,   0 skipped
+test_admin_employee_profiles.py                        12 total,  12 passed,   0 skipped
+test_admin_employee_roster.py                          15 total,  13 passed,   2 skipped
+test_admin_employee_roster_navigation.py               13 total,  11 passed,   2 skipped
+test_admin_employee_schedule_calendar.py               17 total,  15 passed,   2 skipped
+test_admin_employment_conditions.py                    12 total,  11 passed,   1 skipped
+test_admin_employment_revision_gui.py                  11 total,  10 passed,   1 skipped
+test_admin_employment_term_gui.py                      20 total,  16 passed,   4 skipped
+test_admin_employment_terms.py                         26 total,  26 passed,   0 skipped
+test_admin_gui.py                                      16 total,   0 passed,  16 skipped
+test_admin_idle_session.py                             20 total,  18 passed,   2 skipped
+test_admin_integration.py                              11 total,   4 passed,   7 skipped
+test_admin_layout.py                                   19 total,  11 passed,   8 skipped
+test_admin_login.py                                    34 total,  30 passed,   4 skipped
+test_admin_login_countdown.py                          13 total,  11 passed,   2 skipped
+test_admin_minimum_wage.py                             30 total,  29 passed,   1 skipped
+test_admin_overall_schedule_calendar.py                17 total,  15 passed,   2 skipped
+test_admin_password_change.py                          31 total,  29 passed,   2 skipped
+test_admin_registration.py                             29 total,  29 passed,   0 skipped
+test_admin_registration_gui.py                         25 total,  21 passed,   4 skipped
+test_admin_repository.py                               27 total,  27 passed,   0 skipped
+test_admin_rfid_card_core.py                           20 total,  20 passed,   0 skipped
+test_admin_roles_v2.py                                 20 total,  19 passed,   1 skipped
+test_admin_schedule_comparison.py                      26 total,  26 passed,   0 skipped
+test_admin_schedule_editor.py                          18 total,  17 passed,   1 skipped
+test_admin_schedule_gui_integration.py                 17 total,  15 passed,   2 skipped
+test_admin_schedule_integration.py                      9 total,   8 passed,   1 skipped
+test_admin_schedule_performance.py                      1 total,   1 passed,   0 skipped
+test_admin_schedule_sync.py                            23 total,  23 passed,   0 skipped
+test_admin_session.py                                  33 total,  30 passed,   3 skipped
+test_admin_staffing_priority.py                         4 total,   3 passed,   1 skipped
+test_admin_structure.py                                16 total,  15 passed,   1 skipped
+test_admin_styles.py                                   27 total,  21 passed,   6 skipped
+test_admin_substitution_core.py                        32 total,  32 passed,   0 skipped
+test_admin_substitution_gui.py                         15 total,  13 passed,   2 skipped
+test_admin_substitution_integration.py                 13 total,  12 passed,   1 skipped
+test_admin_system_status.py                            25 total,  23 passed,   2 skipped
+test_admin_variable_schedule.py                        12 total,  11 passed,   1 skipped
+test_admin_work_schedule_storage.py                    12 total,  12 passed,   0 skipped
+test_attendance_actions.py                             32 total,  32 passed,   0 skipped
+test_attendance_policy.py                               8 total,   8 passed,   0 skipped
+test_attendance_service.py                             10 total,  10 passed,   0 skipped
+test_audit_service.py                                  23 total,  23 passed,   0 skipped
+test_auth_gui.py                                        8 total,   0 passed,   8 skipped
+test_auth_service.py                                   26 total,  26 passed,   0 skipped
+test_backup.py                                         33 total,  33 passed,   0 skipped
+test_cli_output.py                                      8 total,   8 passed,   0 skipped
+test_cli_recovery.py                                   27 total,  27 passed,   0 skipped
+test_db_connection_recovery.py                          7 total,   7 passed,   0 skipped
+test_embedded_alert_worker.py                          12 total,  12 passed,   0 skipped
+test_employee_button_state.py                          23 total,  23 passed,   0 skipped
+test_employee_gui.py                                   42 total,  32 passed,  10 skipped
+test_employee_hardware_integration.py                   8 total,   8 passed,   0 skipped
+test_employee_operations.py                            21 total,  21 passed,   0 skipped
+test_employee_recovery.py                              15 total,  15 passed,   0 skipped
+test_employee_rfid.py                                  48 total,  47 passed,   1 skipped
+test_gui_navigation.py                                 10 total,  10 passed,   0 skipped
+test_logging.py                                        19 total,  19 passed,   0 skipped
+test_next_day_checkin.py                               16 total,  16 passed,   0 skipped
+test_packaged_cli.py                                   24 total,  24 passed,   0 skipped
+test_packaged_gui.py                                   17 total,  15 passed,   2 skipped
+test_page_navigator.py                                 18 total,  18 passed,   0 skipped
+test_password_hasher.py                                24 total,  24 passed,   0 skipped
+test_repositories.py                                   14 total,  14 passed,   0 skipped
+test_rfid_input.py                                      8 total,   8 passed,   0 skipped
+test_rich_cli_output.py                                16 total,  16 passed,   0 skipped
+test_system_clock.py                                   19 total,  19 passed,   0 skipped
+test_windows_autostart.py                              18 total,  18 passed,   0 skipped
+Total 1905, passed 1733, skipped 172, failed 0, errors 0
+test_cli_and_legacy_source (test_admin_minimum_wage.Upgrade.test_cli_and_legacy_source) ... ok
+test_partial (test_admin_minimum_wage.Upgrade.test_partial) ... ok
+test_rollback (test_admin_minimum_wage.Upgrade.test_rollback) ... ok
+test_upgrade (test_admin_minimum_wage.Upgrade.test_upgrade) ... ok
+test_contract_change_replacement_rfid_calendar_roster_and_audit (test_admin_minimum_wage.V12Schedule.test_contract_change_replacement_rfid_calendar_roster_and_audit) ... ok
+test_uncommitted_scan_is_invisible_and_rollback_leaves_no_half_record (test_admin_minimum_wage.V12Schedule.test_uncommitted_scan_is_invisible_and_rollback_leaves_no_half_record) ... ok
+test_wal_cli_and_gui_writes_during_admin_snapshot (test_admin_minimum_wage.V12Schedule.test_wal_cli_and_gui_writes_during_admin_snapshot) ... ok
+test_check_only (test_admin_minimum_wage.V12Worker.test_check_only) ... ok
+test_checks (test_admin_minimum_wage.V12Worker.test_checks) ... ok
+test_employee_checks_in_while_scanner_is_live (test_admin_minimum_wage.V12Worker.test_employee_checks_in_while_scanner_is_live) ... ok
+test_gui_clock_hold_stops_worker (test_admin_minimum_wage.V12Worker.test_gui_clock_hold_stops_worker) ... ok
+test_gui_live_session_without_backup (test_admin_minimum_wage.V12Worker.test_gui_live_session_without_backup) ... ok
+test_idle_cli_scan_and_eof (test_admin_minimum_wage.V12Worker.test_idle_cli_scan_and_eof) ... ok
+test_manual_cli (test_admin_minimum_wage.V12Worker.test_manual_cli) ... ok
+test_old_schema_manual_and_clock_hold (test_admin_minimum_wage.V12Worker.test_old_schema_manual_and_clock_hold) ... ok
+test_shutdown_in_standby (test_admin_minimum_wage.V12Worker.test_shutdown_in_standby) ... ok
+test_standby_takeover_and_duplicate_suppression (test_admin_minimum_wage.V12Worker.test_standby_takeover_and_duplicate_suppression) ... ok
+test_thread_creation_error_isolated (test_admin_minimum_wage.V12Worker.test_thread_creation_error_isolated) ... ok
+test_transient_failure_interruptible (test_admin_minimum_wage.V12Worker.test_transient_failure_interruptible) ... ok
+test_worker_exception_isolated (test_admin_minimum_wage.V12Worker.test_worker_exception_isolated) ... ok
+test_atomicity (test_admin_minimum_wage.Wages.test_atomicity) ... ok
+test_backup_restore (test_admin_minimum_wage.Wages.test_backup_restore) ... ok
+test_compatibility (test_admin_minimum_wage.Wages.test_compatibility) ... ok
+test_display (test_admin_minimum_wage.Wages.test_display) ... ok
+test_incomplete (test_admin_minimum_wage.Wages.test_incomplete) ... ok
+test_lock (test_admin_minimum_wage.Wages.test_lock) ... ok
+test_permissions (test_admin_minimum_wage.Wages.test_permissions) ... ok
+test_save_history (test_admin_minimum_wage.Wages.test_save_history) ... ok
+test_validation (test_admin_minimum_wage.Wages.test_validation) ... ok
+test_window (test_admin_minimum_wage.Wages.test_window) ... skipped 'Display required'
+
+----------------------------------------------------------------------
+Ran 30 tests in 22.298s
+
+OK (skipped=1)
+MIGRATION_CHECK_OK schema=11 wage_rules=2 (no migration)
+MIGRATION_OK schema=12 wage_rules=2
+PRE_MIGRATION_BACKUP=/tmp/rfid-step19-5zdks0bo/fixture.pre_v12_20270102T014526_07cf85db.db
+MIGRATION_CHECK_OK schema=12 wage_rules=2 (no migration)
+ALREADY_MIGRATED schema=12 wage_rules=2
+GUI_STARTUP_CHECK_OK mode=HID (no attendance recorded)
+STARTUP_CHECK_OK mode=HID (no attendance recorded)
+STARTUP_CHECK_OK mode=HID (no attendance recorded)
+GUI_STARTUP_CHECK_OK mode=HID (no attendance recorded)
+========================================
+RFID 출퇴근 관리 시스템 | STEP 16.1
+지점: BR / 단말기: DEV
+DB: CONNECTED | 입력 모드: HID
+단말 상태: 활성
+비프음 설정: OFF
+자동 백업: OFF
+Clock: LOCAL | 시간 검증: 로컬 편차 감시 (외부 동기화 검증 아님)
+Ctrl+C 또는 EOF로 종료 | 콘솔 포커스 유지
+========================================
+프로그램 종료
+========================================
+RFID 출퇴근 관리 시스템 | STEP 16.1
+지점: BR / 단말기: DEV
+DB: CONNECTED | 입력 모드: MANUAL_TEST
+테스트 모드: 근무 기록은 변경하지 않으며 검토 이벤트는 저장합니다.
+단말 상태: 활성
+비프음 설정: OFF
+자동 백업: OFF
+Clock: LOCAL | 시간 검증: 로컬 편차 감시 (외부 동기화 검증 아님)
+Ctrl+C 또는 EOF로 종료 | 콘솔 포커스 유지
+========================================
+프로그램 종료

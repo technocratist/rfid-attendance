@@ -89,8 +89,8 @@ class AttendanceCorrectionService:
         with self.access.authorized_connection(write=write) as (conn,session):
             if session.role not in (ADMIN,SUPER_ADMIN):
                 raise SessionRequired("관리자 계정이 필요합니다.")
-            if schema_version(conn)!=11:
-                raise CorrectionError("근태 수정에는 v11 DB가 필요합니다.")
+            if schema_version(conn) not in (11, 12):
+                raise CorrectionError("근태 수정에는 v11~v12 DB가 필요합니다.")
             try:
                 yield AttendanceCorrectionRepository(conn,session.branch_id),session
             except sqlite3.IntegrityError as exc:

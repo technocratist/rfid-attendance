@@ -111,7 +111,7 @@ class GuiOperations:
                   "ON" if self.audio.enabled else "OFF")
         if self.clock_hold:
             self.warning("CLOCK_HOLD_ACTIVE")
-        if getattr(session, "schema_version", 1) == 11:
+        if getattr(session, "schema_version", 1) in (11, 12):
             self.alerts.start(self.config.db, self.config.branch, session.input_source,
                               session.schema_version, self.clock_hold, self)
         if not self.backup_enabled:

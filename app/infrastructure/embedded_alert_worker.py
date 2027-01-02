@@ -9,7 +9,7 @@ class EmbeddedAlertWorker:
         self.worker = self.thread = None
 
     def start(self, db, branch, source, version, clock_hold, logger):
-        if source != "HID" or version != 11 or self.thread is not None:
+        if source != "HID" or version not in (11, 12) or self.thread is not None:
             return
         if clock_hold:
             logger.warning("ALERT_WORKER_CLOCK_HOLD")

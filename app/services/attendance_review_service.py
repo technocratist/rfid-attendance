@@ -65,8 +65,8 @@ class AttendanceReviewService:
         if not date(1970,1,1)<=a<=b<=date(9998,12,31) or (b-a).days>365:
             raise CorrectionError("조회 기간은 시작일부터 최대 366일입니다. 날짜 순서를 확인하세요.")
         with self.query._scope() as (repo,_,session):
-            if schema_version(repo.conn)!=11:
-                raise CorrectionError("근태 관리에는 PART 1의 v11 DB가 필요합니다.")
+            if schema_version(repo.conn) not in (11, 12):
+                raise CorrectionError("근태 관리에는 PART 1의 v11~v12 DB가 필요합니다.")
             now,maximum=self.query._clock(repo)
             return self._load(repo,session.branch_id,a,b,now,maximum)
 

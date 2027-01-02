@@ -135,6 +135,10 @@ class AdminApplication(tk.Frame):
             if self._employee_service is not None:
                 self._factories["employees"] = partial(
                     self._factories["employees"], attendance_opener=self.open_employee_attendance)
+        if context is not None and session.role is not None and "payroll_policy" not in overrides:
+            from app.services.minimum_wage_service import MinimumWageService
+            self._factories["payroll_policy"] = partial(self._factories["payroll_policy"],
+                service=MinimumWageService(self.session_access), run=self._load_protected)
         if context is not None and session.role is not None and "attendance_review" not in overrides:
             from app.services.attendance_review_service import AttendanceReviewService
             self._factories["attendance_review"] = partial(

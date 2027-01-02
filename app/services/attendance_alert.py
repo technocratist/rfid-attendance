@@ -216,8 +216,8 @@ def inspect_branch(path,branch_code,now=None):
         try:
             branch=c.execute("SELECT branch_id FROM branches WHERE branch_code=? AND timezone='Asia/Seoul'",
                              (branch_code,)).fetchone()
-            if not branch or c.execute("PRAGMA user_version").fetchone()[0]!=11:
-                raise ValueError("v11 DB 및 지점 코드 확인 필요")
+            if not branch or c.execute("PRAGMA user_version").fetchone()[0] not in (11, 12):
+                raise ValueError("v11~v12 DB 및 지점 코드 확인 필요")
             result=scan(AttendanceAlertRepository(c,branch[0]),int(time.time() if now is None else now))
             c.commit()
             return result

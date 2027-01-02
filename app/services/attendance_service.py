@@ -144,7 +144,7 @@ class AttendanceService:
             return finish('DUPLICATE','RECENT_TRANSITION')
         self._pending_guard = (key, scan.received_monotonic)
         session = self.records.get_unclosed(b,e)
-        if self.conn.execute("PRAGMA user_version").fetchone()[0]==11:
+        if self.conn.execute("PRAGMA user_version").fetchone()[0] in (11, 12):
             from app.services.next_day_checkin_policy import AttendanceSessionPolicy, ROLLOVER
             from app.services.audit_service import AuditService
             from app.models.audit import AuditActor

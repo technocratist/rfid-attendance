@@ -106,7 +106,7 @@ class AuditRepository:
         if table == "work_schedule_substitutions" and schema_version(self.conn) >= 10:
             rule = TargetSpec(rule.pk, rule.fields + ("workplace_code", "reason_code", "previous_substitution_id"),
                               rule.private + ("cancel_reason",), rule.join, rule.scope)
-        if table in ("attendance_records","work_day_status") and schema_version(self.conn)==11:
+        if table in ("attendance_records","work_day_status") and schema_version(self.conn) in (11, 12):
             extra = (("missing_checkout","no_break_confirmed","entry_source") if table=="attendance_records"
                      else ("late_seconds","early_leave_seconds","leave_type","confirmed_at","confirmed_by","revision"))
             rule = TargetSpec(rule.pk,rule.fields+extra,rule.private,rule.join,rule.scope)
@@ -122,7 +122,7 @@ class AuditRepository:
         if rule.scope != "NULL" and row["audit_scope"] != branch_id:
             raise ValueError("Audit target belongs to a different branch")
         public = {k: row[k] for k in rule.fields}
-        if table=="attendance_records" and schema_version(self.conn)==11:
+        if table=="attendance_records" and schema_version(self.conn) in (11, 12):
             public["breaks"] = [dict(r) for r in self.conn.execute(
                 "SELECT break_id,start_at,end_at,duration_seconds,source FROM break_records WHERE record_id=? ORDER BY start_at,break_id",(target_id,))]
         if table == "employment_terms" and schema_version(self.conn) >= 7:
@@ -239,7 +239,7 @@ class AuditRepository:
                         WHERE l.substitution_id=audit_logs.target_id AND a.branch_id=audit_logs.branch_id
                         AND b.branch_id=audit_logs.branch_id AND ? IN (o.employee_id,r.employee_id))))"""
                 params.append(employee_id)
-            if schema_version(self.conn)==11:
+            if schema_version(self.conn) in (11, 12):
                 clauses[-1] = "(" + clauses[-1] + """ OR
                  (target_table IN ('attendance_records','attendance_allocations') AND EXISTS(
                   SELECT 1 FROM attendance_records r WHERE r.record_id=audit_logs.target_id AND
